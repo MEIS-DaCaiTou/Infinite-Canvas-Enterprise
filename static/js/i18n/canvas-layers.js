@@ -53,7 +53,7 @@
         runEdit:['生成修改','Generate edit'],readOnlyHint:['拖动图层或使用边角缩放。双击文字即可编辑。','Drag layers or resize with the corner handles. Double-click text to edit.'],
         split:['图层分离','Separate layers'],source:['原图','Source image'],layers:['图层','Layers'],
         addText:['添加文字','Add text'],text:['文字','Text'],image:['图片','Image'],base:['底图','Base image'],
-        settings:['拆分设置','Separation settings'],provider:['平台与模型','Provider and model'],editModelSettings:['更换编辑模型','Change editing model'],
+        settings:['拆分设置','Separation settings'],provider:['平台与模型','Provider and model'],editModelSettings:['更换编辑模型','Change editing model'],selectModel:['请选择模型','Choose a model'],
         prompt:['拆分要求','Separation instructions'],promptDefault:['分别拆出商品、文字与装饰元素，场景保留在底图中。','Separate the product, text and decorations. Keep the scene in the base image.'],
         limit:['最大元素图层数','Maximum element layers'],auto:['自动','Automatic'],
         limitHint:['底图另计；设置上限不保证实际层数。','The base image is counted separately. This is a limit, not an exact count.'],

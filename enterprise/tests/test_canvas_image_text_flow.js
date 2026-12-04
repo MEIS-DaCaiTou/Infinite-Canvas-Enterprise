@@ -84,5 +84,7 @@ const action=name=>controller.click({target:{closest:()=>({dataset:{textAction:n
     assert.equal(controller.state.draft.imageKey,'p|seedream-v5.5','new text editing uses its task default rather than inheriting an unrelated generation model');
     assert.match(controller.portal.innerHTML,/<details>[\s\S]*data-text-setting="ocrKey"[\s\S]*data-text-setting="imageKey"[\s\S]*<\/details>/,'both advanced model selectors live inside settings');
     assert.equal(requests.filter(r=>r.method==='POST').length,1,'choosing defaults never submits or retries a task');
+    controller.state.models.image=controller.state.models.image.filter(m=>m.model==='gpt-image-2');controller.state.draft.imageKey='';controller.render();
+    assert.match(controller.portal.innerHTML,/<select[^>]*data-text-setting="imageKey"[^>]*><option value="" selected disabled>/,'no matching default remains visibly unselected until the user explicitly chooses a model');
     console.log('Text failure/recovery, hover priority, selection restoration and click-versus-pan dismissal passed');
 })().catch(error=>{console.error(error);process.exitCode=1;});
