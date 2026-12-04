@@ -82,9 +82,9 @@
             this.tick=()=>{if(!this.state)return;this.layout();this.frame=requestAnimationFrame(this.tick);};this.frame=requestAnimationFrame(this.tick);
             try{
                 const response=await fetch('/api/config');if(!response.ok)throw new Error(t('noProvider'));
-                const models=modelsFor(await response.json());if(this.state!==state)return;
-                this.models=models;const saved=node.layerSettings||node.runSettings;
-                state.modelKey=models.find(m=>m.provider_id===saved?.provider_id&&m.model===saved?.model)?.key||models[0]?.key||'';
+                const config=await response.json(),models=modelsFor(config);if(this.state!==state)return;
+                this.models=models;const saved=node.layerSettings;
+                state.modelKey=models.find(m=>m.provider_id===saved?.provider_id&&m.model===saved?.model)?.key||root.CanvasModelPicker.preferredTaskModel('layer-separation',config,models)?.key||'';
                 this.render();
             }catch(error){if(this.state===state){state.error=error.message;this.render();}}
         }

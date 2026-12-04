@@ -8,7 +8,7 @@ class Element{
 }
 const log=new Element(),observations=[],requests=[],source={url:'/assets/input/source.webp'},node={id:'source',imageTextEdits:{
     [source.url]:{lines:null,ocr:{id:'old',state:'succeeded'},ocrKey:'p|qwen-vl-ocr-2025-11-20',imageKey:''}}};
-const context={console,window:null,document:{body:new Element(),createElement:()=>new Element(),addEventListener(){}},
+const context={console,window:null,document:{body:new Element(),createElement:()=>new Element(),addEventListener(){},querySelectorAll:()=>[]},
     StudioI18n:{t:key=>key},CanvasModelPicker:{profileFor:()=>({}),sizeError:()=>''},
     CanvasTaskQuery:{requestId:()=> '2'.repeat(32)},MutationObserver:class{constructor(fn){observations.push(fn);}observe(){}},
     innerWidth:1149,innerHeight:1013,requestAnimationFrame:()=>1,cancelAnimationFrame(){},addEventListener(){},
@@ -16,13 +16,13 @@ const context={console,window:null,document:{body:new Element(),createElement:()
 context.window=context;
 context.fetch=async(url,options={})=>{
     requests.push({url,method:options.method||'GET'});
-    if(url==='/api/config')return {ok:true,json:async()=>({api_providers:[{id:'p',protocol:'openai',chat_models:['qwen-vl-ocr-2025-11-20']}]})};
+    if(url==='/api/config')return {ok:true,json:async()=>({api_providers:[{id:'p',protocol:'openai',chat_models:['qwen-vl-ocr-2025-11-20','qwen3-vl-plus'],image_models:['gpt-image-2','seedream-v5.5'],builtin_model_image_profiles:{'seedream-v5.5':{mode:'pixel',supports_custom_size:true},'gpt-image-2':{mode:'pixel',supports_custom_size:true}}}]})};
     if(url.endsWith('/old'))return {ok:true,json:async()=>({status:'failed',error:'文字识别失败：返回格式损坏',error_code:'IMAGE_TEXT_INVALID_JSON'})};
     if(options.method==='POST')return {ok:true,json:async()=>({status:'queued'})};
     return {ok:true,json:async()=>({status:'succeeded',result:{model:'qwen-vl-ocr-2025-11-20',text:'[{"text":"小糯米","rotate_rect":[166,92,164,47,0]}]'}})};
 };
 vm.createContext(context);
-for(const file of ['static/js/canvas-llm-tasks.js','static/js/canvas-image-text.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);
+for(const file of ['static/js/model-picker.js','static/js/canvas-llm-tasks.js','static/js/canvas-image-text.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);
 const opened=[],restored=[],controller=context.CanvasImageText.install({node:()=>node,source:()=>source,save(){},logModal:log,
     dimensions:async()=>({w:790,h:1162}),bounds:()=>({x:10,y:10,width:200,height:300,naturalWidth:790,naturalHeight:1162}),
     onOpen:()=>log.classList.remove('open'),sourcePreview:async()=>({state:'available'}),prepare:async()=>({canvas_id:'c',node_id:'source'}),
@@ -30,7 +30,9 @@ const opened=[],restored=[],controller=context.CanvasImageText.install({node:()=
 const action=name=>controller.click({target:{closest:()=>({dataset:{textAction:name}})}});
 (async()=>{
     await controller.open('source');
+    assert.equal(controller.state.draft.ocrKey,'p|qwen-vl-ocr-2025-11-20','an existing recognition task keeps its original model');
     assert.equal(node.imageTextEdits[source.url].ocr.state,'failed');
+    assert.doesNotMatch(controller.portal.innerHTML.match(/<select data-text-setting="ocrKey"[^>]*>/)[0],/disabled/,'a failed task allows choosing a different model before an explicitly confirmed retry');
     assert.equal(requests.filter(r=>r.url.endsWith('/old')).length,1);
     log.classList.add('open');observations.forEach(fn=>fn());
     assert.equal(controller.portal.hidden,true,'Opening logs hides editor without losing its draft');
@@ -75,5 +77,12 @@ const action=name=>controller.click({target:{closest:()=>({dataset:{textAction:n
     assert.equal(restored.length,oldRestores,'Blank dismissal keeps the current canvas viewport');
     await controller.open('source');assert.equal(controller.state.draft.lines[0].original,'小糯米');
     assert.equal(requests.filter(r=>r.method==='POST').length,1,'Hover, dismissal and reopen never create a new paid task');
+    controller.close();
+    delete node.imageTextEdits[source.url];node.runSettings={provider_id:'p',model:'gpt-image-2'};
+    await controller.open('source');
+    assert.equal(controller.state.draft.ocrKey,'p|qwen3-vl-plus');
+    assert.equal(controller.state.draft.imageKey,'p|seedream-v5.5','new text editing uses its task default rather than inheriting an unrelated generation model');
+    assert.match(controller.portal.innerHTML,/<details>[\s\S]*data-text-setting="ocrKey"[\s\S]*data-text-setting="imageKey"[\s\S]*<\/details>/,'both advanced model selectors live inside settings');
+    assert.equal(requests.filter(r=>r.method==='POST').length,1,'choosing defaults never submits or retries a task');
     console.log('Text failure/recovery, hover priority, selection restoration and click-versus-pan dismissal passed');
 })().catch(error=>{console.error(error);process.exitCode=1;});

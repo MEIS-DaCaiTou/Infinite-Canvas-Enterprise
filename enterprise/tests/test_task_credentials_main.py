@@ -40,7 +40,7 @@ async def scenario():
     invalid={'canvas_id':'unowned-fixture','node_id':'not-saved'}
     requests=[
         (main.create_canvas_image_task,main.OnlineImageRequest(prompt='rejected',provider_id='zhenzhen',source=invalid)),
-        (main.create_canvas_video_task,main.CanvasVideoRequest(prompt='rejected',provider_id='zhenzhen',source=invalid)),
+        (main.create_canvas_video_task,main.CanvasVideoRequest(prompt='rejected',provider_id='zhenzhen',model='MiniMax-H3',source=invalid)),
         (main.create_canvas_llm_task,main.CanvasLLMTaskRequest(message='rejected',provider='zhenzhen',source=invalid)),
     ]
     for create,rejected in requests:

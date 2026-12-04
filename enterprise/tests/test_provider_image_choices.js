@@ -7,6 +7,25 @@ const context = {window:{}, document:{querySelectorAll:()=>[]},
     fetch:async()=>({ok:true,json:async()=>({favorites:[],view:'all'})})};
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../static/js/model-picker.js'),'utf8'), context);
 const picker = context.window.CanvasModelPicker;
+const taskConfig={api_providers:[{id:'missing',has_key:false},{id:'configured',has_key:true},{id:'vault',has_key:false,managed_source_supported:true}]};
+const taskModels=[
+    {key:'missing|seedream-v5.5',provider_id:'missing',model:'seedream-v5.5'},
+    {key:'configured|gpt-image-2',provider_id:'configured',model:'gpt-image-2',profile:{supports_transparent_background:true}},
+    {key:'configured|seedream-v5.5',provider_id:'configured',model:'seedream-v5.5',profile:{supports_transparent_background:false}}
+];
+const unchanged=JSON.stringify(taskModels);
+assert.equal(picker.preferredTaskModel('image-edit',taskConfig,taskModels).key,'configured|seedream-v5.5');
+assert.equal(picker.preferredTaskModel('text-edit',taskConfig,taskModels).key,'configured|seedream-v5.5');
+assert.equal(picker.preferredTaskModel('image-edit',taskConfig,[...taskModels,{key:'configured|native55',provider_id:'configured',model:'native55',profile:{model_family:'seedream-5.5',supports_transparent_background:true}}],{transparent:true}).key,'configured|native55','transparent layers prefer a compatible Seedream source');
+assert.equal(picker.preferredTaskModel('text-recognition',taskConfig,[{provider_id:'configured',model:'qwen-vl-ocr'},{provider_id:'configured',model:'qwen3-vl-plus'}]).model,'qwen3-vl-plus');
+assert.equal(picker.preferredTaskModel('layer-separation',taskConfig,[...taskModels,{provider_id:'configured',model:'seedream-v5.5/layer-decomposition'}]).model,'seedream-v5.5/layer-decomposition');
+assert.equal(picker.preferredTaskModel('image-edit',taskConfig,[{provider_id:'vault',model:'seedream-v5.5'},taskModels[1]]).provider_id,'vault','a managed source may be authorized without a provider key');
+assert.equal(picker.preferredTaskModel('image-edit',taskConfig,[]),null);
+assert.equal(picker.preferredTaskModel('image-edit',{},[{model:'private-model'}]),null,'new marketing operations do not silently default to unrelated models');
+assert.equal(picker.preferredTaskModel('image-edit',{},[{model:'private-seedream',profile:{model_family:'seedream-5.5'}}]).model,'private-seedream','custom aliases retain their declared Seedream family');
+assert.equal(picker.preferredTaskModel('image-edit',{},[{model:'doubao-seedream-5-5-261028'}]).model,'doubao-seedream-5-5-261028');
+assert.equal(picker.preferredTaskModel('image-edit',{},[{model:'seedream-v5-pro'}]).model,'seedream-v5-pro');
+assert.equal(JSON.stringify(taskModels),unchanged,'choosing a default cannot mutate saved model profiles');
 const ratios = [['square','1:1'],['portrait','2:3'],['wide','16:9'],['ultratall','9:21'],['custom','自定义'],['source','原图']];
 const resolutions = ['auto','1k','2k','4k','custom'];
 const sizes = {square:{'1k':'1024x1024','2k':'2048x2048','4k':'4096x4096'},

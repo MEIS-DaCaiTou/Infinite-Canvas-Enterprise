@@ -352,5 +352,36 @@
     function preferredModel(kind, providerId, models) {
         return models.find(model => favorites.has(JSON.stringify([kind,providerId,model]))) || models[0] || '';
     }
-    window.CanvasModelPicker = {mountSelect, mountList, profileFor, videoProfileFor, videoToggleSupported, videoChoices, videoParameters, videoError, videoInputNote, imageParameters, sizeError, sizeChoices, syncSizeSelect, validationNotice, preferredModel};
+    // Marketing defaults follow Jimeng's published Seedream models. Its private
+    // OCR model is not published; keep the existing recognition integration.
+    // Explicit drafts are restored by callers. This never requests or retries.
+    function preferredTaskModel(task, config, models, {transparent=false}={}) {
+        const preferred={
+            'text-recognition':['qwen3-vl-plus'],
+            'layer-separation':['seedream-v5.5/layer-decomposition','seedream-v5.5'],
+            'text-edit':['seedream-v5.5','seedream-v5-pro'],
+            'image-edit':['seedream-v5.5','seedream-v5-pro'],
+            'multi-size':['seedream-v5.5']
+        }[task] || [];
+        const modelOrder=model=>{
+            const exact=preferred.indexOf(model.model);if(exact>=0)return exact;
+            if(model.profile?.model_family==='seedream-5.5'||/^doubao-seedream-5-5-/.test(model.model))return preferred.indexOf('seedream-v5.5');
+            if(/^doubao-seedream-5-0-pro-/.test(model.model))return preferred.indexOf('seedream-v5-pro');
+            return -1;
+        };
+        const candidates=task==='text-recognition'?models:models.filter(model=>modelOrder(model)>=0);
+        const providers=new Map((config.api_providers||[]).map(p=>[p.id,p]));
+        const rank=model=>{
+            const provider=providers.get(model.provider_id)||{},index=modelOrder(model);
+            const alpha=transparent?(model.profile?.supports_transparent_background===true?0:model.profile?.supports_transparent_background===false?2:1):0;
+            const missingKey=provider.has_key===false&&provider.managed_source_supported!==true;
+            return [alpha,Number(missingKey),index<0?preferred.length:index];
+        };
+        return candidates.reduce((best,model)=>{
+            if(!best)return model;
+            const a=rank(model),b=rank(best),difference=a.findIndex((value,i)=>value!==b[i]);
+            return difference>=0&&a[difference]<b[difference]?model:best;
+        },null);
+    }
+    window.CanvasModelPicker = {mountSelect, mountList, profileFor, videoProfileFor, videoToggleSupported, videoChoices, videoParameters, videoError, videoInputNote, imageParameters, sizeError, sizeChoices, syncSizeSelect, validationNotice, preferredModel, preferredTaskModel};
 })();

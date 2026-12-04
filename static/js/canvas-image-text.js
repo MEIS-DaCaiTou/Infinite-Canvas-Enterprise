@@ -140,11 +140,10 @@
                 const [response,size]=await Promise.all([fetch('/api/config'),this.adapter.dimensions(source.url)]);
                 if(!response.ok)throw new Error(t('loadFailed'));
                 if(!size?.w||!size?.h)throw new Error(t('imageUnavailable'));
-                const models=modelsFor(await response.json());if(this.state!==s)return;
+                const config=await response.json(),models=modelsFor(config);if(this.state!==s)return;
                 s.source.width=size.w;s.source.height=size.h;
-                s.models=models;s.draft.ocrKey ||= models.ocr[0]?.key||'';
-                const preferred=node.runSettings||{};
-                s.draft.imageKey ||= models.image.find(m=>m.model===preferred.model&&m.provider_id===preferred.provider_id)?.key||models.image[0]?.key||'';
+                s.models=models;s.draft.ocrKey ||= root.CanvasModelPicker.preferredTaskModel('text-recognition',config,models.ocr)?.key||'';
+                s.draft.imageKey ||= root.CanvasModelPicker.preferredTaskModel('text-edit',config,models.image)?.key||'';
                 if(s.draft.ocr?.state==='failed')s.error=s.draft.ocr.error||t('invalidRecognition');
                 this.render();if(s.draft.ocr?.id&&s.draft.lines===null&&s.draft.ocr.state!=='failed')await this.recognize(s);
             }catch(error){if(this.state===s){s.error=error.message;this.render();}}
@@ -206,8 +205,8 @@
             const options=(items,value)=>items.map(m=>`<option value="${esc(m.key)}" ${m.key===value?'selected':''}>${esc(m.label)}</option>`).join('');
             this.portal.setAttribute('aria-label',t('entry'));
             this.portal.innerHTML=`<header><strong>${esc(t('entry'))}</strong><button data-text-action="close" aria-label="${esc(t('close'))}">${icon('x')}</button></header>
-                <div class="image-text-lines">${lines===null?`<p>${esc(t('recognitionHint'))}</p><label>${esc(t('recognitionModel'))}<select data-text-setting="ocrKey" aria-label="${esc(t('recognitionModel'))}" ${s.busy||s.draft.ocr?.id&&!failed?'disabled':''}>${options(s.models.ocr,s.draft.ocrKey)}</select></label>${recognitionButtons}${retryConfirmation}`:!lines.length?`<p>${esc(t('empty'))}</p>`:lines.map((line,i)=>`<div class="image-text-line" data-text-line="${line.id}"><textarea aria-label="${esc(t('line')+' '+(i+1))}" maxlength="2000" rows="1" ${s.busy?'disabled':''}>${esc(line.value)}</textarea><div><button data-text-action="reset" data-line-id="${line.id}" aria-label="${esc(t('reset')+' '+(i+1))}" ${line.value===line.original?'hidden':''}>${icon('rotate-ccw')}</button><button data-text-action="remove" data-line-id="${line.id}" aria-label="${esc(t('remove')+' '+(i+1))}">${icon('trash-2')}</button></div></div>`).join('')}</div>
-                <footer><details><summary>${esc(t('settings'))}</summary><label>${esc(t('imageModel'))}<select aria-label="${esc(t('imageModel'))}" data-text-setting="imageKey" ${s.busy?'disabled':''}>${options(s.models.image,s.draft.imageKey)}</select></label></details><button data-text-action="generate" ${s.busy||!lines||!changed(lines).length||!s.models.image.some(m=>m.key===s.draft.imageKey)?'disabled':''}>${esc(t(s.busy?'working':'generate'))}</button></footer><div class="image-text-status" role="status">${esc(s.error||sizeNotice||(!s.models.ocr.length&&lines===null?t('noOcrModel'):''))}</div>`;
+                <div class="image-text-lines">${lines===null?`<p>${esc(t('recognitionHint'))}</p>${recognitionButtons}${retryConfirmation}`:!lines.length?`<p>${esc(t('empty'))}</p>`:lines.map((line,i)=>`<div class="image-text-line" data-text-line="${line.id}"><textarea aria-label="${esc(t('line')+' '+(i+1))}" maxlength="2000" rows="1" ${s.busy?'disabled':''}>${esc(line.value)}</textarea><div><button data-text-action="reset" data-line-id="${line.id}" aria-label="${esc(t('reset')+' '+(i+1))}" ${line.value===line.original?'hidden':''}>${icon('rotate-ccw')}</button><button data-text-action="remove" data-line-id="${line.id}" aria-label="${esc(t('remove')+' '+(i+1))}">${icon('trash-2')}</button></div></div>`).join('')}</div>
+                <footer><details><summary>${esc(t('settings'))}</summary><label>${esc(t('recognitionModel'))}<select data-text-setting="ocrKey" aria-label="${esc(t('recognitionModel'))}" ${s.busy||s.draft.ocr?.id&&!failed?'disabled':''}>${options(s.models.ocr,s.draft.ocrKey)}</select></label><label>${esc(t('imageModel'))}<select aria-label="${esc(t('imageModel'))}" data-text-setting="imageKey" ${s.busy?'disabled':''}>${options(s.models.image,s.draft.imageKey)}</select></label></details><button data-text-action="generate" ${s.busy||!lines||!changed(lines).length||!s.models.image.some(m=>m.key===s.draft.imageKey)?'disabled':''}>${esc(t(s.busy?'working':'generate'))}</button></footer><div class="image-text-status" role="status">${esc(s.error||sizeNotice||(!s.models.ocr.length&&lines===null?t('noOcrModel'):''))}</div>`;
             root.lucide?.createIcons({root:this.portal});this.paint();this.layout();
         }
         input(event){

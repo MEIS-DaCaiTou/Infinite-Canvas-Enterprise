@@ -6,11 +6,23 @@
     const labels={queued:'排队中',running:'运行中',succeeded:'已完成',failed:'明确失败',cancelled:'已取消',unknown:'待核对',partial:'部分结果',unavailable:'记录不可读'};
     const attemptLabels={...labels,started:'平台已创建',submitting:'正在向供应商提交',accepted:'供应商已受理',generated:'待归档',querying:'核对中',manual:'需人工核对'};
     const label=value=>attemptLabels[value] || value;
+    function errorMessage(data){
+        const detail=data?.detail;
+        if(typeof detail==='string'&&detail)return detail;
+        const code=detail?.code||data?.code;
+        if(code==='DEPARTMENT_SCHEMA_UPGRADE_REQUIRED')return tr(
+            '开发实例数据库尚未完成版本迁移，请联系管理员完成迁移后再试。',
+            'The instance database needs a schema upgrade. Ask the administrator to complete it before retrying.');
+        if(typeof detail?.message==='string'&&detail.message)return detail.message;
+        if(typeof data?.error==='string'&&data.error)return data.error;
+        const message=tr('请求暂不可用，请稍后重试','The request is temporarily unavailable. Please try again.');
+        return typeof code==='string'&&/^[A-Z][A-Z0-9_]+$/.test(code)?message+' ('+code+')':message;
+    }
     async function json(url,options={}){
         const response=await fetch(url,{cache:'no-store',...options});
         if(!response.ok){
             if(response.status===401)throw new Error('请通过企业入口登录后查看生成任务');
-            const data=await response.json().catch(()=>({}));throw new Error(data.detail || '任务查询暂不可用，请稍后重试');
+            const data=await response.json().catch(()=>({}));throw new Error(errorMessage(data));
         }
         return response.json();
     }

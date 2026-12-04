@@ -28,6 +28,18 @@
 
 ## 2. 企业版开发启动
 
+首次配置源码开发实例时，先从 `enterprise.env.example` 创建 `enterprise.env` 并设置开发管理员密码。固定运行时就绪后，从仓库根目录显式初始化完整业务数据库。
+
+```powershell
+.\python\python.exe -B tools/check_development_runtime.py --initialize-instance
+```
+
+该操作只创建新数据库，包含当前 Schema 和开发管理员。已有数据库先备份并走现有版本化迁移流程，初始化命令遇到已有库会拒绝替换。每次启动前可执行只读检查，提前发现业务 Schema 尚未迁移的问题。
+
+```powershell
+.\python\python.exe -B tools/check_development_runtime.py --instance
+```
+
 从仓库根目录执行：
 
 ```powershell

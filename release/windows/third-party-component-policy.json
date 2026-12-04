@@ -125,10 +125,23 @@
         "static/vendor/liblib-character-retouch/wasm/vision_wasm_nosimd_internal.js": "9f8fc960e363f0fb2f42f7937b97ae9cf9a5630490f71031fa90caa9bb121938",
         "static/vendor/liblib-character-retouch/wasm/vision_wasm_nosimd_internal.wasm": "924274fcd5ac8985f6570a8573e7971b7bd2d580ba1b8f3beb0ba8f95db6347c"
       }
+    },
+    {
+      "bom_ref": "pkg:npm/ag-psd@34.2.3",
+      "name": "ag-psd",
+      "version": "34.2.3",
+      "source": "https://github.com/Agamnentzar/ag-psd",
+      "license_expression": "MIT",
+      "license_source_path": "static/vendor/ag-psd/LICENSE",
+      "payload_files": {
+        "static/vendor/ag-psd/ag-psd-34.2.3.js": "52fd3ec7dd011529383c4bf602e01374c8ebeccd0d55a7142003344a2587fa21",
+        "static/vendor/ag-psd/LICENSE": "b714d2582faef662146039c5a660f4f0c02f7527f7e256402d0f570c4ca828d4",
+        "static/vendor/ag-psd/SOURCE.json": "af4d648b6d2cd3945befda65ec18fd628ef912a5871bbc579968f91abc4dcaa7"
+      }
     }
   ],
   "project_owned_payload_files": {
-    "static/vendor/MANIFEST.md": "e1369ff885c969e8c4f4bbefaefb8121f13c85402af51c65d340e588ca05d2b9",
+    "static/vendor/MANIFEST.md": "3b3bda8e6097321b844bde49c7326d22be8dc38105aee3c7dfed2c53fc31f80d",
     "static/vendor/css/fonts.css": "52110263cc24b0fdbb88c4a75b397fdaa708f7bd2b7201a8f43d90b8995251b9",
     "static/vendor/three-addons-r160/SOURCE.json": "0167ba95a16762cfd1e3c4760b1f30a07d4f46ce77dd87638ca5e91296430710",
     "static/vendor/liblib-character-motion/SOURCE.json": "d63d07cc3019a6622b692fd788a47a65a7870debb71ebab448c80959d298d99d",

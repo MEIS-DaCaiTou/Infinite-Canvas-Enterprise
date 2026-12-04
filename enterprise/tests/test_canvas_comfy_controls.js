@@ -58,7 +58,11 @@ const event=()=>({preventDefault(){this.prevented=true;},stopPropagation(){this.
     assert.equal(uncertain.phase,'unknown');assert.equal(uncertain.canCancel,true);
     const source=fs.readFileSync('static/js/canvas.js','utf8');
     const start=source.indexOf('function renderPendingOutput('),end=source.indexOf('\nfunction ',start+1);
-    Object.assign(context,{langIsEn:()=>false,escapeAttr:value=>value,tr:key=>key,pendingOutputStyle:()=>''});
+    context.window=context;
+    vm.runInNewContext(fs.readFileSync('static/js/canvas-output-presentation.js','utf8'),context);
+    Object.assign(context,{langIsEn:()=>false,escapeAttr:value=>value,escapeHtml:value=>value,tr:key=>key,pendingOutputStyle:()=>''});
+    const captionStart=source.indexOf('function outputResultCaption('),captionEnd=source.indexOf('\nfunction ',captionStart+1);
+    vm.runInNewContext(source.slice(captionStart,captionEnd),context);
     vm.runInNewContext(source.slice(start,end),context);
     const html=context.renderPendingOutput(restored);assert(html.includes('已取消'));assert(!html.includes('output-spinner'));
     // Real completion/persistence code carries the same task ID onto output media.

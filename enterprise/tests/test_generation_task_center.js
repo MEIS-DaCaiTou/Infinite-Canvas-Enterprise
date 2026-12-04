@@ -26,9 +26,10 @@ const modal=new Element(),logs=new Element();
 const context={window:null,document:{getElementById:id=>id==='modal'?modal:logs,createElement:()=>new Element(),addEventListener(){},visibilityState:'visible'},
     MutationObserver:class{constructor(fn){observers.push(fn);}observe(){}},addEventListener(){},setInterval(){},setTimeout(){},clearTimeout(){},URLSearchParams,Map,Set,Date,Number,Promise,console};
 context.window=context;
-let status='queued',pending=false,fail=false;
+let status='queued',pending=false,fail=false,sourceError=null;
 context.fetch=async(url,options={})=>{
     calls.push([options.method||'GET',url]);
+    if(url.includes('/source-preview'))return {ok:false,status:503,json:async()=>sourceError};
     if(options.method==='POST'){
         if(fail)return {ok:false,status:503,json:async()=>({detail:'取消尚未确认'})};
         status=pending?'running':'cancelled';return {ok:true,json:async()=>({message:pending?'等待后端确认':'已取消平台等待任务'})};
@@ -85,5 +86,11 @@ const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
         .map(path=>fs.readFileSync(path,'utf8').match(/generation-task-center\.js\?v=\d{8}\.\d+/)?.[0]);
     assert(versionedScripts.every(source=>source&&source===versionedScripts[0]),'all task centers use the same versioned script');
     assert(fs.readFileSync('static/js/canvas.js','utf8').includes("GenerationTaskCenter.openTasks({kind:'canvas_comfy'})"));
+    sourceError={detail:{code:'DEPARTMENT_SCHEMA_UPGRADE_REQUIRED'}};
+    await assert.rejects(context.CallSourceHint.preview('fixture'),/数据库.*迁移/);
+    sourceError={detail:{code:'CREDENTIAL_VAULT_UNAVAILABLE'}};
+    await assert.rejects(context.CallSourceHint.preview('fixture'),/CREDENTIAL_VAULT_UNAVAILABLE/);
+    sourceError={detail:{internal:{private:'never stringify nested server data'}}};
+    await assert.rejects(context.CallSourceHint.preview('fixture'),error=>!error.message.includes('[object Object]')&&!error.message.includes('private'));
     console.log('task center: no-output cancel, retry, pending ack, both entrypoints; no provider POST');
 })().catch(error=>{console.error(error);process.exitCode=1;});
