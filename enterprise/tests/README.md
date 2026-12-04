@@ -1,6 +1,54 @@
 # Enterprise Test Scripts
 
-Reviewed: 2026-11-05
+Reviewed: 2026-12-04
+
+可选前景分割测试只在安装 numpy 时运行两项数值检查；基础／默认 CI 环境明确跳过这两项，缺模型报错检查仍运行。本轮固定运行时不带可选包时为 1 项通过／2 项跳过，独立 numpy 目录启用后为 3 项通过／0 跳过；不为可选功能改动核心运行时或发行依赖。
+
+2026-12-04 累计 PR 核对：相对 main 选择 29 个受影响 Python 测试模块，首次 502 通过、4 失败；两个请求用例仍要求旧版 1536/JPEG 或遗漏精确 5 Pro 的 PNG 参数，现按既有保原图与 PNG 规则更正。可选分割用例需要的 numpy 2.5.5 仅装到独立测试目录，不改应用运行时。原失败项、原图层入口及两个需后端输入的前端入口共 29 项复核通过；原 Interactions／Editor 另外覆盖延迟绘图期间撤销重建、较新草稿与跨全屏窗口的旧保存拒绝写回，Marketing／NodeSmartEdit 和语法检查通过。31 个受影响 JS 脚本通过 Python 装配或独立 Node 执行覆盖；40 个运行时 JS 文件语法通过。首次失败与复核均保留，未新增收费或生产验证。[本轮准确范围](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#cumulative-pr-handoff-20261204)
+
+2026-12-03 徽章总览缩放窄修：仅撤回图内按钮的逆缩放，原控制点／描边和图层状态保持；运行原 Popover、Interactions 两个脚本及Node语法检查，复用同日其他图层结果，不新增镜像CSS实现的测试。真实鼠标连续缩放2.45%至240%、13%展开和大比例收起、原页面刷新证据见[本轮记录](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-layer-badge-zoom-20261203)。
+
+2026-12-03 节点图层浮层：原 `test_canvas_layers.py` 新增 Popover 参数（同入口共22项），`test_canvas_layer_popover.js` 检查顶层优先投影不改变原文档、真实处理器的行选择／显隐共享撤销、悬停与隐藏层、外点／平移／取消、工具栏内部操作、模态暂停和Esc、边缘定位及销毁。实际页面已验证计数／箭头、零层放大间距、显隐／撤销／重做、刷新和日志遮罩；源反馈画布保持，见[本轮记录](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-node-layer-popover-20261203)。
+
+2026-12-03 两种画幅状态更正：原 Interactions 用真实指针处理器覆盖自动画幅拖远仍保留、手动画幅移出、拖回取消、边框调整切手动及撤销／重开恢复；更正上一轮自动状态也允许移出的用例预期。同一图片、同一拖动路径的页面对照见[本轮记录](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-layer-board-modes-20261203)。
+
+2026-12-03 图层转移续修：原 `test_canvas_layers.py` 的 Layout／Interactions 增补24屏幕像素阈值、近边返回与取消、仅节点内移出、自动画幅收拢和不变的世界位置、一次跨节点撤销、素材／变换往返、接收目标以及本地导出忙碌／旧对象拒绝写回。实际浏览器的自动／固定画幅、移出／拖回、全屏和刷新恢复见[本轮记录](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-layer-transfer-20261203)，原画布四节点作品保持，无收费模型调用。
+
+2026-12-03 图层画板交互：原 `test_canvas_layers.py` 入口覆盖四角等比／角外旋转、固定尺寸导入、图层顺序历史、实际 Surface 移出后保留原 asset／坐标、仅当前拖动层解除裁切、空闲完整选框、取消恢复、Editor 列表普通点击／指针排序与 Delete／Undo，另验证外层键盘不删除全屏画板。开发实例原位／全屏鼠标与保存证据见[本轮记录](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-layer-artboard-20261203)；无收费生成，检查通过不代替真实模型效果。
+
+2026-12-02 节点智能改图：`node enterprise/tests/test_canvas_node_smart_edit.js` 覆盖冻结原图、上传中退出并重开、单次原任务受理、独立原生结果、位置与标题、端口方向、组图原序号和营销编辑器互斥；纳入原 `test_canvas_layers.py` 参数化入口。真实出图与原页面鼠标行为仍单列在[本轮记录](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-node-smart-edit-20261202)，不以协议或函数检查替代生成效果。
+
+MKT-03 贞贞 Qwen3-VL（2026-12-02）：`test_image_text.py` 增加真实 `bbox_2d`／`text_content` 形状、0–999 转换、原回包保留、坏框拒绝和原任务重开零重投；即使是官方域名，Qwen3-VL 仍沿聊天定位，不误用原生 OCR 任务。与原 `test_qwen_ocr.py` 共 40 项通过，原 Node 行编辑和失败恢复检查保持。另有真实问题图／海报和原智能画布入口三次供应商成功结果，及实际选框／草稿修改清空／根刷新重开；这与单元检查分开记录，等待约 10.45／33.69／142.73 秒，不把位置识别当作改字成图通过。[原始回包、费用与页面证据](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-03-qwen3-spotting-live-20261202)
+
+MKT 提交与原生文字定位（2026-12-02）：`test_qwen_ocr.py` 24 项验证同一官方主机、原图／专用任务、像素四角与旋转框、坏回包、原文／usage 保留和实际持久任务重开零重投，普通官方聊天仍走原接口；全部 HTTP 经 MockTransport，无真实收费。沿原 `test_image_text.py`、文本任务／投影共 61 项定向检查通过。原 Editor 检查在配置／取图／上传等待中修改草稿的提交一致性；Marketing 运行真实节点工厂，验证第一次渲染的来源／型号和实际像素尺寸。首页进入智能画布的三个本机夹具请求验证草稿恢复、融合回填、型号／尺寸与刷新，仅测试流程，不当真实 OCR 或图像质量验收，不扩全量 CI。[本轮记录](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-submission-native-ocr-20261202)
+
+MKT 等待／失败反馈（2026-12-01）：`test_image_text.py`、`test_canvas_llm_tasks.py`、`test_generation_tasks.py` 及原 main 入口检查覆盖显式识别业务失败、原文和使用量保留、通用聊天不受影响；`test_canvas_image_text_flow.js` 检查原组件的失败重开、日志互斥、重新识别确认／取消和单次提交。`test_canvas_marketing_tasks.js` 经原 `test_canvas_layers.py` 接入，检查实际派生构造／布局／回填、无密钥或授权不创建任务、纵图等待和稳定位置；原 Editor／SmartEdit 检查补等待工具与恢复。实际浏览器用两次只连接本机的图片回包验证等待、退出重开、回填、撤销／重做、刷新和原坏 OCR 日志，无新外部模型调用。准确范围见[原集成记录](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-ui-failure-waiting-20261201)，不据交互检查宣称真实模型质量达标。
+
+SUP-04.VID／MKT-02.D（2026-11-28）：2 个真实视频及 5 个真实多尺寸图片任务完成。原 ID 续查、七项归档字节、实际时长／尺寸、两条浏览器播放与刷新及跨账号七任务／独立画布拒绝均按现有原入口验证；无新增业务代码，不重复执行全量协议回归。本批约 2.64 元／10 元，已经关闭；[准确覆盖与边界](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#video-multisize-live-20261128)不以模拟代替。MKT-03 本轮仅官网／目录及官方 OCR 契约调研，未列作已实现测试。
+
+SUP-03.Z 参考图清晰度：`test_image_reference_preparation.py` 覆盖限制内大图原字节直传、Alpha／EXIF／格式、总像素与单文件限额、同批缓存／重复顺序和 HTTP transport 前预算阻断；`test_seedream_dual_source_main.py` 验证实际 main 的原生提交／拆层／重开、无回执 JSON 路径不再走 1536 缩边，`test_seedream_dual_source.py` 分开输入／输出与渠道规则。旧尺寸迁移的 18 组结果固定取自原迁出前提交，移除对当前 HEAD 中旧函数的错误依赖。`node enterprise/tests/test_generation_task_center.js` 验证逐图尺寸、处理原因与旧记录／远程 URL 兼容。真实四张服装素材只离线核对当前请求字节，两类画布只用本地受控回执验收，无收费生成或全量回归；准确证据及边界见[原记录](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#reference-quality-20261128)。
+
+SUP-03.Z.O：`node enterprise/tests/test_canvas_output_presentation.js`（Python 入口 `test_canvas_output_presentation.py`）覆盖提交位置、倒序完成／部分产物无双卡、JSON 重开、冻结模型、原卡耗时／状态更新且媒体不重建、全部输入／去重／旧单图及预览切换不提交。11 月 28 日扩展实际智能布局／回执函数：正常受理不出节点状态行、首张保留固定三格／尺寸、部分最终去重及反序完成保存顺序、旧部分图不多占位、异常原 ID 查询保留、新节点单张／旧显式数量与模式切换。抽屉后续验证锚点缩略图／计数随切源更新、保持滑杆／缩放／模式、0／1 张隐藏和全部 7 张仍可选择；不为纯 CSS 写镜像测试，悬停／滚动、四类下拉／边界与新建节点默认数量在原页面核验。原 performance、image_timing 与 output_video_preview 检查分别复用提交前准备／原 ID 恢复／媒体交互，避免呈现修复改变并行或续查。页面证据见[原输出记录](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#output-review-20261127)及[智能反馈记录](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#smart-generation-feedback-20261128)；本地合成回执不代表新供应商真实生成。
+
+SUP-03.Z.T：`node enterprise/tests/test_canvas_image_timing.js` 复现隔夜保存 pending 后按原任务 GET 完成，验证经典输出／日志都为服务端 106 秒、无新增生成 POST；`test_smart_canvas_logs.js` 补多图中途保存后重开计时，`test_canvas_task_query.js` 验旧服务端时间和无效结束时间，`test_generation_task_center.js` 验成功图片无异步 ID 与追踪 ID 分开。CP314 的 generation_task_receipts／canvas_image_recovery／image_execution／canvas_image_recovery_main 定向检查保留原 ID／部分完成／归档及不重复提交契约；真实模型和生产验证未被模拟替代。
+
+MKT-01.B4 后续反馈：原 annotations／interactions／editor／smart-edit 检查补显隐准确目标、失焦提交不打断 click、文字输入时隐藏预览、双击保留画板、退出后新会话为空以及已受理任务不删除。仍纳入原 test_canvas_layers.py，图层及文档契约 36 项通过，无新增 CI 作业或付费调用。真实页面三轮标记取消、输入／双击／显隐／关闭重开，以及普通身份回读的准确范围追加[原 B4 记录](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-01-b4)，不以函数通过外推全部浏览器或新模型质量。
+
+MKT-01.B4：新增 `test_canvas_layer_viewport.js` 验证适配／选中项聚焦、锚点不漂移、滚轮与键盘缩放；`test_canvas_layer_annotations.js` 验证共用六色、透明多行输入、确认／取消单次回调及文字移动／缩放。Editor／SmartEdit 原用例补全屏呈现上下文与退出恢复，纳入原 `test_canvas_layers.py`；不新增 CI 作业。原页面的输入、拖拽、双击、百分比、英文提示、父窗口保留、两种模型本机模拟及普通身份隔离见[原 B4 记录](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-01-b4)，与旧真实任务回读及 D1 模型效果边界分开。
+
+MKT-01.B3：新增 `test_canvas_layer_export.js` 检查原图 ZIP 保留、文字／标注栅格化、旋转边界、隐藏／不透明度分离、文档不可变与真正分层 PSD 往返及 Alpha；`test_canvas_layer_editor.js` 检查独立下载选项、融合打开不提交、菜单互斥、本地合并和草稿保留。均纳入原图层 Python 测试；图层和文档契约合计 34 项通过。原页面真实点击、普通身份接口、原任务回读、复杂服装二进制导出夹具和原生保存事件缺项分开记录，见[原 B3 记录](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-01-b3)。本轮不新增付费模型测试或全量 CI 作业。
+
+MKT-01.D1：`test_canvas_layer_edit_result.js` 检查框外源像素、矩形并集、半透明 Alpha 及原回包不变；原 smart-edit 用例增加并发完成只准备一个资产、保存重开复用派生结果。creation-settings 检查当前贞贞透明关闭、opaque／auto 及官方能力分别保留，旧协议配置不覆盖准确内置能力。原页面与既有真实复杂服装产物复合、两次新真实补验和本机模拟生成分别记录，不把函数像素检查或模型接口成功当成复杂视觉通过，见[原 D1 记录](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-01-d1)。
+
+同日 B2 动画／多行反馈：原 smart-edit 检查增加紧凑／长文本／显式换行／窄窗口及清空布局判定。原页面另采样连续缩放中间几何，并验证正文整行、参数下置、清空、撤销、模型切换及重开；不将函数判定测试当成动画流畅度证据。原模型任务契约不变，本轮未增加真实调用。
+
+2026-11-26 同 B2：原 `test_canvas_layer_smart_edit.js` 增加标记裁切边界、引用身份和顺序、未知原文、BR／末行光标及提交序列化检查。实际页面另以真实框选／拖拽验证缩略图、引用移动不复制、删除撤销、光标换行、示例视频暂停与草稿重开；不新增 CI 作业或付费调用。准确覆盖见[原 B2 记录](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-01-b2)。
+
+2026-11-25 MKT-01.B2：`node enterprise/tests/test_canvas_layer_smart_edit.js` 运行实际共用尺寸函数、能力控件、源尺寸导出、指示坐标、原任务 adapter、幂等回填、源变更、关闭状态、异步挂载及 Alpha 校验；纳入原 `test_canvas_layers.py`，不新增 CI 作业。真实服装改色与透明失败、管理员页面与普通账号模拟、停用后回读分别记录在[同一实施记录](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-01-b2)，不以模拟或像素通道检查冒充局部保真通过。
+
+同批保真补验：`test_canvas_layer_interactions.js` 新增 20 轮原始素材／编辑参数保持、普通移出禁止重绘／上传、新编辑不恢复旧素材、异步解码重建 DOM 前固定几何。真实原页面三轮后比较 1018×1030 RGBA 文件字节与解码像素，保留原素材及透明通道；20 轮参数测试与真实鼠标证据分开。测试复用原图层 pytest 入口，无付费模型调用。
+
+2026-11-25 MKT-02.D1／MKT-01.B1：`node enterprise/tests/test_canvas_layer_interactions.js` 执行实际 Surface、图层提取、画布 adapter、创建、框选和剪贴板函数，覆盖单击、抖动、框外释放、独立节点／撤销边界、旋转裁切／Alpha 元数据、重复避让及选中集合内外引用。新增五轮双向移动数量守恒、整体撤销、松手位置／大小和解码失败不丢图；前端四项纳入原 test_canvas_layers.py 入口，与 multi_size／separation／studio_select 脚本定向运行，不新增 CI 作业。原页面真实鼠标拖入／拖出、保存重开及本地合并另见[同一实施记录](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-ui-1125)；浏览器工具拦截原生复制粘贴快捷键，函数通过不代替该现场验收。没有新增付费生成；下文旧版本结果保留其原时点。
 
 2026-11-05 PERF1105。原前端 pytest 入口共 18 项参数，包含在线历史缩略图、离屏批量操作和旧数组分页。`test_history_response_work.py` 检查历史写入线程化、原子追加及 2K/4K 冷缓存构建和复用。`test_history_live_paging.py` 覆盖 JSON 与 SQLite 翻页期间的新增、删除及撤权。`test_performance_io.py` 使用临时画布和环回 HTTP 测版本缓存、并发冲突、启动计时和连接交接等待。普通成员撤权复用 `test_upload_isolation.py` 的临时库。完整浏览器及性能样本见[收敛记录](../../docs/ops/DEVELOPMENT-CONVERGENCE-2026-10-30.md#2026-11-05-历史画布与运行诊断perf1105)。
 
@@ -48,7 +96,7 @@ Reviewed: 2026-11-05
 
 2026-10-29角色库定向验证：`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -B -m pytest -q enterprise/tests/test_characters.py enterprise/tests/test_local_json.py`，覆盖账号隔离、原媒体引用授权、版本并发、归档恢复、损坏/未知格式不覆盖、原子失败和HTTP边界，共28项通过。官方目录夹具验证只读公开引用、独立封面授权与缺省兼容；本地目录使用已记录来源的公开参考内容，正式分发另行处理；真实页面另验两类画布复用、草稿保留、筛选/视图及明暗主题，不调用付费模型。`node enterprise/tests/test_character_creation_task.js`验证受理单次提交、原编号续查、账号缓存隔离、网络/5xx/408不重发、拒绝/存储不可用和保存去重编号；Python新增创建回包重试、冲突不覆盖、跨账号与撤权重查。以上均为受控夹具，不声称真实供应商生成通过。`node enterprise/tests/test_character_carousel.js`另验实际拖动惯性方向、吸附边界、淡化和曲线；人体WebGL以完整项目真实渲染验证。不是完整造型算法、分布式写入、生命周期或发行验收。
 
-2026-10-29智能胶囊补齐：`node enterprise/tests/test_canvas_dock.js`验证两类画布保留原顶部控件、共用面板路由、事件/快捷键隔离及Escape放行、键盘/溢出/账号与地图避让；智能适配直接运行原函数片段，覆盖视口中心创建、重置旧分组、复用选中节点的composer及不提交生成。`node enterprise/tests/test_canvas_save_navigation.js`复用原返回保存检查；真实深色显示/12px/添加菜单/工作流展开已验证，浏览器设置阻断后的其余交互与主题复测另记CURRENT，不由模拟事件推断通过。
+2026-10-29智能胶囊补齐：`node enterprise/tests/test_canvas_dock.js`验证两类画布保留原顶部控件、共用面板路由、事件/快捷键隔离及Escape放行、键盘/溢出/账号与地图避让；智能适配直接运行原函数片段，覆盖视口中心创建、重置旧分组、复用选中节点的composer及不提交生成。2026-11-27 同一检查扩展屏幕空间面板：五档缩放的 680px／20px 固定几何、视口边缘不吸附、窄窗口、实际定位／caret引用菜单函数及 dock 屏幕转世界聚焦。鼠标跟随和输入现场结果另见原 VID 记录，不将代码检查写成设备全覆盖。`node enterprise/tests/test_canvas_save_navigation.js`复用原返回保存检查；真实深色显示/12px/添加菜单/工作流展开已验证，浏览器设置阻断后的其余交互与主题复测另记CURRENT，不由模拟事件推断通过。
 
 Current development and CI baseline: CPython 3.14.6 and the locked release application dependencies, with test tools from `requirements-dev.txt`; use `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` for targeted pytest. Dated commands and results below describe their original interpreter and evidence, not a requirement to retain Python 3.11 compatibility or a claim that historical candidates remain unmerged. Current release and device status are in [CURRENT](../../docs/CURRENT_PROJECT_STATUS.md).
 
@@ -187,7 +235,7 @@ Video task candidate: `py -3.11 -B -m pytest -q enterprise/tests/test_canvas_vid
 Video canvas reconnect: `node enterprise/tests/test_video_canvas_resume.js` runs actual classic/smart resume functions against serialized disposable nodes and mock HTTP. Covers original-task GET polling, manual reconcile, single completion, retained output history, navigation isolation and existing Jimeng pending takeover. It runs through `test_canvas_video_tasks.py`; no duplicate CI job. Browser evidence for 2026-10-18 uses fixed test actor and synthetic MP4, not real Gateway login, GPU or paid supplier acceptance.
 
 
-Zhenzhen per-model video routing: `py -3.11 -B -m pytest -q enterprise/tests/test_zhenzhen_model_routing.py enterprise/tests/test_zhenzhen_video_adapter.py enterprise/tests/test_canvas_video_tasks_main.py` covers exact model classification, request/media contracts, pre-submit capability validation, one selected submit path, actual-main hard process exit and original-ID query recovery, including old generic receipts for newly mapped models. Synthetic HTTP/media only; bounded paid and Browser evidence is separately recorded in the existing product integration record and PR.
+Zhenzhen per-model video routing: use the policy-pinned CPython 3.14.6 and isolated test tools; `python -B -m pytest -q enterprise/tests/test_zhenzhen_model_routing.py enterprise/tests/test_zhenzhen_video_adapter.py enterprise/tests/test_zhenzhen_video_compatibility.py enterprise/tests/test_canvas_video_tasks.py enterprise/tests/test_canvas_video_tasks_main.py` covers exact model contracts, APIMart routing collision, channel selection, media validation before upload/generation, one selected submit path, actual-main hard process exit and original-ID query recovery, including old generic/APIMart receipts. The compatibility test passes actual Python capabilities to `test_video_model_choices.js` for real shared-control/smart-renderer checks; no separate CI job. Synthetic HTTP/media only; real file probing, authenticated browser work and supplier upload/generation evidence are separately recorded in the existing product integration record. Runtime reference-video/audio probing requires `ffprobe` on the service process PATH; missing tools reject before generation rather than skipping validation.
 
 
 Image contract/layer delta: `py -3.11 -B -m pytest -q enterprise/tests/test_model_request_contract.py enterprise/tests/test_zhenzhen_image_outputs.py enterprise/tests/test_generation_tasks.py` uses only synthetic requests, temporary roots and owned PNGs. Covers chosen JSON edit path/no fallback, layer source constraints, transparent multi-result archival, bounded metadata, nested URL/base64/list deduplication, reopened journal and existing task projection. Paid/Browser results and upstream 500 limitations remain separately recorded in the original PR/product record.

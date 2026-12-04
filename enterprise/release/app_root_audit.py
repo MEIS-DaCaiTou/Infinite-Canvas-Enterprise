@@ -499,6 +499,12 @@ _OTHER_FLOW_BY_SYMBOL: dict[tuple[str, str], str] = {
     # Optional upload preparation encodes to BytesIO only; no APP_ROOT or source
     # asset is written. Keep this explicit save call in the existing upload flow.
     ("enterprise/comfy_input_images.py", "prepare_image"): "W13",
+    # Reference normalization and foreground masks encode into BytesIO only.
+    ("enterprise/image_reference_preparation.py", "ImageReferencePreparation._one"): "W13",
+    ("enterprise/image_segmentation.py", "segment_data_url"): "W13",
+    # Video probing owns a NamedTemporaryFile outside APP_ROOT and unlinks it
+    # in finally. Original media and application files remain read-only.
+    ("enterprise/video_reference_preparation.py", "VideoReferencePreparation._one"): "W13",
     # Shared atomic primitive; W07/W08/W09 callers retain their own locks/roots.
     ("enterprise/local_json.py", "atomic_write_json"): "W09",
     ("enterprise/local_json.py", "document_lock"): "W09",
@@ -516,6 +522,9 @@ _OTHER_FLOW_BY_SYMBOL: dict[tuple[str, str], str] = {
     # is atomic within the account directory; cleanup unlinks only its own temp.
     ("enterprise/user_model_preferences.py", "save_preferences"): "W50",
     ("enterprise/db.py", "get_db"): "W18",
+    # Explicit developer bootstrap builds a new schema-current database beside
+    # its destination and publishes it create-only. Existing instances are checked read-only.
+    ("tools/check_development_runtime.py", "initialize_instance"): "W18",
     ("enterprise/db.py", "set_canvas_project"): "W09",
     ("enterprise/interceptors.py", "_write_history_records"): "W07",
     ("enterprise/interceptors.py", "normalize_resource_url"): "W13",
@@ -714,7 +723,7 @@ def _flow_for_operation(file: str, symbol: str) -> str:
 # calls remain duplicate records. Any added/removed/changed call drifts it.
 # W15 replaces the generic URL fallback with removal of this invocation's generated partial output.
 # W26 covers the shared runtime reconciliation guard and owned-state cleanup.
-EXPECTED_SITE_MANIFEST_DIGEST = "8e41b3bfe71cfc71194ca06d50237836aa1437a54b9cb67f116ae333c2e8e50d"
+EXPECTED_SITE_MANIFEST_DIGEST = "6962aef71dc26050f21963d8097cdc7808a55830bffba22a0a21a71b239bd89e"
 
 FLOW_ANCHORS: tuple[FlowAnchor, ...] = (
     FlowAnchor("W01", "main.py", "startup_event"),
