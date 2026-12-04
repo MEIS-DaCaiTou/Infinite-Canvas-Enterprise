@@ -134,9 +134,9 @@
       "license_expression": "MIT",
       "license_source_path": "static/vendor/ag-psd/LICENSE",
       "payload_files": {
-        "static/vendor/ag-psd/ag-psd-34.2.3.js": "52fd3ec7dd011529383c4bf602e01374c8ebeccd0d55a7142003344a2587fa21",
-        "static/vendor/ag-psd/LICENSE": "b714d2582faef662146039c5a660f4f0c02f7527f7e256402d0f570c4ca828d4",
-        "static/vendor/ag-psd/SOURCE.json": "af4d648b6d2cd3945befda65ec18fd628ef912a5871bbc579968f91abc4dcaa7"
+        "static/vendor/ag-psd/ag-psd-34.2.3.js": "7b054bf1080483ab8112b5bea0c602f1d377327c7c45fad4210ce47eea902626",
+        "static/vendor/ag-psd/LICENSE": "3907e1664a7d749644e33d1936ccad8c3d23df35277fca9ecec61146b46dc8fd",
+        "static/vendor/ag-psd/SOURCE.json": "727e902f2d349594032a4f3c69dee507e628f2b7d9e7b3802107fbb35c2551a0"
       }
     }
   ],
