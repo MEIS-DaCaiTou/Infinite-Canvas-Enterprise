@@ -1,5 +1,6 @@
 import base64
 import io
+import importlib.util
 import unittest
 from unittest.mock import patch
 from pathlib import Path
@@ -19,12 +20,14 @@ class FakeSession:
 
 
 class ImageSegmentationTests(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec('numpy'), 'Optional foreground checks require requirements-image-segmentation.txt')
     def test_mask_matches_original_size_and_soft_alpha(self):
         mask=predict_mask(Image.new('RGB', (320, 240), 'red'), FakeSession())
         self.assertEqual(mask.size, (320, 240))
         self.assertEqual(mask.getpixel((0, 120)), 0)
         self.assertEqual(mask.getpixel((319, 120)), 255)
 
+    @unittest.skipUnless(importlib.util.find_spec('numpy'), 'Optional foreground checks require requirements-image-segmentation.txt')
     def test_codec_returns_mask_only_without_asset_write(self):
         source=io.BytesIO();Image.new('RGB', (160, 120), 'red').save(source, 'PNG')
         with patch('enterprise.image_segmentation.model_path', return_value=Path(__file__)), patch('enterprise.image_segmentation._session', return_value=FakeSession()):
