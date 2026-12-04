@@ -1,6 +1,46 @@
 # Infinite Canvas Enterprise 代码与数据边界
 
-更新时间：2026-11-28
+更新时间：2026-12-04
+
+2026-12-04 累计审查补正：Node 自动合成保存先固定原节点对象、草稿和文档，等待绘图后仍属同一对象／草稿才进入原宿主提交。全屏 Editor 的合并／保存固定源节点与文档，并以打开代次识别当前窗口；旧操作不得回填、关闭或修改新打开画板的忙碌／错误状态。宿主仍负责上传后的原节点／画布身份核对、任务和保存，不新增任务表或保存系统。[定向验证与交接](docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#cumulative-pr-handoff-20261204)
+
+2026-12-03 MKT-01 徽章缩放更正：节点内徽章与原节点删除入口随世界缩放，仅浮层列表留在屏幕坐标；选框控制点／Hover描边原有补偿保留。Node不再将控制点变量写到父节点，避免误用于图内按钮；不新增第二套缩放计算或改动文档。更正下方上一轮“按屏幕尺寸排布”的表述。[原因与实测](docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-layer-badge-zoom-20261203)
+
+2026-12-03 MKT-01 节点图层浮层：新 `canvas-layer-popover.js` 只承担节点旁列表展示、悬停框、开闭与窗口边缘定位，Node 使用现有 adapter 装配；列表从 Session.doc.layers 逆序投影，不改底层绘制顺序，不新建图层状态源。显隐复用 Session.action/history 和现有草稿保存；只有UI展开／悬停留在会话内。浮层独立于缩放世界和选中态，点击自身工具栏保持，空白点击与拖动分开；全屏／智能改图／日志暂停交互与Esc。现有整节点删除入口仅移位，自动／手动画幅及素材路径保持。[本轮规则与验收](docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-node-layer-popover-20261203)
+
+2026-12-03 MKT-01 状态更正：沿原 `doc.boardSizing.mode`，Surface 仅对手动画幅装配的节点内移出手势应用距离判断；自动画幅无论拖多远都走原 Document.reframe。现有拖外框动作切手动，Session 历史及文档保存恢复该状态，不新建节点类型或第二套模式。adapter.detach 不再计算无效的自动收拢。下方上一轮无条件移出描述由本条更正。[明确依据](docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-layer-board-modes-20261203)
+
+2026-12-03 MKT-01 图层转移：`canvas-layer-layout` 只计算屏幕距离与接收落点，`Surface` 复用原指针手势区分近边编辑和明确移出，只有节点内装配移出回调；全屏保持裁切编辑。`Node` 复用 Document 提取／放置、原上传和 Session 忙碌保护，普通图片移动不生成替代像素，复杂层仅生成显示预览、原编辑片段保留；失效旧节点不得写回同 ID 新节点。SmartCanvas adapter 只协调原节点集合、连线、草稿、收拢与一次画布撤销，悬停／释放共用接收目标判断。外层描边改 outline，不占内容尺寸；不新增任务、供应商、存储、数据表或普通画布装配。此前“所有越界不移出”由本条修订。[依据与实操](docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-layer-transfer-20261203)
+
+2026-12-03 MKT-01 日志遮罩：SmartCanvas 样式按现有 `smartLogModal.open` 隐藏 body 外挂图层 Portal，使用 visibility 保留原控件尺寸测量；adapter 只报告日志是否阻塞交互，Node 手势／快捷键及外层画布快捷键复用该开关，不重建 Session、不清提示词、不新增弹窗状态或修改日志／任务数据。普通画布不装配此修改。[验证记录](docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-layer-log-overlay-20261203)
+
+2026-12-03 MKT-01 自动外框续修：Document 的 `reframe` 计算可见图层旋转后边界、重定文档原点并保留完整素材；可选 `boardSizing` 仅存自动／手动和最小尺寸，旧文档默认自动，无数据库迁移。Surface 在节点内以手势开始时的屏幕和文档重算，Node 按原比例同步节点位置／尺寸，原 adapter 发布实时草稿并刷新连接线。Session 历史同时恢复节点已有或缺省的几何参数。全屏原位编辑仍沿既有裁切展示，手动调整画幅记为固定，不将自动框替换成视觉装饰。无普通画布、生成链路或供应商变更；本条修正下文将所有节点外框固定的旧假设。[当前依据](docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-layer-auto-bounds-20261203)
+
+2026-12-03 MKT-01 固定画幅：Document 继续持有原素材、画板尺寸、完整图层坐标和顺序；Session 共用选中／历史，导入空画板也保留既定尺寸。Surface 用每层显示容器裁切，只有当前移动层在拖动时显示越界部分；选框独立呈现，鼠标释放不再触发旧 B1 的移出节点操作。角外旋转与等比缩放使用 Document 的几何计算，Node／Editor 只同步控件与原保存 adapter；全屏恢复键盘焦点，外层画布在编辑器打开时不处理节点快捷键。无新数据表、任务接口、供应商规则或普通画布装配。早前 B1 的移出工具与记录不再代表普通图层拖动行为。[当前交互记录](docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-layer-artboard-20261203)
+
+2026-12-02 MKT-03 贞贞文字定位：现有 `providers/image_text` 只为 `qwen3-vl-plus` 构造官方聊天文字定位请求，并将 0–999 的 `bbox_2d`／`text_content` 转为原行编辑器坐标；原始行与位置保存在原结果，缺项不补造。main 仅装配请求和转换，通用聊天／原 OCR 型号不变；Qwen3-VL 不误进仅供 OCR 型号的原生任务。前端只增加既有配置中的可选型号和提示，不认识新凭据或供应商路由；原 LLM 任务继续负责身份、受理、失败、保存与只读恢复，没有新 SDK／表／队列或普通画布入口。外部审核转发端只用于一次真实页面验证，已停用，不成为产品运行模块。[实际结果与剩余差距](docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-03-qwen3-spotting-live-20261202)
+
+2026-12-02 MKT 提交与定位：`Editor.submitImage` 在异步前取得文档／设置快照，`createNode` 的可选初始化仅在首次渲染前补派生来源和表单字段；生成任务仍由原 adapter 提交，原图和图层不重绘／粘贴。`providers/qwen_ocr` 是图片文字用途的薄协议适配，只接受用户明确配置的官方 HTTPS 主机并向同主机请求，不将中转 Key 改投官方；复用现有 OpenAI 平台／凭据／LLM 任务与 `image_text` 业务校验，普通聊天和其他渠道保持原链路。原生像素先旋转再归一化，原文字／位置与请求信息写入原结果正文，不新增表／队列／SDK／协议枚举。没有普通画布新入口；测试夹具和本机接收端留在外部开发目录并已停用，不进入产品。[接线与验证](docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-submission-native-ocr-20261202)
+
+2026-12-01 同图真实核验不改产品模块：独立画布沿现有 LLM／图片任务、凭据与归档提交 2 OCR＋1 融合；外部开发目录的短期本机转发仅保留本批完整回包，额度用尽后关闭、provider 与来源停用，不进入产品架构。格式／范围校验不等于文字位置真实；聊天输出本次无 `ocr_result`，不能伪称解析遗漏。官网 `/mweb/v1/ocr` 与 ImageFusion 是观察到的服务能力，不直接当作贞贞／方舟已公开参数。未来专用定位适配仍应复用原凭据／任务和行编辑器，不增加第二账本或将普通生成冒充自然融合已达标。[证据和后续条件](docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-ocr-fusion-live-20261201)
+
+2026-12-01 MKT 等待与失败反馈：`providers/image_text.result_error` 只校验已收到的文字及位置，不修造文本或发网络请求；原 `CanvasLLMTasks` 用显式可选 `image_text_recognition` 区分本业务与通用聊天，先归档原正文再判定业务失败。旧记录公开视图及任务中心复用同一校验，不改原正文／usage，不将这类失败恢复成成功。`canvas-image-text` 管理日志互斥、失败草稿及明确重识别确认；原任务客户端继续负责提交与查询。SmartCanvas 原派生入口只增加已有来源预检、空等待、固定预留尺寸与原位置回填；Editor／SmartEdit 只同步等待呈现及工具禁用状态。无新表、调度、供应商或普通画布入口。[模块与验收](docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-ui-failure-waiting-20261201)
+
+2026-12-01 MKT-03 缺字回执：`providers/image_text` 仅调整单次 OCR 提示，要求 Qwen 原有 `text`／`rotate_rect` 同时返回；不新增调用或第二次识别。`canvas-image-text` 兼容本入口归一化坐标下的四角与旋转框，对缺少文字的回执明确报错；保持原任务 ID、原文档与已有 LLM 查询、图片生成链路，不从坐标补造文字、不扩大到原生 DashScope 像素坐标、普通画布或供应商配置。[排查和验证](docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-03-missing-text-20261201)
+
+2026-12-01 MKT-03.C：智能画布原 `createLayerResultNode` 保存 `sourceNodeId`，原分离／派生入口在构造结果时传入所选原图的 `runInputRefs` 快照；定位 PNG 仍只进入真实请求，原图快照只用于既有预览。没有改动对比滑杆、比较规则、缩放或主图样式。可选节点字段沿原画布 JSON 持久化，没有新表、迁移、任务或存储层。本次已受理结果仅在独立 QA 画布补上已知同源关联，原供应商回执和图片不改，不批量猜测修复历史来源。[真实验证](docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-03-c-20261201)
+
+2026-12-01 MKT-01.D2 像素边界：仅在 `canvas-layer-smart-edit.drawEditMask` 修正归一化矩形到像素边缘的浮点舍入，避免精确边界多清除相邻一列／行；真实小数边缘仍向外覆盖所选像素。供应商输出的图层顺序、图像内容和原生整层回填保持；不通过通用自动重排或后端贴片掩盖已有遮挡质量问题。本轮层序对照只在独立 QA 画布和外部证据目录，无模型、任务、存储或普通画布扩展。[排查记录](docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-01-d2-fidelity-20261201)
+
+2026-11-30 MKT-03.B 只装配智能画布：`providers/image_text.py` 维护精确 Qwen OCR 型号、单原图请求和回复长度；main 只沿原 LLM 入口接线，文字正文先由原 `CanvasLLMTasks` 持久保存，再由独立 `canvas-image-text` 解析文字位置、管理逐行草稿及选中联动。兼容本模块明确要求的 0–1000 坐标和实际返回的旋转矩形，不把 DashScope 绝对像素响应默认为相同单位。原图尺寸通过既有原图读取器取得，不从缩略图推断。文字生成先复用原图加载／上传，按已修改行制作同尺寸定位 PNG，再沿原图片任务、派生节点和归档执行；不硬贴文字或重绘用户原图。普通画布不加载或安装新组件。没有新任务表、存储服务、SDK 或供应商固定路由。[实现与真实识别证据](docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-03-b-20261130)
+
+2026-11-30 MKT-01.D2 周边参照：全屏智能改图复用原 `CanvasLayerSurface` 画板，仅由 `canvas-layer-viewport` 映射所选层与原画板视图；标记层裁切在编辑舞台内。`canvas-layer-editor` 负责周边平移／滚动、退出命中与原视图恢复，编辑时禁止普通图层移动；`canvas-layer-smart-edit` 的所选层原图、标记、任务及整层回填保持既有链路，不将周边层合成后提交，不增加新任务／存储／供应商或统一抠图步骤。[本次验证](docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-01-d2-layer-context-20261130)
+
+2026-11-30 MKT-01.D2：SmartEdit 只对已声明支持 edits／mask 的模型且全部标记为矩形时生成同源尺寸的 PNG 遮罩，透明区域可编辑、其余不透明；经原素材上传以 `role=mask` 进入既有图片 edits 分支，不增加任务、存储或后端贴片。点标记、混合标注沿原定位图路径，方舟原生坐标路径优先。`providers/zhenzhen.py` 仅给精确 GPT Image 2.6 Flare／Sunburst 公开的透明背景能力补旗标，不把它泛化到其他分组或普通 5.5。结果仍直接引用归档整图，不复用旧 Alpha 或把矩形硬贴回原图。真实三次质量证据与新遮罩本机请求证据分列。[本批记录](docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-01-d2-quality-20261130)
+
+2026-11-29 MKT-01.D2 标记拖动：`canvas-layer-annotations` 扩展标记命中、归一化移动和角点缩放几何，不读取编辑会话或历史。`canvas-layer-smart-edit` 原指针事件负责预览手势、松手入一次历史和取消恢复；提示词组件继续按原标记 ID 刷新缩略图。标记仍是临时修改指示，模型参数、任务、图层文档和保存契约沿用原服务。[实施与验证](docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-01-d2-marker-drag-20261129)
+
+2026-11-28 MKT-01.D2：`canvas-layer-smart-edit` 只生成完整源图／定位提示、呈现等待和校验已归档图的尺寸比例及透明度，`applyResult` 直接引用归档资源并沿原历史入一层。选框只用于定位，新任务不生成矩形贴片或复用旧 Alpha；`canvas-layer-edit-result` 留给历史已受理的 `regionEdit` 配方。方舟 5.0 精确型号的坐标及单张透明参考能力留在供应商适配，透明输入复用参考图准备的解码元数据。画布 adapter 只协调原任务回填、源校验和保存。已有图层文档无需迁移。[D2 实施记录](docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-01-d2-20261128)
 
 2026-11-28 SUP-03.Z 参考图清晰度：`ImageReferencePreparation` 只准备本批授权输入，原文件满足已声明限制时直接复用字节，必要格式／方向转换保留分辨率，模型输入像素／文件限制才允许缩小；批内缓存、原素材和 Alpha 保留。方舟原生 5.5 的 `reference_input` 与输出 `size_rules` 分列，旧工坊没有完整声明的输入上限不从其他渠道推定。main 装配原能力和可选 Journal 回调，既有 JSON 分支复用准备结果；32 MiB 编码／请求预算仍是项目门禁，超限在 HTTP 提交前停止，不自动降画质或截断素材。任务中心只呈现原 `image_preparation.items` 的可选处理原因及原始／提交尺寸，兼容历史记录；没有新任务、存储、供应商或重试系统。
 

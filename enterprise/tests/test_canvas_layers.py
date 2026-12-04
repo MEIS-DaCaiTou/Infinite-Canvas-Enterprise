@@ -6,12 +6,21 @@ from enterprise.seedream_capabilities import NATIVE_MODEL
 from enterprise.providers.image_outputs import layer_metadata
 
 
-@pytest.mark.parametrize('script', ['document', 'session', 'layout', 'interactions', 'smart_edit', 'edit_result', 'export', 'editor', 'viewport', 'annotations'])
+@pytest.mark.parametrize('script', ['document', 'session', 'layout', 'interactions', 'smart_edit', 'edit_result', 'export', 'editor', 'viewport', 'annotations', 'popover'])
 def test_layer_frontend_interactions(script):
     import subprocess
     from pathlib import Path
     root = Path(__file__).parents[2]
     subprocess.run(['node', str(Path(__file__).with_name(f'test_canvas_layer_{script}.js'))],
+                   cwd=root, check=True, timeout=30)
+
+
+@pytest.mark.parametrize('script', ['test_canvas_marketing_tasks.js', 'test_canvas_node_smart_edit.js'])
+def test_marketing_output_waiting_and_reserved_position(script):
+    import subprocess
+    from pathlib import Path
+    root = Path(__file__).parents[2]
+    subprocess.run(['node', str(Path(__file__).with_name(script))],
                    cwd=root, check=True, timeout=30)
 
 

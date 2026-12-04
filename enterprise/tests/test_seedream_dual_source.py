@@ -6,8 +6,10 @@ from pathlib import Path
 import httpx
 import pytest
 from fastapi import HTTPException
+from PIL import Image
 
 from enterprise.creation_settings import native_background_parameters
+from enterprise.image_reference_preparation import ImageReferencePreparation
 from enterprise.provider_image_profiles import image_profile_for, validate_image_size, ImageProfileError
 from enterprise.providers import suppliers, volcengine_images as ark, zhenzhen
 from enterprise.seedream_capabilities import NATIVE_MODEL
@@ -20,6 +22,18 @@ ZZ = {"id": "department-images", "supplier": "zhenzhen", "protocol": "openai",
       "base_url": "https://t8.example/v1", "image_models": ["seedream-v5.5", "seedream-v5.5/layer-decomposition"]}
 
 
+def test_workshop_pro_keeps_documented_png_without_claiming_native_alpha():
+    model='seedream-v5-pro'
+    provider={**ZZ, 'image_models':[model]}
+    assert suppliers.public_image_profiles(provider)[model]['supports_transparent_background'] is False
+    source='data:image/png;base64,original'
+    body=zhenzhen.image_body(model,'change only the bag','1024x1536','',[source],{})
+    assert body['output_format']=='png' and body['image']==[source]
+    assert 'background' not in body and 'mask' not in body
+    with pytest.raises(HTTPException,match='透明背景能力'):
+        native_background_parameters(provider,model,'transparent')
+
+
 def test_reference_limits_are_separate_from_output_sizes_and_supplier_contracts():
     profile=image_profile_for(ARK,NATIVE_MODEL)
     assert profile['reference_input']=={'formats':['PNG','JPEG','WEBP'],'max_file_bytes':30000000,
@@ -30,6 +44,49 @@ def test_reference_limits_are_separate_from_output_sizes_and_supplier_contracts(
     # borrow either those limits or the much smaller generated-image limits.
     assert 'reference_input' not in image_profile_for(ZZ,'seedream-v5.5')
     assert 'reference_input' not in image_profile_for(ZZ,'gpt-image-2')
+
+
+@pytest.mark.parametrize("model", sorted(ark.COORDINATE_EDIT_MODELS))
+def test_ark_coordinate_edit_keeps_exact_frame_without_sending_a_guide_or_mask(model):
+    provider = {**ARK, "image_models": [model]}
+    profile = suppliers.public_image_profiles(provider)[model]
+    assert profile["coordinate_edit"] is True and profile["supports_mask"] is False
+    assert profile["requires_transparent_reference"] is True
+    assert profile["reference_input"] == image_profile_for(ARK, NATIVE_MODEL)["reference_input"]
+    assert not image_profile_for(ZZ, model).get("coordinate_edit")
+    assert not image_profile_for(ARK, NATIVE_MODEL).get("coordinate_edit")
+    prompt = "将图1<bbox>437 156 633 237</bbox>的帽子改黑"
+    source = "data:image/png;base64,fixture"
+    body = ark.image_body(model, prompt, "1152x1536", [source])
+    assert body == {"model": model, "size": "1152x1536", "prompt": prompt,
+                    "image": [source], "response_format": "url",
+                    "output_format": "png", "watermark": False}
+    with pytest.raises(HTTPException):
+        ark.image_body(model, prompt, "512x512", [source])
+    transparent = native_background_parameters(provider, model, "transparent")
+    assert ark.image_body(model, prompt, "1152x1536", [source], background_options=transparent)["background"] == "transparent"
+    for references in ([], [source, source]):
+        with pytest.raises(HTTPException, match="仅接受一张"):
+            ark.image_body(model, prompt, "1152x1536", references, background_options=transparent)
+
+
+def test_ark_transparent_coordinate_edit_prepares_only_a_transparent_source(tmp_path):
+    model = "doubao-seedream-5-0-pro-260628"
+    profile = image_profile_for(ARK, model)
+    png, jpeg = tmp_path / "layer.png", tmp_path / "opaque.jpg"
+    Image.new("RGBA", (32, 32), (255, 255, 255, 0)).save(png)
+    Image.new("RGB", (32, 32), "white").save(jpeg)
+    source, opaque = {"url": png.name}, {"url": jpeg.name}
+    preparation = ImageReferencePreparation([source, opaque], lambda ref: tmp_path / ref["url"], limits=profile["reference_input"])
+    background = native_background_parameters(ARK, model, "transparent")
+
+    async def prepare():
+        result = await ark.prepare_references(preparation, [source], profile, background)
+        assert len(result) == 1 and result[0].startswith("data:image/png;base64,")
+        with pytest.raises(HTTPException, match="需要已导入且带透明通道"):
+            await ark.prepare_references(preparation, [opaque], profile, background)
+
+    asyncio.run(prepare())
 
 
 @pytest.mark.parametrize("size", ["1K", "1.5K", "2K", "1024x1024", "2880x1440"])
@@ -155,7 +212,8 @@ def test_legacy_native_size_migration_matches_frozen_function():
 
 
 @pytest.mark.parametrize("code,status,message", [("SetLimitExceeded",429,"Account model paused"),
-    ("AccountQuotaExceeded",429,"Account model paused"), ("",403,"The request failed because your account has an overdue balance.")])
+    ("AccountQuotaExceeded",429,"Account model paused"), ("",403,"The request failed because your account has an overdue balance."),
+    ("ModelNotOpen",404,"Your account has not activated the model doubao-seedream-5-0-pro-260628.")])
 def test_native_account_limits_are_not_reported_as_temporary_traffic_limits(code,status,message):
     calls, identified = [], []
     class Sink:
@@ -174,6 +232,7 @@ def test_native_account_limits_are_not_reported_as_temporary_traffic_limits(code
         asyncio.run(run())
     assert error.value.status_code == status and code in error.value.detail
     if status==403:assert '欠费' in error.value.detail
+    if status==404:assert '尚未开通' in error.value.detail and NATIVE_MODEL in error.value.detail
     assert '稍后重试' not in error.value.detail
     assert 'original-denied-call' in error.value.detail
     assert calls == ['POST'] and identified[0][0] == 'original-denied-call'

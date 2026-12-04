@@ -22,3 +22,14 @@ const mask=B.foreground(pixels,width,height),output=B.apply(pixels,mask);
 assert.equal(output[3],0);assert.equal(output[center+3],255);assert.deepEqual([...output.slice(center,center+3)],[255,255,255]);
 assert.equal(output[(2*width+2)*4+3],255);assert.equal(pixels[3],255); // Original bytes remain intact.
 console.log('Shared selection/history, crop, source deduplication and enclosed white logo details passed');
+
+const fixed=new (require('../../static/js/canvas-layer-session.js').Session)({id:'fixed',layerDocument:{version:2,width:790,height:1162,layers:[]}});
+const added=fixed.addImage({url:'/large.png'},2048,1024);assert.deepEqual([fixed.doc.width,fixed.doc.height],[790,1162]);assert.equal(added.width,790);
+fixed.remember();fixed.doc.layers=[];fixed.addImage({url:'/new.png'},100,100);assert.deepEqual([fixed.doc.width,fixed.doc.height],[790,1162]);
+fixed.history(-1);assert.equal(fixed.doc.layers[0].asset.url,'/large.png');
+const ordering=new (require('../../static/js/canvas-layer-session.js').Session)({id:'order',images:[{url:'/a.png',width:100,height:100}]});
+const bottom=ordering.doc.layers[0],top=ordering.addImage({url:'/b.png'},40,40);ordering.selected=top.id;
+assert.equal(ordering.reorder(bottom.id,top.id,true),true);assert.equal(ordering.doc.layers.at(-1).id,bottom.id);assert.equal(ordering.selected,top.id);
+ordering.history(-1);assert.equal(ordering.doc.layers.at(-1).id,top.id);ordering.history(1);assert.equal(ordering.doc.layers.at(-1).id,bottom.id);
+ordering.action('visible',bottom.id);assert.equal(D.hit(ordering.doc,50,50).id,top.id,'hidden layers are skipped');
+ordering.action('remove',top.id);assert.equal(ordering.doc.layers.length,1);ordering.history(-1);assert.equal(ordering.doc.layers.length,2);

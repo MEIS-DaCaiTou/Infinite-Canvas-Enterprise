@@ -1,13 +1,7 @@
-/* A bounded edit reuses source pixels outside the user's boxes. This is local
- * composition, independent of supplier protocols and persistent task storage.
- * Transparent bounded edits keep the source silhouette; unrestricted edits
- * still require a real transparent response from the selected supplier.
+/* Restore the pixel recipe saved by older, already accepted layer edits.
+ * New smart edits use the complete model output directly.
  */
 (function(root){
-    function regionsFor(marks){
-        if(!marks.length||marks.some(m=>m.kind!=='marker'||!m.rect||m.rect.width<=0||m.rect.height<=0))return [];
-        return marks.map(m=>({...m.rect}));
-    }
     function compose(source,generated,width,height,regions,{keepAlpha=false}={}){
         const output=new Uint8ClampedArray(source);
         for(const r of regions){
@@ -34,6 +28,6 @@
         const asset=await upload(canvas.toDataURL('image/png'),'smart-edit-local.png');
         return {...asset,kind:'image',natural_w:width,natural_h:height,width,height};
     }
-    const api={regionsFor,compose,prepare};root.CanvasLayerEditResult=api;
+    const api={compose,prepare};root.CanvasLayerEditResult=api;
     if(typeof module!=='undefined')module.exports=api;
 })(typeof window!=='undefined'?window:globalThis);

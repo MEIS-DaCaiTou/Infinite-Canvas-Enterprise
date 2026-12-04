@@ -62,10 +62,16 @@ IMAGE_FAMILIES = [
         _gpt(reference_endpoint="edits", reference_encoding="multipart", supports_auto_size=False,
              max_references=14, supports_async=False)),
     (("gpt-image-2.6-flare", "gpt-image-2.6-sunburst"),
-        _gpt(reference_endpoint="edits", reference_encoding="multipart")),
+        # The supplier's 2.6 edits schema explicitly exposes background and PNG.
+        # https://gpt-best.apifox.cn/api-534982355
+        _gpt(reference_endpoint="edits", reference_encoding="multipart",
+             supports_background=True, supports_transparent_background=True)),
     # Supplier SDK offers these concrete sizes, but no complete custom-size
     # contract. Keep its confirmed presets distinct from arbitrary dimensions.
     (("seedream-v5-pro",), {"mode": "pixel", "supports_quality": False, "supports_mask": False,
+        # This workshop alias has no confirmed native-alpha request yet. Do not
+        # charge transparent-layer edits using only a prompt and a second guide.
+        "supports_transparent_background": False,
         "supports_auto_size": False, "supports_custom_size": False, "max_references": 10,
         "size_presets": ["1024x1024", "1536x1024", "1024x1536", "2048x2048", "4096x4096"]}),
     # 2026-11-19 supplier catalog: native background and PNG output. The layer
@@ -146,6 +152,9 @@ def image_body(model, prompt, size, quality, references, aspect_parameters, back
     if len(references) < profile.get("min_references", 0) or len(references) > profile.get("max_references", 16):
         raise HTTPException(400, f"当前模型需要 {profile.get('min_references', 0)}–{profile.get('max_references', 16)} 张参考图，未提交生成")
     body = {"model": model, "prompt": prompt, "response_format": "url"}
+    if model == "seedream-v5-pro":
+        # The workshop API and its public canvas both explicitly request PNG.
+        body["output_format"] = "png"
     if profile["mode"] == "aspect-size":
         body.update(aspect_parameters)
     else:

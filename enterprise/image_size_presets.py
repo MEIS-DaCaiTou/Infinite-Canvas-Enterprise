@@ -51,4 +51,3 @@ class ImageSizePresets:
             if len(remaining) == len(presets):
                 raise KeyError(preset_id)
             atomic_write_json(path, {'presets': remaining}, create_parent=True)
-

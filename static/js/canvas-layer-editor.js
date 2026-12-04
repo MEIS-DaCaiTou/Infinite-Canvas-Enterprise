@@ -9,27 +9,45 @@
     class Editor{
         constructor(adapter){
             this.adapter=adapter;this.images=new Map();
-            this.dialog=document.createElement('dialog');this.dialog.className='canvas-layer-editor';document.body.append(this.dialog);
+            this.dialog=document.createElement('dialog');this.dialog.className='canvas-layer-editor';this.dialog.tabIndex=-1;document.body.append(this.dialog);
             this.dialog.addEventListener('click',event=>this.click(event));
             this.dialog.addEventListener('change',event=>this.change(event));
             this.dialog.addEventListener('input',event=>this.change(event,true));
             this.dialog.addEventListener('cancel',event=>{event.preventDefault();if(this.popup){this.popup=null;this.render();}else this.close();});
             this.dialog.addEventListener('dragover',event=>{event.preventDefault();event.stopPropagation();});
+            this.dialog.addEventListener('pointerdown',event=>{
+                const row=event.target.closest('[data-layer-id]');if(event.button!==0 || !row || this.busy || this.smartEditing || event.target.closest('[data-action=visible]'))return;
+                this.listDrag={row,id:row.dataset.layerId,x:event.clientX,y:event.clientY};
+            });
+            this.dialog.addEventListener('pointermove',event=>{
+                const drag=this.listDrag;if(!drag)return;
+                if(!drag.moved&&Math.hypot(event.clientX-drag.x,event.clientY-drag.y)<4)return;
+                if(!drag.moved)drag.row.setPointerCapture(event.pointerId);drag.moved=true;event.preventDefault();this.clearDropMarkers();const drop=this.layerDropTarget(event);
+                drop?.row.classList.add(drop.above?'drop-above':'drop-below');
+            });
+            this.dialog.addEventListener('pointercancel',()=>{this.listDrag=null;this.clearDropMarkers();});
+            this.dialog.addEventListener('pointerup',event=>{
+                const drag=this.listDrag;this.listDrag=null;this.clearDropMarkers();if(!drag?.moved)return;
+                event.preventDefault();event.stopPropagation();drag.row.addEventListener('click',e=>{e.preventDefault();e.stopImmediatePropagation();},{once:true,capture:true});
+                const drop=this.layerDropTarget(event);if(drop&&this.session.reorder(drag.id,drop.row.dataset.layerId,drop.above))this.changed();
+            });
             this.dialog.addEventListener('drop',event=>{event.preventDefault();event.stopPropagation();this.importFiles([...event.dataTransfer.files].filter(file=>file.type.startsWith('image/')));});
             this.dialog.addEventListener('paste',event=>{const files=[...event.clipboardData.files].filter(file=>file.type.startsWith('image/'));if(files.length){event.preventDefault();event.stopPropagation();this.importFiles(files);}});
-            this.dialog.addEventListener('keydown',event=>{
+            this.keyDown=event=>{
                 if(event.target.closest('[data-layer-annotation-text]'))return;
                 if(event.code==='Space'&&!this.smartEditing&&!event.target.closest('input,textarea,select,[contenteditable=true]')){event.preventDefault();this.spacePan=true;this.dialog.querySelector('.layer-stage').style.cursor='grab';}
                 const zoomAction=CanvasLayerViewport.keyAction(event);
                 if(zoomAction&&!event.target.closest('input,textarea,select,[contenteditable=true]')){event.preventDefault();event.stopPropagation();this.setZoom(zoomAction);return;}
                 if(event.key==='Enter'&&event.target.matches('[data-zoom-percent]')){event.preventDefault();this.setZoom('zoom-'+event.target.value);return;}
+                if(['Delete','Backspace'].includes(event.key)&&!this.smartEditing&&!event.target.closest('input,textarea,select,[contenteditable=true]')&&this.tool==='select'&&this.selectedLayer()&&!this.selectedLayer().locked){event.preventDefault();this.session.action('remove');this.changed();event.stopPropagation();return;}
                 if(event.key==='Escape' && this.popup){event.preventDefault();this.popup=null;this.render();event.stopPropagation();return;}
                 if((event.ctrlKey || event.metaKey) && event.key.toLowerCase()==='z' && !event.target.matches('input,textarea')){
                     event.preventDefault();if(this.tool==='mask')this.surface.action(event.shiftKey?'mask-redo':'mask-undo');else this.history(event.shiftKey ? 1 : -1);
                 }
                 if(event.key==='Escape' && ['crop','mask'].includes(this.tool)){event.preventDefault();this.surface.action('cancel');}
                 event.stopPropagation();
-            });
+            };
+            this.dialog.addEventListener('keydown',this.keyDown);
             window.addEventListener('keyup',event=>{if(event.code==='Space'){this.spacePan=false;const stage=this.dialog.querySelector('.layer-stage');if(stage)stage.style.cursor='';}});
             window.addEventListener('studio-lang-change',()=>{
                 if(this.prompt===this.defaultPrompt)this.prompt=t('promptDefault');
@@ -38,6 +56,7 @@
             window.addEventListener('resize',()=>{if(this.dialog.open){this.positionBoard();this.surface?.layout();}});
         }
         async open(nodeId,index=0,options={}){
+            this.openVersion=(this.openVersion || 0)+1;
             this.session=CanvasLayerSession.get(this.adapter.node(nodeId));
             this.nodeId=nodeId;this.index=index;this.error='';this.messageKey='';this.editingProperty='';this.busy=false;
             this.popup=null;this.view=null;this.smartView=null;this.smartEditing=false;this.spacePan=false;
@@ -73,12 +92,19 @@
             this.modelKey=saved?.provider_id && saved?.model ? saved.provider_id+'|'+saved.model : '';
         }
         async close(){
+            const version=this.openVersion,nodeId=this.nodeId;
             this.surface?.textInput?.commit('blur');
             if(this.smartEditing)this.smartEdit.close(false);
             if(!this.busy && this.adapter.node(this.nodeId)?.layerDraft)await this.run('save');
-            await this.adapter.flush?.(this.nodeId);this.dialog.close();clearInterval(this.timer);this.paintVersion=(this.paintVersion || 0)+1;CanvasLayerNode.layout();
+            await this.adapter.flush?.(nodeId);if(this.openVersion!==version)return;
+            this.dialog.close();clearInterval(this.timer);this.paintVersion=(this.paintVersion || 0)+1;CanvasLayerNode.layout();
         }
         selectedLayer(){return this.doc.layers.find(layer=>layer.id===this.selected);}
+        clearDropMarkers(){this.dialog.querySelectorAll('.drop-above,.drop-below').forEach(el=>el.classList.remove('drop-above','drop-below'));}
+        layerDropTarget(event){
+            const row=[...this.dialog.querySelectorAll('[data-layer-id]')].find(el=>{const r=el.getBoundingClientRect();return event.clientX>=r.left&&event.clientX<=r.right&&event.clientY>=r.top&&event.clientY<=r.bottom;});
+            if(row){const r=row.getBoundingClientRect();return{row,above:event.clientY<r.top+r.height/2};}
+        }
         remember(){this.session.remember();}
         changed(){this.messageKey='';this.adapter.draft(this.nodeId,D.clone(this.doc));this.render();}
         history(direction){if(this.session.history(direction))this.changed();}
@@ -128,7 +154,7 @@
                 <label>${esc(t('prompt'))}<textarea data-setting="prompt">${esc(this.prompt)}</textarea></label><div class="layer-fields"><label>${esc(t('limit'))}<input data-setting="limit" type="number" min="1" max="99" placeholder="${esc(t('auto'))}" value="${esc(this.limit)}" ${splitProfile.supports_layer_limit===false?'disabled':''}></label><label>${esc(t('resolution'))}<select data-setting="size">${['auto','1K','1.5K','2K'].map(size=>`<option value="${size}" ${this.size===size?'selected':''}>${size==='auto'?esc(t('auto')):size}</option>`).join('')}</select></label></div>
                 <p class="layer-note">${esc(t('limitHint'))}</p><label class="layer-check"><input data-setting="recognize" type="checkbox" ${this.recognize?'checked':''} ${splitProfile.supports_layer_text_recognition===false?'disabled':''}>${esc(t('ocr'))}</label><p class="layer-note">${esc(t(splitProfile.supports_layer_limit===false?'channelOptionsUnavailable':'channelHint'))}</p>${incompatibleSplit?button('reset-split','resetSplitOptions','rotate-ccw'):''}${this.models?.length?button('split','start','layers','primary'):`<p class="layer-note">${esc(t('noProvider'))}</p>`}</div>`;
             this.dialog.innerHTML=`<div class="layer-shell"><header class="layer-header"><strong>${esc(t('title'))}</strong><button type="button" class="layer-button layer-board-download-trigger" data-action="board-download-menu" aria-haspopup="menu" aria-controls="layer-board-download" aria-expanded="${this.popup==='board-download'}">${icon('layers')}${esc(t('download'))}</button><div class="layer-output-group"><button type="button" class="layer-button layer-fusion" data-action="output" ${this.session.outputMode==='fusion'?`aria-haspopup="dialog" aria-controls="layer-fusion-panel" aria-expanded="${this.popup==='fusion'}"`:''}>${icon(this.session.outputMode==='merge'?'layers':'scan')}<span>${esc(t(this.session.outputMode==='merge'?'merge':'fusion'))}</span>${this.session.outputMode==='fusion'?icon('sparkles'):''}</button><button type="button" class="layer-button icon chevron" data-action="mode-menu" aria-label="${esc(t('options'))}" aria-haspopup="menu" aria-controls="layer-output-options" aria-expanded="${this.popup==='mode'}">${icon('chevron-down')}</button></div>${button('close','close','x','icon layer-close')}</header>
-                <div class="layer-workspace"><aside class="layer-list-pane" aria-label="${esc(t('layers'))}"><div class="layer-list" role="list">${[...this.doc.layers].reverse().map(layer=>`<div class="layer-row ${layer.id===this.selected?'selected':''} ${layer.visible?'':'is-hidden'}" data-layer-id="${esc(layer.id)}"><button class="layer-pick" type="button" data-action="select" title="${esc(this.layerName(layer))}">${layer.kind==='image'?`<img src="${esc(layer.asset.url)}" alt="">`:'<span class="layer-kind">T</span>'}<span>${esc(this.layerName(layer))}</span></button><button class="layer-button icon" type="button" data-action="visible" title="${esc(t(layer.visible?'hide':'showOnly'))}" aria-label="${esc(t(layer.visible?'hide':'showOnly'))}" aria-pressed="${layer.visible}">${icon(layer.visible?'eye':'eye-off')}</button></div>`).join('')}</div>${button('import-menu','import','layers','layer-import')}</aside>
+                <div class="layer-workspace"><aside class="layer-list-pane" aria-label="${esc(t('layers'))}"><div class="layer-list" role="list">${[...this.doc.layers].reverse().map(layer=>`<div class="layer-row ${layer.id===this.selected?'selected':''} ${layer.visible?'':'is-hidden'}" data-layer-id="${esc(layer.id)}"><button class="layer-pick" type="button" data-action="select" title="${esc(this.layerName(layer))}">${layer.kind==='image'?`<img src="${esc(layer.asset.url)}" alt="" draggable="false">`:'<span class="layer-kind">T</span>'}<span>${esc(this.layerName(layer))}</span></button><button class="layer-button icon" type="button" data-action="visible" title="${esc(t(layer.visible?'hide':'showOnly'))}" aria-label="${esc(t(layer.visible?'hide':'showOnly'))}" aria-pressed="${layer.visible}">${icon(layer.visible?'eye':'eye-off')}</button></div>`).join('')}</div>${button('import-menu','import','layers','layer-import')}</aside>
                 <section class="layer-stage" aria-label="${esc(t('preview'))}"><div class="layer-artboard">${CanvasLayerSurface.html()}</div>${floating}</section></div>
                 <div class="layer-bottom-tools" ${['crop','mask'].includes(this.tool)?'hidden':''} role="toolbar" aria-label="${esc(t('tool'))}">${tool('tool-select','select','mouse-pointer-2',this.tool==='select'?'active':'')}${tool('tool-pen','pen','pencil',this.tool==='pen'?'active':'')}${tool('tool-arrow','arrow','arrow-up-right',this.tool==='arrow'?'active':'')}${tool('tool-text','text','type',this.tool==='text'?'active':'')}${tool('tool-eraser','eraser','eraser',this.tool==='eraser'?'active':'')}<span class="layer-tool-divider"></span>${tool('undo','undo','undo-2')}${tool('redo','redo','redo-2')}<span class="layer-tool-divider"></span>${this.popup==='zoom'?`<input class="layer-zoom-input" data-zoom-percent aria-label="${esc(t('zoomPercent'))}" value="${Math.round((this.viewScale||1)*100)}" inputmode="decimal">`:`<button type="button" class="layer-button icon layer-zoom" style="width:auto;padding:0 9px" data-action="zoom-menu" aria-label="${esc(t('zoom'))}" aria-haspopup="menu" aria-expanded="false">100%</button>`}${this.popup==='annotation-text'?`<div class="layer-annotation-palette">${CanvasLayerAnnotations.palette(this.session.textColor||'#ff3355')}</div>`:''}</div>
                 <div class="layer-surface-tools">${CanvasLayerSurface.toolHtml(this.session)}</div>
@@ -149,6 +175,7 @@
             if(downloadMenu)downloadMenu.style.right=(this.dialog.getBoundingClientRect().right-downloadTrigger.getBoundingClientRect().right)+'px';
             const zoomMenu=this.dialog.querySelector('.zoom-menu');if(zoomMenu){const box=this.dialog.querySelector('.layer-bottom-tools').getBoundingClientRect(),dialog=this.dialog.getBoundingClientRect();Object.assign(zoomMenu.style,{right:dialog.right-box.right+'px',bottom:dialog.bottom-box.top+8+'px'});}
             this.bindDrag();this.positionBoard();this.paint();
+            this.dialog.focus?.({preventScroll:true});
             if(this.popup==='zoom')this.dialog.querySelector('[data-zoom-percent]')?.select();
         }
         positionBoard(){
@@ -156,13 +183,15 @@
             if(!this.view)this.view=CanvasLayerViewport.fit(stageSize(stage),{x:0,y:0,width:this.doc.width,height:this.doc.height});
             this.minimumZoom=Math.min(.25,CanvasLayerViewport.fit(stageSize(stage),{x:0,y:0,width:this.doc.width,height:this.doc.height}).zoom);
             const view=this.smartEditing&&this.smartView?this.smartView:this.view,scale=this.viewScale=view.zoom;
-            Object.assign(board.style,{width:this.doc.width*this.view.zoom+'px',height:this.doc.height*this.view.zoom+'px',left:this.view.x+'px',top:this.view.y+'px',transform:'none',margin:0});
+            const context=this.smartEditing&&this.smartView?CanvasLayerViewport.boardFromSource(this.smartView,this.selectedLayer(),this.smartDoc):this.view;
+            // Reuse the painted board at its existing resolution; never add its surrounding layers to the editing source.
+            Object.assign(board.style,{width:this.doc.width*this.view.zoom+'px',height:this.doc.height*this.view.zoom+'px',left:context.x+'px',top:context.y+'px',transform:`scale(${context.zoom/this.view.zoom})`,transformOrigin:'0 0',margin:0});
             const zoom=this.dialog.querySelector('.layer-zoom');if(zoom)zoom.textContent=Math.round(scale*100)+'%';
             const palette=this.dialog.querySelector('.layer-annotation-palette'),textTool=this.dialog.querySelector('[data-action=tool-text]');if(palette)palette.style.left=(textTool.offsetLeft+textTool.offsetWidth/2)+'px';
             const tools=this.dialog.querySelector('.layer-surface-tools'),r=board.getBoundingClientRect();if(tools){const half=tools.offsetWidth/2+8;Object.assign(tools.style,{left:Math.max(half,Math.min(innerWidth-half,r.left+r.width/2))+'px',top:Math.min(innerHeight-65,r.bottom+12)+'px'});}
             const layer=this.selectedLayer(),selection=this.dialog.querySelector('.layer-selection');
             selection.hidden=!layer || !layer.visible || this.tool!=='select' || Boolean(this.surface?.editingText);
-            const floating=this.dialog.querySelector('.layer-floating-tools');if(floating)floating.hidden=!layer || !layer.visible || Boolean(this.surface?.editingText);
+            const floating=this.dialog.querySelector('.layer-floating-tools');if(floating)floating.hidden=!layer || !layer.visible || Boolean(this.surface?.editingText) || Boolean(this.surface?.gesture?.moved);
             if(layer){Object.assign(selection.style,{left:layer.x*scale+'px',top:layer.y*scale+'px',width:layer.width*scale+'px',height:layer.height*scale+'px',transform:`rotate(${layer.rotation}deg)`});
                 const toolbar=this.dialog.querySelector('.layer-floating-tools');
                 if(toolbar){const r=board.getBoundingClientRect(),s=stage.getBoundingClientRect();
@@ -253,21 +282,30 @@
         }
         async run(action){
             if(this.busy)return;this.busy=true;this.error='';this.render();
+            const version=this.openVersion,session=this.session,nodeId=this.nodeId,node=this.adapter.node(nodeId),draft=node?.layerDraft,doc=D.clone(this.doc);
+            const current=()=>this.openVersion===version && this.session===session && this.nodeId===nodeId && this.dialog.open;
             try{
                 if(action==='fusion')await this.generate();
-                else if(action==='merge'){const canvas=document.createElement('canvas');await D.paint(this.doc,canvas,{loadImage:url=>this.loadImage(url,false)});await this.adapter.merge(this.nodeId,canvas.toDataURL('image/png'),this.doc);this.dialog.close();CanvasLayerNode.layout();}
-                else if(['download-layer','export','zip','psd'].includes(action))await this.exportFor(this.session,action);
+                else if(action==='merge'){
+                    const canvas=document.createElement('canvas');await D.paint(doc,canvas,{loadImage:url=>this.loadImage(url,false)});
+                    if(!current() || this.adapter.node(nodeId)!==node)return;
+                    await this.adapter.merge(nodeId,canvas.toDataURL('image/png'),doc);
+                    if(current()){this.dialog.close();CanvasLayerNode.layout();}
+                }
+                else if(['download-layer','export','zip','psd'].includes(action))await this.exportFor(session,action);
                 else if(action==='split'){
                     const settings=CanvasLayerSeparation.parameters({mode:'description',prompt:this.prompt || t('promptDefault'),
                         limit:this.limit,recognize:this.recognize,size:this.size},this.models.find(m=>m.key===this.modelKey),t('promptDefault'));
-                    const target=await this.adapter.separate(this.nodeId,this.index,settings);
+                    const target=await this.adapter.separate(nodeId,this.index,settings);
+                    if(!current())return;
                     this.nodeId=target.id;this.session=CanvasLayerSession.get(target);this.index=0;this.popup=null;this.watch();
-                }else if(action==='query')await this.adapter.query(this.nodeId);
+                }else if(action==='query')await this.adapter.query(nodeId);
                 else{
-                    const canvas=document.createElement('canvas');await D.paint(this.doc,canvas,{loadImage:url=>this.loadImage(url,false)});
-                    await this.adapter.commit(this.nodeId,D.clone(this.doc),canvas.toDataURL('image/png'));this.messageKey='saved';
+                    const canvas=document.createElement('canvas');await D.paint(doc,canvas,{loadImage:url=>this.loadImage(url,false)});
+                    if(!current() || this.adapter.node(nodeId)!==node || node.layerDraft!==draft)return;
+                    await this.adapter.commit(nodeId,doc,canvas.toDataURL('image/png'));if(current())this.messageKey='saved';
                 }
-            }catch(error){this.error=error.message;}finally{this.busy=false;this.render();}
+            }catch(error){if(current())this.error=error.message;}finally{if(this.openVersion===version){this.busy=false;if(this.dialog.open)this.render();}}
         }
         watch(){
             clearInterval(this.timer);this.timer=setInterval(()=>{
@@ -302,16 +340,21 @@
         }
         smartPresentation(){
             const editor=this,stage=()=>this.dialog.querySelector('.layer-stage');
-            return {fullscreen:true,container:()=>this.dialog,contains:target=>Boolean(target.closest('.layer-header,.layer-bottom-tools,.zoom-menu,.layer-list-pane')),
+            return {fullscreen:true,container:()=>this.dialog,contains:target=>Boolean(target.closest('.layer-header,.layer-bottom-tools,.zoom-menu,.layer-list-pane,.layer-stage')),
                 onEditOpen(){editor.popup=null;editor.dialog.querySelectorAll('.layer-popup,.layer-annotation-palette').forEach(el=>el.remove());editor.smartEditing=true;editor.dialog.classList.add('is-smart-editing');},
-                onEditClose(){editor.smartEditing=false;editor.smartView=null;editor.dialog.classList.remove('is-smart-editing');if(editor.dialog.open)editor.render();},
+                onEditClose(){editor.smartEditing=false;editor.smartView=null;editor.dialog.classList.remove('is-smart-editing','is-smart-waiting');if(editor.dialog.open)editor.render();},
                 focusLayer(id,layerId,doc){editor.smartDoc=doc;editor.smartView=CanvasLayerViewport.fit(stageSize(stage()),{x:0,y:0,width:doc.width,height:doc.height},40);editor.smartMinimumZoom=Math.min(.25,editor.smartView.zoom);editor.positionBoard();return {...editor.view};},
                 restoreViewport(view){editor.view=view;},
                 layerBounds(){if(!editor.smartView)return;const r=stage().getBoundingClientRect(),v=editor.smartView;return {left:r.left+v.x,top:r.top+v.y,width:editor.smartDoc.width*v.zoom,height:editor.smartDoc.height*v.zoom,bottom:r.top+v.y+editor.smartDoc.height*v.zoom};},
+                clipBounds(){return stage().getBoundingClientRect();},
                 controlBounds(){const r=stage().getBoundingClientRect();return {left:r.left+12,top:r.top,width:r.width-24,right:r.right-12,bottom:r.bottom-55};},
                 pan(dx,dy){editor.smartView.x+=dx;editor.smartView.y+=dy;editor.positionBoard();},
                 zoom(x,y,delta){const r=stage().getBoundingClientRect();editor.smartView=CanvasLayerViewport.zoomAt(editor.smartView,editor.smartView.zoom*Math.exp(-delta*.01),{x:x-r.left,y:y-r.top},editor.smartMinimumZoom);editor.positionBoard();},
-                syncHistory(s){for(const [key,list] of [['undo',s.undo],['redo',s.redo]]){const button=editor.dialog.querySelector('[data-action='+key+']');if(button){button.disabled=!list.length||Boolean(s.pendingTaskId||s.submitting);button.title=t(list.length?key:key==='undo'?'noUndo':'noRedo');}}},
+                syncHistory(s){
+                    const waiting=Boolean(s.pendingTaskId||s.submitting);editor.dialog.classList.toggle('is-smart-waiting',waiting);
+                    editor.dialog.querySelectorAll('.layer-bottom-tools [data-action^=tool-]:not([data-action=tool-select]),.layer-output-group button').forEach(button=>button.disabled=waiting);
+                    for(const [key,list] of [['undo',s.undo],['redo',s.redo]]){const button=editor.dialog.querySelector('[data-action='+key+']');if(button){button.disabled=!list.length||waiting;button.title=t(list.length?key:key==='undo'?'noUndo':'noRedo');}}
+                },
                 keyAction(event){const action=CanvasLayerViewport.keyAction(event);if(action){editor.setZoom(action);return true;}return false;}
             };
         }
@@ -339,14 +382,17 @@
             return this.imageModels;
         }
         async submitImage(session,nodeId){
-            const chosen=this.chooseImageModel(session,await this.ensureConfig());
+            // Capture before config, image loading and upload yield to other edits.
+            const doc=D.clone(session.doc),prompt=session.prompt,longest=Number(session.outputResolution || 1536);
+            const selection={imageModelKey:session.imageModelKey,node:{layerSettings:D.clone(session.node.layerSettings || {})}};
+            const models=await this.ensureConfig();
+            const chosen=selection.imageModelKey?models.find(m=>m.provider+'|'+m.model===selection.imageModelKey):this.chooseImageModel(selection,models);
             if(!chosen)throw Error(t('noProvider'));
-            const canvas=document.createElement('canvas'),doc=session.doc;
+            const canvas=document.createElement('canvas');
             await D.paint(doc,canvas,{loadImage:url=>this.loadImage(url,false)});
             const upload=await this.adapter.upload(canvas.toDataURL('image/png'));
-            const longest=Number(session.outputResolution || 1536),factor=longest/Math.max(doc.width,doc.height);
+            const factor=longest/Math.max(doc.width,doc.height);
             const size=Math.max(64,Math.round(doc.width*factor/16)*16)+'x'+Math.max(64,Math.round(doc.height*factor/16)*16);
-            const prompt=session.prompt;
             const target=await this.adapter.separate(nodeId,0,{provider_id:chosen.provider,model:chosen.model,size,
                 prompt:prompt || (StudioI18n.lang()==='en'?'Blend the composition. Preserve the product, text and logo.':'融合当前构图，协调光影，保留商品、文字和标志。'),_reference:upload});
             return target;
@@ -357,13 +403,14 @@
             if(chosen)session.imageModelKey=chosen.provider+'|'+chosen.model;return chosen;
         }
         async generate(){
-            await this.submitImage(this.session,this.nodeId);
-            this.dialog.close();clearInterval(this.timer);
+            const version=this.openVersion,session=this.session,nodeId=this.nodeId;
+            await this.submitImage(session,nodeId);
+            if(this.openVersion===version && this.session===session){this.dialog.close();clearInterval(this.timer);}
         }
         bindDrag(){
             const root=this.dialog.querySelector('.layer-artboard');
             this.surface=new CanvasLayerSurface.Surface(root,this.session,{
-                canInteract:()=>!this.spacePan,
+                canInteract:()=>!this.spacePan&&!this.smartEditing,
                 loadImage:url=>this.loadImage(url),onChange:()=>this.changed(),onDraft:()=>this.adapter.draft(this.nodeId,D.clone(this.doc)),
                 segmentImage:data=>this.segmentImage(data),
                 onSelection:()=>this.selectionChanged(),onMode:()=>this.render(),onLayout:()=>this.positionBoard(),onError:error=>{this.error=error.message;},
@@ -373,10 +420,18 @@
                 onMaskResult:(layer,canvas)=>this.applyMask(layer,canvas)
             });
             const stage=this.dialog.querySelector('.layer-stage');let pan;
-            stage.onpointerdown=e=>{if(e.button===1 || e.altKey || this.spacePan){e.preventDefault();pan={x:e.clientX,y:e.clientY,view:{...this.view}};stage.setPointerCapture(e.pointerId);}else if(e.target===stage&&e.button===0){this.selected='';this.tool='select';this.popup=null;this.render();}};
-            stage.onpointermove=e=>{if(pan){this.view={...pan.view,x:pan.view.x+e.clientX-pan.x,y:pan.view.y+e.clientY-pan.y};this.positionBoard();}};
-            stage.onpointerup=()=>{pan=null;};
-            stage.onwheel=e=>{e.preventDefault();const r=stage.getBoundingClientRect();this.view=CanvasLayerViewport.wheel(this.view,e,{x:e.clientX-r.left,y:e.clientY-r.top},this.minimumZoom);this.positionBoard();this.surface.layout();};
+            stage.onpointerdown=e=>{
+                if(this.smartEditing&&!this.smartView)return;
+                if(e.button===1 || e.altKey || this.spacePan || this.smartEdit?.state?.pan){
+                    e.preventDefault();pan={x:e.clientX,y:e.clientY,smart:this.smartEditing,view:{...(this.smartEditing?this.smartView:this.view)}};stage.setPointerCapture(e.pointerId);
+                }else if(this.smartEditing&&e.button===0){
+                    // Resolve the hit before closing, while the source-focused board transform is still applied.
+                    this.selected=this.surface.hit(this.surface.point(e))?.id||'';this.smartEdit.close();
+                }else if(e.target===stage&&e.button===0){this.selected='';this.tool='select';this.popup=null;this.render();}
+            };
+            stage.onpointermove=e=>{if(pan){this[pan.smart?'smartView':'view']={...pan.view,x:pan.view.x+e.clientX-pan.x,y:pan.view.y+e.clientY-pan.y};this.positionBoard();if(pan.smart)this.smartEdit.layout();}};
+            stage.onpointerup=stage.onpointercancel=()=>{pan=null;};
+            stage.onwheel=e=>{e.preventDefault();if(this.smartEditing&&!this.smartView)return;const r=stage.getBoundingClientRect(),smart=this.smartEditing,key=smart?'smartView':'view';this[key]=CanvasLayerViewport.wheel(this[key],e,{x:e.clientX-r.left,y:e.clientY-r.top},smart?this.smartMinimumZoom:this.minimumZoom);this.positionBoard();if(smart)this.smartEdit.layout();else this.surface.layout();};
         }
         async exportFor(session,action){
             return CanvasLayerExport.exportDocument(session.doc,action,{selected:session.selected,loadImage:url=>this.loadImage(url,false),

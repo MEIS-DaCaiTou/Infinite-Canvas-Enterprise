@@ -10,12 +10,20 @@ import httpx
 from fastapi import HTTPException
 
 from enterprise.image_layers import layer_parameters
-from enterprise.seedream_capabilities import NATIVE_MODEL, image_profile as seedream_profile, validate_request
+from enterprise.seedream_capabilities import (
+    NATIVE_MODEL, RESOLUTIONS, SINGLE_IMAGE_SIZE_RULES,
+    image_profile as seedream_profile, validate_request,
+)
 from enterprise.providers.image_execution import complete_image_submission
 from enterprise.providers.submission import provider_submission_unknown
 
 DEFAULT_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
 IMAGE_TASK_QUERY_SUPPORTED = False
+# https://docs.volcengine.com/docs/ark/seedream-5-0-pro-editing-guide?lang=zh
+COORDINATE_EDIT_MODELS = {"doubao-seedream-5-0-pro-260628", "doubao-seedream-5-0-flash-260915"}
+# Image-reference limits are independent of generated-image dimensions.
+REFERENCE_INPUT_LIMITS = {"formats": ["PNG", "JPEG", "WEBP"], "max_file_bytes": 30_000_000,
+                          "max_pixels": 36_000_000, "min_edge": 15, "max_aspect": 16}
 
 
 def is_seedream_model(model):
@@ -75,20 +83,43 @@ def configure_provider(provider):
 
 
 def image_profile(provider, model):
-    if not is_provider(provider) or model != NATIVE_MODEL:
+    if not is_provider(provider) or (model != NATIVE_MODEL and model not in COORDINATE_EDIT_MODELS):
         return {}
-    # Reference inputs have their own limits; size_rules describes OUTPUTS.
-    # https://docs.volcengine.com/docs/ark/image-generation-api?lang=zh
-    inputs = {"formats": ["PNG", "JPEG", "WEBP"], "max_file_bytes": 30_000_000,
-              "max_pixels": 36_000_000, "min_edge": 15, "max_aspect": 16}
+    inputs = {**REFERENCE_INPUT_LIMITS, "formats": list(REFERENCE_INPUT_LIMITS["formats"])}
+    if model in COORDINATE_EDIT_MODELS:
+        return {
+            "mode": "pixel", "model_family": "seedream-5.0", "coordinate_edit": True,
+            "supports_quality": False, "supports_mask": False, "supports_async": False,
+            "supports_background": True, "supports_transparent_background": True,
+            "requires_transparent_reference": True, "reference_input": inputs,
+            "supports_auto_size": False, "supports_custom_size": True,
+            "resolutions": list(RESOLUTIONS), "size_rules": dict(SINGLE_IMAGE_SIZE_RULES),
+            "max_references": 10,
+        }
     profile = {**seedream_profile(), "supports_async": False, "reference_input": inputs}
     profile["layer_profile"]["reference_input"] = {**inputs, "formats": ["PNG", "JPEG"], "min_pixels": 262144}
     return profile
 
 
+def _require_single_reference(references):
+    if len(references) != 1:
+        raise HTTPException(400, "Seedream 5.0 透明输出仅接受一张带透明通道的参考图")
+
+
+async def prepare_references(preparation, references, profile, background_options):
+    if profile.get("requires_transparent_reference") and background_options.get("background") == "transparent":
+        _require_single_reference(references)
+        item = await preparation.get(references[0])
+        if not item["meta"].get("alpha"):
+            raise HTTPException(400, "Seedream 5.0 透明输出需要已导入且带透明通道的参考图")
+        return [item["data_url"]]
+    return await preparation.urls(references)
+
+
 def image_body(model, prompt, size, references, *, layer_options=None, background_options=None):
     layers = layer_options is not None
-    if model != NATIVE_MODEL:
+    coordinate_model = model in COORDINATE_EDIT_MODELS and not layers
+    if model != NATIVE_MODEL and not coordinate_model:
         body = {"model": model, "prompt": prompt, "response_format": "url",
                 "size": size if layers else normalize_legacy_size(size, model)}
         if references:
@@ -101,7 +132,8 @@ def image_body(model, prompt, size, references, *, layer_options=None, backgroun
                         **layer_parameters(layer_options))
         return body
     try:
-        size = validate_request(size, references, layers=layers)
+        size = validate_request(size, references, layers=layers,
+                                model_name="Seedream 5.0" if coordinate_model else "Seedream 5.5")
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     body = {"model": model, "prompt": prompt, "size": size, "response_format": "url",
@@ -115,7 +147,10 @@ def image_body(model, prompt, size, references, *, layer_options=None, backgroun
     else:
         if references:
             body["image"] = list(references)
-        body["background"] = "auto"
+        if coordinate_model and (background_options or {}).get("background") == "transparent":
+            _require_single_reference(references)
+        if not coordinate_model:
+            body["background"] = "auto"
         body.update(background_options or {})
     return body
 
@@ -141,10 +176,12 @@ async def execute_image(client, endpoint, headers, *, provider, model, prompt, s
             "SetLimitExceeded": "方舟模型用量上限已触发，模型服务已暂停；请管理员在方舟开通管理页调整用量上限或安心体验模式",
             "AccountQuotaExceeded": "方舟账号额度不足；请管理员在方舟控制台核对账户额度",
         }
+        inactive = response.status_code == 404 and isinstance(error, dict) and "has not activated the model" in str(error.get("message", "")).lower()
         overdue = response.status_code == 403 and isinstance(error, dict) and "overdue balance" in str(error.get("message", "")).lower()
-        if overdue or response.status_code == 429 and code in messages:
+        if inactive or overdue or response.status_code == 429 and code in messages:
             request_id = raw.get("request_id") or response.headers.get("x-request-id", "")
-            detail = "方舟账号欠费，当前模型调用被暂停；请管理员在方舟费用中心核对并处理欠费" if overdue else messages[code]
+            detail = (f"方舟账号尚未开通模型 {model}；请管理员在方舟控制台开通该模型后再使用"
+                      if inactive else "方舟账号欠费，当前模型调用被暂停；请管理员在方舟费用中心核对并处理欠费" if overdue else messages[code])
             if code:
                 detail += f"（{code}）"
             if request_id:

@@ -3,8 +3,9 @@
     const D=CanvasLayerDocument,B=CanvasLayerBitmap,t=key=>StudioI18n.t('layers.'+key);
     const handles=['nw','n','ne','e','se','s','sw','w'];
     const esc=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-    const html=()=>`<canvas class="layer-preview" aria-label="${esc(t('preview'))}"></canvas><div class="layer-render-items"></div><canvas class="layer-ink-preview"></canvas>
-        <div class="layer-selection">${handles.map(c=>`<button type="button" class="layer-handle" data-corner="${c}" aria-label="${esc(t('geometry'))} ${c}"></button>`).join('')}</div>
+    const corners=['nw','ne','se','sw'];
+    const html=()=>`<canvas class="layer-preview" aria-label="${esc(t('preview'))}"></canvas><div class="layer-render-items"></div><canvas class="layer-ink-preview"></canvas><div class="layer-board-outline"></div>
+        <div class="layer-selection">${corners.map(c=>`<button type="button" class="layer-rotate-handle" data-layer-rotate="${c}" aria-label="${esc(t('rotation'))} ${c}"></button><button type="button" class="layer-handle" data-corner="${c}" aria-label="${esc(t('geometry'))} ${c}"></button>`).join('')}</div>
         ${handles.map(c=>`<button type="button" class="layer-board-handle" data-board-edge="${c}" aria-label="${esc(t('boardResize'))} ${c}"></button>`).join('')}
         <div class="layer-crop-frame" hidden><div class="layer-crop-area">${handles.map(c=>`<button type="button" class="layer-handle" data-crop-edge="${c}" aria-label="${esc(t('crop'))} ${c}"></button>`).join('')}</div></div><canvas class="layer-mask-preview" hidden></canvas>`;
     function toolHtml(s){
@@ -20,6 +21,8 @@
         constructor(root,session,options){this.root=root;this.s=session;this.o=options;this.elements=new Map();this.bind();this.paint();}
         point(event){const r=this.root.getBoundingClientRect();return{x:(event.clientX-r.left)/r.width*this.s.doc.width,y:(event.clientY-r.top)/r.height*this.s.doc.height};}
         hit(p){
+            // Idle imagery is clipped to the fixed artboard, including its hit area.
+            if(p.x<0 || p.y<0 || p.x>this.s.doc.width || p.y>this.s.doc.height)return;
             return [...this.s.doc.layers].reverse().find(layer=>{
                 if(!layer.visible || layer.locked)return false;const q=local(layer,p);
                 if(q.x<0 || q.y<0 || q.x>=layer.width || q.y>=layer.height)return false;
@@ -30,8 +33,14 @@
         layout(){
             const doc=this.s.doc,scale=this.root.clientWidth/doc.width;
             this.root.style.setProperty('--layer-control-scale',String(this.root.clientWidth/Math.max(1,this.root.getBoundingClientRect().width)));
-            doc.layers.forEach((layer,index)=>{const el=this.elements.get(layer.id);if(el)Object.assign(el.style,{left:layer.x*scale+'px',top:layer.y*scale+'px',width:layer.width*scale+'px',height:layer.height*scale+'px',transform:`rotate(${layer.rotation}deg)`,opacity:layer.opacity,display:layer.visible?'block':'none',visibility:layer.id===this.editingText?'hidden':'',zIndex:index+1});});
+            const transforming=Boolean(this.gesture?.moved),dragged=transforming&&this.gesture.kind==='move'?this.gesture.layer.id:'';
+            this.root.classList.toggle('is-transforming',transforming);
+            doc.layers.forEach((layer,index)=>{const el=this.elements.get(layer.id);if(el){
+                Object.assign(el.style,{left:layer.x*scale+'px',top:layer.y*scale+'px',width:layer.width*scale+'px',height:layer.height*scale+'px',transform:`rotate(${layer.rotation}deg)`,opacity:layer.opacity,display:layer.visible?'block':'none',visibility:layer.id===this.editingText?'hidden':'',zIndex:index+1});
+                el.parentElement.style.zIndex=index+1;el.parentElement.classList.toggle('is-dragging',layer.id===dragged);
+            }});
             const editable=!this.o.canEdit || this.o.canEdit(),layer=this.s.layer(),selection=this.root.querySelector('.layer-selection');selection.hidden=Boolean(this.editingText) || !editable || !layer || !layer.visible || this.s.tool!=='select';
+            const frame=this.root.querySelector('.layer-board-outline');if(frame?.style)frame.style.zIndex=doc.layers.length+2;
             if(layer)Object.assign(selection.style,{left:layer.x*scale+'px',top:layer.y*scale+'px',width:layer.width*scale+'px',height:layer.height*scale+'px',transform:`rotate(${layer.rotation}deg)`,zIndex:doc.layers.length+3});
             this.root.querySelectorAll('[data-board-edge]').forEach(el=>el.hidden=!editable || this.s.tool!=='select');
             const crop=this.root.querySelector('.layer-crop-frame'),mask=this.root.querySelector('.layer-mask-preview');crop.hidden=this.s.tool!=='crop';mask.hidden=this.s.tool!=='mask' || !this.s.mask;
@@ -44,9 +53,9 @@
         }
         async paint(){
             const doc=this.s.doc,container=this.root.querySelector('.layer-render-items'),ids=new Set(doc.layers.map(l=>l.id));
-            for(const [id,el] of this.elements)if(!ids.has(id)){el.remove();this.elements.delete(id);}
+            for(const [id,el] of this.elements)if(!ids.has(id)){el.parentElement.remove();this.elements.delete(id);}
             for(const layer of doc.layers){
-                let el=this.elements.get(layer.id);if(!el){el=document.createElement('canvas');el.className='layer-render-item';el.dataset.surfaceLayer=layer.id;el.setAttribute('aria-label',layer.name || layer.text || t('image'));container.append(el);this.elements.set(layer.id,el);}
+                let el=this.elements.get(layer.id);if(!el){el=document.createElement('canvas');el.className='layer-render-item';el.dataset.surfaceLayer=layer.id;el.setAttribute('aria-label',layer.name || layer.text || t('image'));const slot=document.createElement('div');slot.className='layer-render-slot';slot.append(el);container.append(slot);this.elements.set(layer.id,el);}
                 const signature=JSON.stringify([layer.asset?.url,layer.crop,layer.width,layer.height,layer.flipX,layer.flipY,layer.text,layer.fontSize,layer.fontFamily,layer.color,layer.bold,layer.italic,layer.fontWeight,layer.lineHeight]);
                 if(el.dataset.rendered!==signature){
                     el.dataset.rendered=signature;const copy={...layer,x:0,y:0,rotation:0,opacity:1,visible:true};
@@ -70,35 +79,54 @@
                 if(s.tool==='mask' && s.mask){this.maskDown(p);drag={kind:'mask'};}
                 else if(s.tool==='crop' && s.crop){
                     const layer=s.layer(),q=local(layer,p);drag={kind:'crop',start:q,initial:{...s.crop},edge:event.target.closest('[data-crop-edge]')?.dataset.cropEdge};
-                }else if(edge){s.remember();drag={kind:'board',start:p,doc:D.clone(s.doc),edge};this.o.onBoardStart?.();}
+                }else if(edge){drag={kind:'board',start:p,doc:D.clone(s.doc),edge};this.o.onBoardStart?.();}
+                else if(event.target.closest('[data-layer-rotate]')){
+                    const layer=s.layer();if(!layer || layer.locked)return;drag={kind:'rotate',layer,initial:D.clone(layer),start:p};
+                }
                 else if(event.target.closest('[data-corner]')){
-                    const layer=s.layer();if(!layer || layer.locked)return;s.remember();drag={kind:'resize',layer,initial:D.clone(layer),start:p,edge:event.target.closest('[data-corner]').dataset.corner};
+                    const layer=s.layer();if(!layer || layer.locked)return;drag={kind:'resize',layer,initial:D.clone(layer),start:p,edge:event.target.closest('[data-corner]').dataset.corner};
                 }else if(s.tool==='text'){
                     s.remember();const layer=D.addText(s.doc,'');Object.assign(layer,{x:p.x,y:p.y,color:s.textColor||'#ff3355',fontSize:24*this.s.doc.width/root.clientWidth,fontWeight:600,lineHeight:1.25,fontFamily:'sans-serif'});s.selected=layer.id;s.tool='select';this.paint();this.editText(layer,true);return;
                 }else if(s.tool==='pen' || s.tool==='arrow'){
-                    s.remember();const stroke={kind:s.tool,color:s.penColor,width:Number(s.penWidth),points:[p]};(s.doc.annotations ||= []).push(stroke);drag={kind:'draw',stroke};
+                    s.remember();const stroke={kind:s.tool,color:s.penColor,width:Number(s.penWidth),points:[p]};(s.doc.annotations ||= []).push(stroke);drag={kind:'draw',stroke,remembered:true};
                 }else if(s.tool==='eraser'){
                     s.remember();s.doc.annotations=(s.doc.annotations || []).filter(stroke=>!stroke.points.some(q=>Math.hypot(q.x-p.x,q.y-p.y)<Number(s.penWidth)*3));this.notify();return;
                 }else{
-                    const layer=this.hit(p);
+                    const outside=p.x<0||p.y<0||p.x>s.doc.width||p.y>s.doc.height;
+                    const layer=outside&&event.target.closest('.layer-selection')?s.layer():this.hit(p);
                     s.selected=layer?.id || '';if(!layer || layer.locked){this.layout();this.o.onSelection?.();return;}
-                    s.remember();drag={kind:'move',layer,start:p,x:layer.x,y:layer.y};
+                    drag={kind:'move',layer,start:p,x:layer.x,y:layer.y};
                 }
+                this.gesture=drag;
                 drag.clientStart={x:event.clientX,y:event.clientY};
+                drag.autoBounds=['move','resize','rotate'].includes(drag.kind)&&this.o.autoBounds&&s.doc.boardSizing?.mode!=='manual';
+                if(drag.autoBounds || drag.kind==='move'&&this.o.onDropOutside){
+                    drag.initialDoc=D.clone(s.doc);drag.before=s.snapshot();drag.screen=root.getBoundingClientRect();this.o.onBoardStart?.();
+                }
                 root.setPointerCapture(event.pointerId);this.layout();this.o.onSelection?.();
             };
             root.onpointermove=event=>{
                 if(!drag)return;
                 if(!drag.moved&&Math.hypot(event.clientX-drag.clientStart.x,event.clientY-drag.clientStart.y)<3)return;
-                const p=this.point(event),s=this.s;drag.moved=true;
+                const s=this.s,p=drag.initialDoc?{x:(event.clientX-drag.screen.left)/drag.screen.width*drag.initialDoc.width,y:(event.clientY-drag.screen.top)/drag.screen.height*drag.initialDoc.height}:this.point(event);
+                if(!drag.remembered&&!['crop','mask'].includes(drag.kind)){s.remember();drag.remembered=true;}drag.moved=true;
+                // Recompute from the pointer-down document, never from the already rebased preview.
+                if(drag.initialDoc){const id=drag.layer.id;s.doc=D.clone(drag.initialDoc);drag.layer=s.doc.layers.find(layer=>layer.id===id);}
                 if(drag.kind==='move'){drag.layer.x=drag.x+p.x-drag.start.x;drag.layer.y=drag.y+p.y-drag.start.y;this.layout();}
-                if(drag.kind==='resize'){D.resize(drag.layer,drag.initial,drag.edge,p.x-drag.start.x,p.y-drag.start.y,!event.altKey);this.paint();}
+                if(drag.kind==='resize'){D.resize(drag.layer,drag.initial,drag.edge,p.x-drag.start.x,p.y-drag.start.y,!event.altKey);this.layout();this.paint();}
+                if(drag.kind==='rotate'){D.rotate(drag.layer,drag.initial,drag.start,p,event.shiftKey);this.layout();}
+                if(drag.initialDoc){
+                    drag.detach=drag.kind==='move'&&drag.initialDoc.boardSizing?.mode==='manual'&&Boolean(this.o.onDropOutside)&&CanvasLayerLayout.detachAt(drag.screen,{x:event.clientX,y:event.clientY});
+                    const bounds=drag.detach?{left:0,top:0,width:drag.initialDoc.width,height:drag.initialDoc.height}:drag.autoBounds?D.reframe(s.doc,drag.kind==='move'):null;
+                    if(bounds)this.o.onBoardResize?.(bounds,drag.initialDoc);this.layout();
+                }
                 if(drag.kind==='board'){
                     // Use the initial screen rectangle so resizing never feeds back into pointer coordinates.
                     const r=drag.screen,scale=r.width/drag.doc.width,x=(event.clientX-drag.clientX)/scale,y=(event.clientY-drag.clientY)/scale;
                     const left=drag.edge.includes('w')?Math.min(drag.doc.width-32,x):0,top=drag.edge.includes('n')?Math.min(drag.doc.height-32,y):0;
                     const width=drag.edge.includes('e')?Math.max(32,drag.doc.width+x):drag.doc.width-left,height=drag.edge.includes('s')?Math.max(32,drag.doc.height+y):drag.doc.height-top;
                     s.doc.width=Math.round(width);s.doc.height=Math.round(height);
+                    s.doc.boardSizing={mode:'manual',minWidth:s.doc.boardSizing?.minWidth || drag.doc.width,minHeight:s.doc.boardSizing?.minHeight || drag.doc.height};
                     s.doc.layers.forEach((layer,index)=>{layer.x=drag.doc.layers[index].x-left;layer.y=drag.doc.layers[index].y-top;});
                     s.doc.annotations=(drag.doc.annotations || []).map(stroke=>({...stroke,points:stroke.points.map(q=>({x:q.x-left,y:q.y-top}))}));
                     this.o.onBoardResize?.({left,top,width:s.doc.width,height:s.doc.height},drag.doc);this.layout();
@@ -120,18 +148,17 @@
             };
             root.addEventListener('pointerdown',event=>{if(drag?.kind==='board'){drag.screen=root.getBoundingClientRect();drag.clientX=event.clientX;drag.clientY=event.clientY;}});
             root.onpointerup=event=>{
-                if(!drag)return;const gesture=drag;drag=null;this.maskLast=null;
+                if(!drag)return;const gesture=drag;drag=null;this.gesture=null;this.maskLast=null;this.layout();
                 if(gesture.kind==='crop' || gesture.kind==='mask')return;
-                if(!gesture.moved && ['move','resize','board'].includes(gesture.kind)){this.s.undo.pop();this.o.onSelection?.();return;}
-                const p=this.point(event),doc=this.s.doc;
-                if(gesture.kind==='move'&&this.o.onDropOutside&&(p.x<0||p.y<0||p.x>doc.width||p.y>doc.height)){
-                    this.o.onDropOutside(gesture.layer).catch(error=>this.o.onError?.(error));return;
+                if(!gesture.moved && ['move','resize','rotate','board'].includes(gesture.kind)){this.o.onSelection?.();return;}
+                if(gesture.detach){
+                    Promise.resolve(this.o.onDropOutside(gesture.layer,gesture.before)).catch(error=>this.o.onError?.(error));return;
                 }
                 this.notify();
             };
             root.onpointercancel=()=>{
-                if(!drag)return;const kind=drag.kind;drag=null;
-                if(['move','resize','board','draw'].includes(kind)){this.s.history(-1);this.paint();this.o.onMode?.();}
+                if(!drag)return;const gesture=drag;drag=null;this.gesture=null;
+                if(gesture.remembered&&['move','resize','rotate','board','draw'].includes(gesture.kind)){this.s.history(-1);this.paint();this.o.onMode?.();}this.layout();
             };
             root.ondblclick=event=>{if(event.target.closest('input,textarea'))return;const layer=this.hit(this.point(event));if(layer?.kind==='text'){event.preventDefault();event.stopPropagation();this.s.selected=layer.id;this.editText(layer);}};
         }

@@ -8,38 +8,61 @@
         const s=CanvasLayerSession.get(node);
         return `<div class="layer-inline-board" data-layer-node="${esc(node.id)}" style="width:${layout.width}px;height:${layout.height}px"><div class="layer-inline-title" title="${esc(t('moveNode'))}">${icon('grip-vertical')}${icon('layers')}<span>${esc(t('title'))}</span><small>${esc(t('doubleClickEdit'))}</small></div><div class="layer-inline-surface">${CanvasLayerSurface.html()}</div>
             ${!s.doc.layers.length?`<div class="layer-empty"><i data-lucide="layers"></i><p>${esc(t('emptyHint'))}</p><button class="layer-button" data-layer-action="import-menu">${esc(t('addImage'))}</button></div>`:''}
-            <div class="layer-inline-badges">${button('full','full','maximize-2')}<button type="button" data-layer-action="full" aria-label="${esc(t('layers'))}">${icon('layers')}<span data-layer-count>${s.doc.layers.length}</span></button></div><input type="file" accept="image/*" multiple hidden data-inline-import></div>`;
+            <div class="layer-inline-badges">${button('full','full','maximize-2')}<button type="button" class="layer-trigger-badge" data-layer-action="layers" aria-label="${esc(t('layers'))}" aria-expanded="${Boolean(s.layerPanelOpen)}" aria-controls="node-layers-${esc(node.id)}">${icon('layers')}<span class="layer-trigger-count" data-layer-count>${s.doc.layers.length}</span><span class="layer-trigger-open">${icon('chevron-right')}</span><span class="layer-trigger-close">${icon('chevron-left')}</span></button></div><input type="file" accept="image/*" multiple hidden data-inline-import></div>`;
     }
     class Board{
         constructor(root,node){
             this.root=root;this.node=node;this.s=CanvasLayerSession.get(node);
             this.portal=document.createElement('div');this.portal.className='layer-node-portal';document.body.append(this.portal);
             this.surface=new CanvasLayerSurface.Surface(root.querySelector('.layer-inline-surface'),this.s,{
+                autoBounds:true,
                 canEdit:()=>Boolean(this.s.inlineEditing&&adapter.isSingleSelected(node.id)&&!editor.smartEdit.owns(node.id)),
-                canInteract:()=>!this.s.busy&&!editor.smartEdit.owns(node.id),
+                canInteract:()=>!this.s.busy&&!editor.smartEdit.owns(node.id)&&!adapter.interactionBlocked?.(),
                 onGestureStart:()=>clearTimeout(this.s.commitTimer),
                 loadImage:url=>editor.loadImage(url),onChange:()=>this.changed(),onDraft:()=>adapter.draft(node.id,D.clone(this.s.doc)),
                 segmentImage:data=>editor.segmentImage(data),
                 onSelect:()=>{document.activeElement?.blur();this.s.inlineEditing=true;adapter.select(node.id);},onSelection:()=>this.controls(),onMode:()=>this.controls(),onLayout:()=>this.layout(),onError:error=>this.message(error.message),
-                onDropOutside:layer=>this.detach(layer),
-                onBoardStart:()=>{this.geometry={x:node.x,y:node.y,w:Number(node.w) || 340};},
-                onBoardResize:(bounds,initial)=>{const scale=this.geometry.w/initial.width;node.x=this.geometry.x+bounds.left*scale;node.y=this.geometry.y+bounds.top*scale;node.w=bounds.width*scale;node.h=bounds.height*scale;
-                    Object.assign(root.closest('.image-node').style,{left:node.x+'px',top:node.y+'px',width:node.w+'px',height:node.h+'px'});root.style.width=node.w+'px';root.style.height=node.h+'px';},
+                onBoardStart:()=>{this.boardGeometry={x:node.x,y:node.y,w:Number(node.w) || 340};},
+                onBoardResize:(bounds,initial)=>{const scale=this.boardGeometry.w/initial.width;node.x=this.boardGeometry.x+bounds.left*scale;node.y=this.boardGeometry.y+bounds.top*scale;node.w=bounds.width*scale;node.h=bounds.height*scale;this.syncGeometry();},
+                onDropOutside:(layer,before)=>this.detach(layer,before),
                 onMaskResult:async(layer,canvas)=>{const asset=await adapter.upload(canvas.toDataURL('image/png'),'cutout.png');this.s.remember();layer.sourceAsset ||= D.clone(layer.asset);layer.asset={...asset,width:canvas.width,height:canvas.height};delete layer.crop;layer.flipX=false;layer.flipY=false;}
+            });
+            this.layerPopover=new CanvasLayerPopover.Popover({board:root,controls:this.portal,nodeId:node.id,session:this.s,
+                blocked:()=>Boolean(editor.dialog.open||editor.smartEdit.owns(node.id)||adapter.interactionBlocked?.()),
+                selected:()=>adapter.isSingleSelected(node.id)?this.s.selected:'',
+                onDisclosure:()=>this.updateBadge(),
+                onSelect:id=>{if(this.s.busy)return;this.s.selected=id;this.s.inlineEditing=true;this.s.tool='select';adapter.select(node.id);this.surface.layout();this.controls();},
+                onVisibility:id=>this.toggleVisibility(id).catch(error=>this.message(error.message)),
+                onOutside:target=>{if(target.closest('#shell')&&!target.closest('.image-node,#composer,button,input,[role=toolbar]'))adapter.deselect(node.id);}
             });this.bind();this.controls();
         }
+        updateBadge(){const trigger=this.root.querySelector('.layer-trigger-badge');trigger?.setAttribute('aria-expanded',String(Boolean(this.s.layerPanelOpen)));const count=this.root.querySelector('[data-layer-count]');if(count)count.textContent=this.s.doc.layers.length;}
+        async toggleVisibility(id){
+            if(this.s.busy)return;this.s.inlineEditing=true;adapter.select(this.node.id);
+            if(this.s.action('visible',id)){this.surface.paint();this.controls();await this.changed();}
+        }
         message(value){this.s.message=value;const el=this.portal.querySelector('.layer-inline-message');if(el)el.textContent=value;}
+        syncGeometry(){
+            const node=this.node,width=Number(node.w)||340,height=width*this.s.doc.height/this.s.doc.width;
+            Object.assign(this.root.closest('.image-node').style,{left:node.x+'px',top:node.y+'px',width:width+'px',height:height+'px'});
+            this.root.style.width=width+'px';this.root.style.height=height+'px';adapter.geometry?.(node.id,this.s.doc);
+        }
         async changed(){
-            this.s.popup=null;adapter.draft(this.node.id,D.clone(this.s.doc));await adapter.flush(this.node.id);this.surface.paint();this.controls();clearTimeout(this.s.commitTimer);
+            this.syncGeometry();this.s.popup=null;adapter.draft(this.node.id,D.clone(this.s.doc));await adapter.flush(this.node.id);this.surface.paint();this.controls();clearTimeout(this.s.commitTimer);
             this.s.commitTimer=setTimeout(()=>this.commit().catch(error=>this.message(error.message)),1500);
         }
-        async commit(options){const doc=D.clone(this.s.doc),canvas=document.createElement('canvas');await D.paint(doc,canvas,{loadImage:url=>editor.loadImage(url,false)});await adapter.commit(this.node.id,doc,canvas.toDataURL('image/png'),options);}
+        async commit(options){
+            const node=this.node,draft=node.layerDraft,doc=D.clone(this.s.doc),canvas=document.createElement('canvas');
+            await D.paint(doc,canvas,{loadImage:url=>editor.loadImage(url,false)});
+            if(adapter.node(node.id)!==node || node.layerDraft!==draft)return;
+            await adapter.commit(node.id,doc,canvas.toDataURL('image/png'),options);
+        }
         geometry(){
             const outer=this.root.getBoundingClientRect(),inner=this.surface.root.getBoundingClientRect(),scale=outer.width/(Number(this.node.w)||340);
             return {x:this.node.x+(inner.left-outer.left)/scale,y:this.node.y+(inner.top-outer.top)/scale,width:inner.width/scale};
         }
-        async detach(layer){
-            const s=this.s,plan=D.extractLayer(s.doc,layer.id),geometry=this.geometry();s.busy=true;clearTimeout(s.commitTimer);
+        async detach(layer,before){
+            const s=this.s,plan=D.extractLayer(s.doc,layer.id),geometry=this.geometry();s.busy=true;clearTimeout(s.commitTimer);this.controls();
             try{
                 let asset=plan.directAsset;
                 if(!asset){
@@ -48,31 +71,34 @@
                     await D.paint(plan.document,canvas,{scale,loadImage:url=>editor.loadImage(url,false)});
                     const uploaded=await adapter.upload(canvas.toDataURL('image/png'),layer.name || 'layer.png');asset={...uploaded,width:canvas.width,height:canvas.height};
                 }
-                adapter.detach(this.node,plan,asset,geometry);
+                adapter.detach(this.node,plan,asset,geometry,before);
                 s.doc=plan.remaining;s.selected='';s.undo=[];s.redo=[];
                 s.commitTimer=setTimeout(()=>{if(adapter.node(this.node.id)===this.node)this.commit({skipUndo:true}).catch(error=>this.message(error.message));},1500);
                 adapter.render();
-            }catch(error){s.history(-1);this.surface.paint();throw error;}
+            }catch(error){if(adapter.node(this.node.id)===this.node){s.history(-1);this.syncGeometry();this.surface.paint();}throw error;}
             finally{s.busy=false;boards.get(this.node.id)?.controls();}
         }
         popupHtml(){
             const menu=(action,key,name)=>`<button type="button" class="layer-menu-item" data-layer-action="${action}">${icon(name)}${esc(t(key))}</button>`;
             if(this.s.popup==='import')return menu('upload','upload','upload')+menu('library','fromLibrary','folder')+menu('canvas','fromCanvas','scan');
+            if(this.s.popup==='order')return menu('up','up','arrow-up-from-line')+menu('down','down','arrow-down-to-line')+menu('front','front','chevrons-up')+menu('back','back','chevrons-down');
             if(this.s.popup==='brush')return `<label>${esc(t('color'))}<input type="color" data-layer-setting="penColor" value="${this.s.penColor}"></label><label>${esc(t('brushSize'))}<input type="range" min="1" max="60" data-layer-setting="penWidth" value="${this.s.penWidth}"></label>`;
             if(this.s.popup==='settings')return `${menu('mode-fusion','fusion','scan')+menu('mode-merge','merge','copy')}<label>${esc(t('provider'))}<select data-layer-setting="imageModelKey">${(editor.imageModels || []).map(m=>`<option value="${esc(m.provider+'|'+m.model)}" ${this.s.imageModelKey===m.provider+'|'+m.model?'selected':''}>${esc(m.label)}</option>`).join('')}</select></label><label>${esc(t('resolution'))}<select data-layer-setting="outputResolution">${[1024,1536,2048].map(n=>`<option value="${n}" ${Number(this.s.outputResolution || 1536)===n?'selected':''}>${n}px</option>`).join('')}</select></label>`;
             if(this.s.popup==='download')return menu('download-layer','layerPng','image')+menu('download-all','export','download')+menu('zip','zip','layers')+menu('split','split','scan-line');return '';
         }
         controls(){
+            this.syncGeometry();
             const s=this.s,layer=s.layer(),has=Boolean(layer && layer.visible),popup=this.popupHtml();
             this.root.classList.toggle('is-editing',Boolean(s.inlineEditing));
-            const count=this.root.querySelector('[data-layer-count]');if(count)count.textContent=s.doc.layers.length;
+            this.updateBadge();this.layerPopover?.render();
             this.portal.innerHTML=`<div class="layer-inline-floating layer-floating-tools" role="toolbar" aria-label="${esc(t('layers'))}" ${!s.inlineEditing || !has || !['select','pen','arrow','text','eraser'].includes(s.tool)?'hidden':''}>
                 ${layer?.kind==='text'?button('text-edit','text','type')+button('text-style','textStyle','sliders-horizontal'):button('edit','edit','sparkles')+button('cutout','cutout','scan-face')+button('crop','crop','crop')}
-                <span class="layer-tool-divider"></span>${button('rotate90','rotate90','rotate-cw')}${button('flipX','flipX','flip-horizontal-2')}${button('flipY','flipY','flip-vertical-2')}${button('fit-layer','fit','scan')}<span class="layer-tool-divider"></span>${button('full','full','maximize-2',true)}${button('remove','remove','trash-2')}${button('download-menu','export','download')}</div>
+                <span class="layer-tool-divider"></span>${button('rotate90','rotate90','rotate-cw')}${button('flipX','flipX','flip-horizontal-2')}${button('flipY','flipY','flip-vertical-2')}${button('fit-layer','fit','scan')}${button('order-menu','order','layers')}${button('duplicate','copy','copy')}<span class="layer-tool-divider"></span>${button('full','full','maximize-2',true)}${button('remove','remove','trash-2')}${button('download-menu','export','download')}</div>
                 <div class="layer-inline-annotations" role="toolbar" aria-label="${esc(t('tool'))}">${button('import-menu','addImage','plus',true)}${button('tool-pen','pen','pencil')}${button('tool-arrow','arrow','arrow-up-right')}${button('tool-text','text','type')}${button('tool-eraser','eraser','eraser')}<span class="layer-tool-divider"></span>${button('undo','undo','undo-2')}${button('redo','redo','redo-2')}<span class="layer-tool-divider"></span>${s.inlineEditing?button('finish-editing','finishEditing','check',true):''}${button('full','full','maximize-2',true)}</div>
                 <div class="layer-inline-fusion"><button class="layer-mode-button" data-layer-action="settings">${icon(s.outputMode==='merge'?'copy':'scan')}${esc(t(s.outputMode==='merge'?'merge':'fusionMode'))}${icon('chevron-down')}</button><input aria-label="${esc(t('fusionHint'))}" placeholder="${esc(t('fusionHint'))}" value="${esc(s.prompt)}" data-layer-prompt><button class="layer-button primary" data-layer-action="output" ${s.busy || !s.doc.layers.length?'disabled':''}>${esc(t(s.outputMode==='merge'?'merge':'fusion'))}${icon(s.outputMode==='merge'?'copy':'sparkles')}</button></div>
                 <div class="layer-surface-tools">${CanvasLayerSurface.toolHtml(s)}</div><div class="layer-popup layer-inline-popup ${s.popup==='import' || s.popup==='download'?'menu':''}" ${!popup?'hidden':''}>${popup}</div><div class="layer-inline-message" role="status">${esc(s.message || '')}</div>`;
             this.portal.querySelector('[data-layer-action=undo]').disabled=!s.undo.length;this.portal.querySelector('[data-layer-action=redo]').disabled=!s.redo.length;
+            if(s.busy)this.portal.querySelectorAll('button,input,textarea,select').forEach(el=>el.disabled=true);
             this.portal.querySelectorAll('[data-layer-action^="tool-"]').forEach(b=>b.classList.toggle('active',b.dataset.layerAction==='tool-'+s.tool));
             const footer=this.portal.querySelector('.layer-inline-annotations');footer.hidden=s.tool==='crop'||s.tool==='mask';this.portal.querySelector('.layer-inline-fusion').hidden=footer.hidden;
             this.portal.onmousedown=e=>e.stopPropagation();this.portal.onpointerdown=e=>e.stopPropagation();
@@ -82,9 +108,11 @@
         }
         layout(){
             this.root.classList.toggle('is-smart-editing',editor.smartEdit.owns(this.node.id));
+            const r=this.root.getBoundingClientRect();this.root.style.setProperty('--layer-control-scale',String(this.root.clientWidth/Math.max(1,r.width)));this.layerPopover?.layout();
             const selected=adapter.isSingleSelected(this.node.id);this.portal.hidden=!selected || editor.dialog.open || editor.smartEdit.owns(this.node.id);
             if(!selected){this.s.popup=null;this.portal.querySelector('.layer-inline-popup')?.setAttribute('hidden','');return;}
-            const r=this.root.getBoundingClientRect();this.root.style.setProperty('--layer-control-scale',String(this.root.clientWidth/Math.max(1,r.width)));const layer=this.s.layer(),scale=r.width/this.s.doc.width,floating=this.portal.querySelector('.layer-inline-floating');if(!floating)return;
+            const layer=this.s.layer(),scale=r.width/this.s.doc.width,floating=this.portal.querySelector('.layer-inline-floating');if(!floating)return;
+            floating.hidden=!this.s.inlineEditing || !layer?.visible || Boolean(this.surface?.gesture?.moved) || Boolean(this.surface?.editingText) || ['crop','mask'].includes(this.s.tool);
             const x=layer?r.left+(layer.x+layer.width/2)*scale:r.left+r.width/2,y=layer?r.top+layer.y*scale:r.top,clamp=(v,w)=>Math.max(w/2+8,Math.min(innerWidth-w/2-8,v));
             Object.assign(floating.style,{left:clamp(x,floating.offsetWidth)+'px',top:Math.max(46,y-8)+'px'});
             const bottom=Math.min(r.bottom,innerHeight-130);
@@ -99,10 +127,12 @@
             try{
                 const image=await editor.loadImage(asset.url,false);
                 const next=new CanvasLayerSession.Session({...this.node,layerDraft:s.doc});
-                const layer=next.addImage(asset,image.width,image.height),scale=next.doc.width/geometry.width;
-                const bounds={x:(rect.x-geometry.x)*scale,y:(rect.y-geometry.y)*scale,width:rect.width*scale,height:rect.height*scale};
                 const element=adapter.node(sourceNodeId)?.layerElement;
-                if(element?.previewUrl===asset.url)Object.assign(layer,D.placeLayer(element.document,bounds),{id:layer.id});
+                const fragment=element?.previewUrl===asset.url?element.document:null;
+                const layer=next.addImage(asset,image.width,image.height);
+                const target={...geometry,height:geometry.width*next.doc.height/next.doc.width};
+                const bounds=CanvasLayerLayout.attachRect(next.doc,target,rect,fragment,fragment?1:.8);
+                if(fragment)Object.assign(layer,D.placeLayer(fragment,bounds),{id:layer.id});
                 else Object.assign(layer,bounds);
                 adapter.moveInto(this.node,sourceNodeId,next.doc);
                 s.doc=next.doc;s.selected=layer.id;s.inlineEditing=true;s.undo=[];s.redo=[];
@@ -118,13 +148,13 @@
             }catch(error){this.s.message=error.message;}finally{this.s.busy=false;boards.get(this.node.id)?.controls();}
         }
         async action(action){
-            const s=this.s;adapter.select(this.node.id);
+            const s=this.s;if(action==='layers'){this.layerPopover.toggle();return;}if(s.busy){this.message(t('working'));return;}adapter.select(this.node.id);
             if(action==='finish-editing'){s.inlineEditing=false;s.tool='select';s.popup=null;this.surface.layout();this.controls();return;}
             if(action==='full' || action==='text-style' || action==='split'){
-                clearTimeout(s.commitTimer);s.popup=null;adapter.draft(this.node.id,D.clone(s.doc));await adapter.flush(this.node.id);await editor.open(this.node.id,0,{selectedLayerId:s.selected});
+                this.layerPopover.setOpen(false);clearTimeout(s.commitTimer);s.popup=null;adapter.draft(this.node.id,D.clone(s.doc));await adapter.flush(this.node.id);await editor.open(this.node.id,0,{selectedLayerId:s.selected});
                 if(action==='text-style')editor.popup='style';if(action==='split')editor.popup='split';editor.render();this.layout();return;
             }
-            if(action==='import-menu' || action==='download-menu'){const key=action.slice(0,-5);s.popup=s.popup===key?null:key;this.controls();return;}
+            if(action==='import-menu' || action==='download-menu' || action==='order-menu'){const key=action.slice(0,-5);s.popup=s.popup===key?null:key;this.controls();return;}
             if(action==='upload'){s.popup=null;this.controls();this.root.querySelector('[data-inline-import]').click();return;}
             if(action==='library'){s.popup=null;this.controls();const items=await adapter.pickLibrary();if(items?.length)await this.addAssets(items);return;}
             if(action==='canvas'){s.popup=null;this.controls();adapter.pickFromCanvas(this.node.id,(items,sourceId)=>this.addAssets(items,sourceId));return;}
@@ -142,6 +172,7 @@
         }
         bind(){
             this.root.addEventListener('mousedown',e=>{
+                if(e.target.closest('[data-layer-action="layers"]')){e.stopPropagation();return;}
                 const selected=adapter.isSelected(this.node.id);
                 if(!selected)adapter.select(this.node.id);
                 if(e.target===this.root || e.target.closest('.layer-inline-title') || e.ctrlKey || e.metaKey)return;
@@ -153,9 +184,10 @@
         }
     }
     document.addEventListener('keydown',event=>{
-        if(editor?.dialog.open || editor?.smartEdit.state || event.target.closest('textarea,[contenteditable=true],input:not([type=file]):not([type=range]):not([type=color])'))return;
+        if(editor?.dialog.open || editor?.smartEdit.state || adapter?.interactionBlocked?.() || event.target.closest('textarea,[contenteditable=true],input:not([type=file]):not([type=range]):not([type=color])'))return;
         const board=[...boards.values()].find(b=>adapter.isSingleSelected(b.node.id));if(!board)return;
         const key=event.key.toLowerCase();let action;
+        if(board.s.busy && (['delete','backspace','escape'].includes(key) || (event.ctrlKey || event.metaKey)&&key==='z')){event.preventDefault();event.stopImmediatePropagation();board.message(t('working'));return;}
         if((event.ctrlKey || event.metaKey) && key==='z')action=board.s.tool==='mask'?(event.shiftKey?'mask-redo':'mask-undo'):(event.shiftKey?'redo':'undo');
         if((action==='undo' || action==='redo') && !board.s[action].length)return;
         if(key==='escape' && ['crop','mask'].includes(board.s.tool))action='cancel';
@@ -166,6 +198,7 @@
     },true);
     window.CanvasLayerNode={html,toolbar:()=>'',install:(a,e)=>{adapter=a;editor=e;},layout:()=>boards.forEach(board=>board.layout()),addAssets:(id,items,sourceNodeId='')=>boards.get(id).addAssets(items,sourceNodeId),
         changed:id=>boards.get(id)?.changed(),
+        canReceive:id=>Boolean(boards.has(id)&&!boards.get(id).s.busy&&!editor.dialog.open&&!editor.smartEdit.owns(id)),
         moveAsset:(id,item,sourceNodeId,rect)=>boards.get(id).moveAsset(item,sourceNodeId,rect),
-        bind:world=>{boards.forEach(board=>board.portal.remove());boards.clear();world.querySelectorAll('[data-layer-node]').forEach(root=>{const node=adapter.node(root.dataset.layerNode);if(node)boards.set(node.id,new Board(root,node));});}};
+        bind:world=>{boards.forEach(board=>{board.portal.remove();board.layerPopover.destroy();});boards.clear();world.querySelectorAll('[data-layer-node]').forEach(root=>{const node=adapter.node(root.dataset.layerNode);if(node)boards.set(node.id,new Board(root,node));});}};
 })();

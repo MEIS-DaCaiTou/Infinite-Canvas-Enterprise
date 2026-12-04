@@ -148,7 +148,7 @@ models={
     'gpt-image-2':{'size':'2048x2048','quality':'low'},
     'nano-banana-2':{'aspect_ratio':'16:9','image_size':'2K'},
     'nano-banana-pro':{'aspect_ratio':'16:9','image_size':'4K'},
-    'seedream-v5-pro':{'size':'2048x2048'},
+    'seedream-v5-pro':{'size':'2048x2048','output_format':'png'},
 }
 current=None
 def reply(request):

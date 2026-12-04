@@ -38,4 +38,3 @@ def create_router(service=None):
         return {'ok': True}
 
     return router
-

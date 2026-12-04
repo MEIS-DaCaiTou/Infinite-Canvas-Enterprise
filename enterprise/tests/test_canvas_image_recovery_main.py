@@ -643,8 +643,10 @@ def reply(request):
         assert fields['model'] == 'gpt-image-2-all' and len(files) == 1
         assert files[0].get_param('name', header='content-disposition') == 'image'
         with Image.open(BytesIO(files[0].get_payload(decode=True))) as image:
-            assert image.size == (1536, 1024) and image.format == 'JPEG'
-            assert all(abs(a-b) <= 3 for a,b in zip(image.getpixel((500,500)), colors[label]))
+            expected_size = (3840, 2560) if label == 'history' else (3072, 2048)
+            assert image.size == expected_size and image.format == 'PNG'
+            assert image.getpixel((500,500)) == colors[label]
+            assert files[0].get_payload(decode=True) == image_bytes(label, expected_size)
         posts.append(label)
         return httpx.Response(200, json={'task_id':label})
     if path.startswith('/v1/images/tasks/'):

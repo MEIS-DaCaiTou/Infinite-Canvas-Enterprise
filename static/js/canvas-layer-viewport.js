@@ -13,6 +13,10 @@
         return event.ctrlKey||event.metaKey?zoomAt(view,view.zoom*Math.exp(-event.deltaY*.01),point,minimum):
             {...view,x:view.x-event.deltaX,y:view.y-event.deltaY};
     }
+    function boardFromSource(view,layer,source){
+        const zoom=view.zoom*source.width/layer.width;
+        return {x:view.x-layer.x*zoom,y:view.y-layer.y*zoom,zoom};
+    }
     function keyAction(event){
         if(event.altKey)return '';
         const mod=event.ctrlKey||event.metaKey,key=event.key;
@@ -23,6 +27,6 @@
         if(!mod&&event.shiftKey&&event.code==='Digit2')return 'zoom-selection';
         return '';
     }
-    const api={limit,fit,zoomAt,wheel,keyAction};root.CanvasLayerViewport=api;
+    const api={limit,fit,zoomAt,wheel,boardFromSource,keyAction};root.CanvasLayerViewport=api;
     if(typeof module!=='undefined')module.exports=api;
 })(typeof window!=='undefined'?window:globalThis);

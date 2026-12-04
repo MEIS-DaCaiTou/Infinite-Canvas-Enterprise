@@ -320,7 +320,8 @@
         if(rules.multiple && (w % rules.multiple || h % rules.multiple)) return parameterText(`宽高必须都是 ${rules.multiple} 的倍数`,`Width and height must be multiples of ${rules.multiple}`);
         if(rules.max_edge && Math.max(w,h) > rules.max_edge) return parameterText(`当前模型最长边不能超过 ${rules.max_edge}px`,`The maximum edge is ${rules.max_edge}px`);
         if(rules.max_aspect && Math.max(w,h) > Math.min(w,h) * rules.max_aspect) return parameterText(`当前模型长短边比例不能超过 ${rules.max_aspect}:1`,`The maximum aspect ratio is ${rules.max_aspect}:1`);
-        if((rules.min_pixels && w*h < rules.min_pixels) || (rules.max_pixels && w*h > rules.max_pixels)) return parameterText('当前尺寸的像素总数超出模型范围，请重新选择','The pixel count is outside this model’s range');
+        if(rules.min_pixels && w*h < rules.min_pixels) return parameterText(`当前尺寸共 ${w*h} 像素，低于模型最低 ${rules.min_pixels} 像素`,`The current ${w*h} pixels are below this model's minimum of ${rules.min_pixels}`);
+        if(rules.max_pixels && w*h > rules.max_pixels) return parameterText(`当前尺寸共 ${w*h} 像素，超过模型最高 ${rules.max_pixels} 像素`,`The current ${w*h} pixels exceed this model's maximum of ${rules.max_pixels}`);
         return '';
     }
     function sizeChoices(profile, ratios, resolutions, source, sizeFor) {

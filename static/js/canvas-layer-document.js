@@ -57,13 +57,23 @@
         let width=initial.width+(corner.includes('e')?localX:corner.includes('w')?-localX:0);
         let height=initial.height+(corner.includes('s')?localY:corner.includes('n')?-localY:0);
         width=Math.max(5,width);height=Math.max(5,height);
-        if(keepAspect && corner.length===2)height=width*initial.height/initial.width;
+        if(keepAspect && corner.length===2){
+            const x=localX*(corner.includes('w')?-1:1)/initial.width,y=localY*(corner.includes('n')?-1:1)/initial.height;
+            const factor=Math.max(5/initial.width,5/initial.height,1+(Math.abs(x)>=Math.abs(y)?x:y));
+            width=initial.width*factor;height=initial.height*factor;
+        }
         const offsetX=(width-initial.width)*(corner.includes('w')?-.5:corner.includes('e')?.5:0);
         const offsetY=(height-initial.height)*(corner.includes('n')?-.5:corner.includes('s')?.5:0);
         layer.width=width;layer.height=height;
         layer.x=initial.x+initial.width/2+offsetX*c-offsetY*s-width/2;
         layer.y=initial.y+initial.height/2+offsetX*s+offsetY*c-height/2;
         if(layer.kind==='text')layer.fontSize=initial.fontSize*width/initial.width;
+    }
+    function rotate(layer,initial,start,point,snap=false){
+        const x=initial.x+initial.width/2,y=initial.y+initial.height/2;
+        const delta=Math.atan2(point.y-y,point.x-x)-Math.atan2(start.y-y,start.x-x);
+        const angle=initial.rotation+Math.atan2(Math.sin(delta),Math.cos(delta))*180/Math.PI;
+        layer.rotation=((snap?Math.round(angle/15)*15:angle)%360+360)%360;
     }
     async function paint(doc,canvas,{scale=1,loadImage,selection=''}={}){
         canvas.width=Math.round(doc.width*scale);canvas.height=Math.round(doc.height*scale);
@@ -117,7 +127,32 @@
         layer.width*=scale;layer.height*=scale;if(layer.kind==='text')layer.fontSize*=scale;
         return layer;
     }
-    const api={clone,box,fromOutputs,textLayers,addText,moveLayer,hit,resize,paint,extractLayer,placeLayer};
+    // Auto boards follow visible content. Manual board resizing keeps its crop boundary.
+    // Return the origin shift so the canvas node can keep all stationary layers in place.
+    function reframe(doc,tight=false){
+        const sizing=doc.boardSizing ||= {mode:'auto',minWidth:doc.width,minHeight:doc.height};
+        if(sizing.mode==='manual')return null;
+        let left=tight?Infinity:0,top=tight?Infinity:0,right=tight?-Infinity:doc.width,bottom=tight?-Infinity:doc.height;
+        const include=(x,y,r,b)=>{left=Math.min(left,x);top=Math.min(top,y);right=Math.max(right,r);bottom=Math.max(bottom,b);};
+        for(const layer of doc.layers){
+            if(!layer.visible)continue;
+            const a=(layer.rotation || 0)*Math.PI/180,w=Math.abs(layer.width*Math.cos(a))+Math.abs(layer.height*Math.sin(a)),h=Math.abs(layer.width*Math.sin(a))+Math.abs(layer.height*Math.cos(a));
+            include(layer.x+(layer.width-w)/2,layer.y+(layer.height-h)/2,layer.x+(layer.width+w)/2,layer.y+(layer.height+h)/2);
+        }
+        for(const stroke of doc.annotations || []){
+            if(!stroke.points?.length)continue;
+            const pad=stroke.width/2+(stroke.kind==='arrow'?stroke.width*3:0);
+            include(Math.min(...stroke.points.map(p=>p.x))-pad,Math.min(...stroke.points.map(p=>p.y))-pad,Math.max(...stroke.points.map(p=>p.x))+pad,Math.max(...stroke.points.map(p=>p.y))+pad);
+        }
+        if(!Number.isFinite(left))return null;
+        // Pixel-aligned bounds enclose rotated content without resampling source images.
+        left=Math.floor(left+1e-8);top=Math.floor(top+1e-8);right=Math.ceil(right-1e-8);bottom=Math.ceil(bottom-1e-8);
+        doc.width=Math.max(sizing.minWidth,right-left);doc.height=Math.max(sizing.minHeight,bottom-top);
+        for(const layer of doc.layers){layer.x-=left;layer.y-=top;}
+        for(const stroke of doc.annotations || [])for(const p of stroke.points || []){p.x-=left;p.y-=top;}
+        return {left,top,width:doc.width,height:doc.height};
+    }
+    const api={clone,box,fromOutputs,textLayers,addText,moveLayer,hit,resize,rotate,paint,extractLayer,placeLayer,reframe};
     if(typeof module!=='undefined') module.exports=api;
     root.CanvasLayerDocument=api;
 })(typeof window!=='undefined' ? window : globalThis);

@@ -25,3 +25,23 @@ assert.deepEqual([resized.x,resized.y,resized.width,resized.height],[10,20,150,3
 // Identical URLs at different z indices remain different editable layers.
 assert.equal(D.fromOutputs([{url:'/same.png',z_index:0},{url:'/same.png',z_index:1}]).layers.length,2);
 console.log('Layer document: 100 outputs, coordinates, hit testing, ordering, OCR and persistence passed');
+
+const vertical={...before};D.resize(vertical,before,'se',0,100);
+assert.deepEqual([vertical.x,vertical.y,vertical.width,vertical.height],[10,20,150,300]);
+const rotated={...before};D.rotate(rotated,before,{x:110,y:120},{x:60,y:170});
+assert.equal(rotated.rotation,90);assert.deepEqual([rotated.x,rotated.y,rotated.width,rotated.height],[10,20,100,200]);
+// Automatic board bounds follow translations, preserve hidden source layers, and
+// retain the original pixel scale. Explicitly cropped boards do not expand.
+{
+    const moving=D.fromOutputs([{url:'/base.png',width:100,height:80},{url:'/top.png',width:100,height:80}]);
+    moving.layers[1].x=-30;moving.layers[1].y=20;
+    assert.deepEqual(D.reframe(moving,true),{left:-30,top:0,width:130,height:100});
+    assert.equal(moving.layers[0].x,30);assert.equal(moving.layers[1].x,0);assert.equal(moving.layers[1].asset.url,'/top.png');
+    moving.layers[1].x=30;moving.layers[1].y=0;
+    assert.deepEqual(D.reframe(moving,true),{left:30,top:0,width:100,height:80},'moving back shrinks to content, not the last expanded frame');
+    moving.layers[1].visible=false;moving.layers[1].x=-900;
+    D.reframe(moving,true);assert.equal(moving.width,100);assert.equal(moving.layers[1].x,-900,'hidden layers keep their full coordinates');
+    moving.layers[0].rotation=90;
+    D.reframe(moving);assert.equal(moving.height,100);assert.equal(moving.layers[0].width,100);
+    moving.boardSizing.mode='manual';const manual=JSON.stringify(moving);assert.equal(D.reframe(moving,true),null);assert.equal(JSON.stringify(moving),manual);
+}

@@ -4,6 +4,17 @@
 .layer-smart-stage{position:fixed;pointer-events:auto;overflow:hidden;border-radius:6px;outline:1px solid #ffffff36;background:repeating-conic-gradient(#333 0 25%,#292929 0 50%) 0/16px 16px;touch-action:none}
 .layer-smart-stage>canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
 .layer-smart-stage>canvas:focus{outline:0}
+/* Fullscreen editing keeps the existing composition behind the source-sized annotation surface. */
+.canvas-layer-editor.is-smart-editing .layer-artboard{visibility:visible;pointer-events:none}
+.canvas-layer-editor.is-smart-editing :is(.layer-selection,.layer-board-handle){visibility:hidden;pointer-events:none}
+.canvas-layer-editor.is-smart-editing .layer-smart-stage{background:transparent}
+.canvas-layer-editor.is-smart-editing [data-edit-base]{visibility:hidden}
+.layer-smart-progress{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:10px;background:rgba(0,0,0,.24);color:#fff;border:1px solid #ffffff40;border-radius:8px}
+.layer-smart-spinner{width:18px;height:18px;flex:none;border:2px solid #ffffff55;border-top-color:#fff;border-radius:50%;animation:layer-smart-spin .9s linear infinite}
+@keyframes layer-smart-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.layer-smart-spinner{animation:none}}
+.layer-smart-edit.is-generating :is([data-edit-marks],.layer-smart-markers,.layer-smart-marker-remove,.layer-smart-text-selection),
+.layer-smart-edit.is-fullscreen.is-generating .layer-smart-controls{display:none}
 .layer-smart-toolbar-shell{position:relative;pointer-events:auto}.layer-smart-tool-options{position:absolute;bottom:calc(100% + 8px);transform:translateX(-50%);z-index:5;pointer-events:auto}.layer-smart-text-selection{position:absolute;border:1px solid #3eadff;box-sizing:border-box;pointer-events:none;z-index:2}.layer-smart-text-selection button{position:absolute;width:8px;height:8px;padding:0;min-width:0;border:1px solid #3eadff;border-radius:50%;background:white;pointer-events:auto}.layer-smart-text-selection [data-text-corner*=n]{top:-5px}.layer-smart-text-selection [data-text-corner*=s]{bottom:-5px}.layer-smart-text-selection [data-text-corner*=w]{left:-5px}.layer-smart-text-selection [data-text-corner*=e]{right:-5px}.layer-smart-text-selection [data-text-corner=nw],.layer-smart-text-selection [data-text-corner=se]{cursor:nwse-resize}.layer-smart-text-selection [data-text-corner=ne],.layer-smart-text-selection [data-text-corner=sw]{cursor:nesw-resize}.layer-smart-edit.is-fullscreen .layer-smart-stage{border-radius:12px;outline:0}.layer-smart-edit.is-fullscreen .layer-smart-status{max-width:680px}.layer-smart-edit.is-fullscreen .layer-smart-submit{flex:none}
 .layer-smart-text{position:absolute;z-index:1;width:min(260px,80%);padding:4px 6px;border:1px solid #27a9ff;background:#242424;color:#ff4757;font:20px/1.4 sans-serif;outline:0}
 .layer-smart-controls{position:fixed;display:flex;flex-direction:column;align-items:center;gap:12px;pointer-events:none;box-sizing:border-box}
@@ -47,6 +58,17 @@
 .layer-smart-marker-corner{display:none;position:absolute;width:8px;height:8px;background:#fff;border:1px solid #009efa;border-radius:50%;box-sizing:border-box;transform:translate(-50%,-50%)}
 .layer-smart-marker.is-selected .layer-smart-marker-corner{display:block}
 .layer-smart-marker-corner.nw{left:0;top:0}.layer-smart-marker-corner.ne{left:100%;top:0}.layer-smart-marker-corner.se{left:100%;top:100%}.layer-smart-marker-corner.sw{left:0;top:100%}
+.layer-smart-marker-remove{
+    position:absolute;z-index:3;
+    left:clamp(12px,calc(var(--marker-delete-x) + var(--marker-delete-offset-x)),calc(100% - 12px));
+    top:clamp(12px,calc(var(--marker-delete-y) + var(--marker-delete-offset-y)),calc(100% - 12px));
+    transform:translate(-50%,-50%);box-sizing:border-box;width:24px;height:24px;padding:4px;display:grid;place-items:center;
+    border:0;border-radius:50%;background:transparent;color:#5d6773;box-shadow:none;pointer-events:auto;cursor:pointer;
+}
+.layer-smart-marker-remove>span{display:grid;place-items:center;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #0003;pointer-events:none}
+.layer-smart-marker-remove>span::before{content:"";width:8px;height:1.25px;border-radius:1px;background:currentColor}
+.layer-smart-marker-remove:hover>span{background:#f1f4f8;color:#111827}
+.layer-smart-marker-remove:focus-visible{outline:2px solid #3eadff;outline-offset:1px}
 .layer-smart-reference{display:inline-flex;position:relative;align-items:center;gap:2px;height:16px;margin:0 4px;vertical-align:middle;user-select:none;cursor:grab;outline:none}
 .layer-smart-reference:focus-visible{outline:2px solid #009efa;outline-offset:2px;border-radius:4px}
 .layer-smart-reference-image{display:block;width:16px;height:16px;flex-shrink:0;overflow:hidden;border-radius:4px;background:#ffffff0a}
@@ -78,3 +100,7 @@
 .theme-light .layer-smart-prompt .layer-smart-submit{background:#151c2a;color:white}
 .theme-light .layer-smart-status{color:#68768b}
 .theme-light .layer-smart-marker-guide{background:#fff;color:#242424}.theme-light .layer-smart-marker-guide p{color:#68768b}
+
+/* Match the observed board waiting state: original image, centered spinner and viewport tools. */
+.canvas-layer-editor.is-smart-editing.is-smart-waiting .layer-header .layer-board-download-trigger,.canvas-layer-editor.is-smart-editing.is-smart-waiting .layer-header .layer-output-group{visibility:visible;pointer-events:auto}
+.canvas-layer-editor.is-smart-editing.is-smart-waiting .layer-bottom-tools [data-action^=tool-]:not([data-action=tool-select]){display:inline-flex}

@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict');
-const {resultRect,frame}=require('../../static/js/canvas-layer-layout.js');
+const {resultRect,frame,detachAt,attachRect}=require('../../static/js/canvas-layer-layout.js');
 const source={x:400,y:100,width:340,height:258};
 const doc={width:1536,height:1168};
 const first=resultRect(source,doc,[]);
@@ -24,3 +24,18 @@ function finish(layerResult){
 }
 assert.equal(finish(true).w,340);assert.equal(finish(true).h,258);assert.equal(finish(false).w,undefined);
 console.log('Layer result size survives task completion; ordinary image behavior unchanged');
+
+// Moving partly past a crop is different from deliberately leaving the board.
+for(const zoom of [.25,1,2]){
+    const rect={left:100,top:200,width:400*zoom,height:300*zoom};
+    assert.equal(detachAt(rect,{x:76,y:220}),false);
+    assert.equal(detachAt(rect,{x:75,y:220}),true);
+    assert.equal(detachAt(rect,{x:100+rect.width+25,y:220}),true);
+    assert.equal(detachAt(rect,{x:120,y:200+rect.height+25}),true);
+}
+const board={width:1000,height:800},target={x:0,y:0,width:500,height:400};
+assert.deepEqual(attachRect(board,target,{x:150,y:100,width:100,height:50}),{x:300,y:200,width:200,height:100});
+assert.deepEqual(attachRect(board,target,{x:-50,y:-50,width:900,height:900}),{x:260,y:80,width:640,height:640});
+const original=attachRect(board,target,{x:250,y:150,width:20,height:20},{width:80,height:60},1);
+assert.deepEqual(original,{x:480,y:290,width:80,height:60},'an extracted layer recovers its editing size, not its reduced preview');
+console.log('Detach threshold stays at 24 screen pixels; incoming imagery fits without upscaling');

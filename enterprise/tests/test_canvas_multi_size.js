@@ -20,7 +20,7 @@ for(const preset of Multi.PRESETS){
     assert.equal(Multi.sizeError(preset,models[0]),'');
     assert.equal(Multi.sizeError(preset,models[1]),'');
 }
-assert.match(Multi.sizeError({width:512,height:512},models[0]),/像素总数/);
+assert.match(Multi.sizeError({width:512,height:512},models[0]),/262144.*低于.*921600/);
 assert.match(Multi.sizeError({width:800,height:13000},models[0]),/长短边比例/);
 const body=Multi.requestFor({name:'服装方图',width:1200,height:1200},models[0]);
 assert.equal(body.size,'1200x1200');

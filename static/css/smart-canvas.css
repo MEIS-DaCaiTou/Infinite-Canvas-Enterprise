@@ -1089,6 +1089,8 @@ input[type=range].smart-range::-webkit-slider-thumb { -webkit-appearance:none; w
 .log-modal { position:absolute; inset:0; z-index:86; display:none; align-items:center; justify-content:center; padding:28px; background:rgba(248,250,252,.42); backdrop-filter:blur(18px); cursor:default; }
 .theme-dark .log-modal { background:rgba(2,6,23,.54); }
 .log-modal.open { display:flex; }
+/* Inline layer controls live outside .shell; suspend them for either log tab. */
+body:has(#smartLogModal.open) .layer-node-portal,body:has(#smartLogModal.open) .layer-popover-portal { visibility:hidden; }
 .log-panel { width:min(860px, 94vw); max-height:86vh; display:flex; flex-direction:column; border-radius:22px; background:var(--card); border:1px solid var(--line); box-shadow:0 30px 90px rgba(15,23,42,.22); overflow:hidden; }
 .log-head { height:58px; padding:0 16px; display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid var(--line); }
 .log-title { font-size:14px; font-weight:900; color:var(--text); }

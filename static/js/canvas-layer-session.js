@@ -10,20 +10,28 @@
             this.outputMode='fusion';this.prompt='';this.size='auto';
         }
         layer(){return this.doc.layers.find(layer=>layer.id===this.selected);}
-        remember(){this.undo.push({doc:D.clone(this.doc),selected:this.selected});if(this.undo.length>40)this.undo.shift();this.redo=[];}
+        snapshot(){const layout={};for(const key of ['x','y','w','h'])if(Number.isFinite(this.node[key]))layout[key]=this.node[key];return {doc:D.clone(this.doc),selected:this.selected,layout};}
+        remember(){this.undo.push(this.snapshot());if(this.undo.length>40)this.undo.shift();this.redo=[];}
         history(direction){
             const source=direction<0?this.undo:this.redo,target=direction<0?this.redo:this.undo;if(!source.length)return false;
-            target.push({doc:D.clone(this.doc),selected:this.selected});const entry=source.pop();this.doc=entry.doc;this.selected=entry.selected;
+            target.push(this.snapshot());const entry=source.pop();this.doc=entry.doc;this.selected=entry.selected;
+            if(entry.layout){for(const key of ['x','y','w','h'])delete this.node[key];Object.assign(this.node,entry.layout);}
             this.crop=null;this.tool='select';return true;
         }
         addImage(asset,width,height,sourceNodeId=''){
             if(sourceNodeId && this.doc.layers.some(layer=>layer.sourceNodeId===sourceNodeId && layer.sourceUrl===asset.url))return null;
-            const first=!this.doc.layers.length,fit=first?1:Math.min(1,this.doc.width*.65/width,this.doc.height*.65/height);
-            if(first){this.doc.width=width;this.doc.height=height;}
+            const first=!this.doc.layers.length,fraction=first?1:.65,fit=Math.min(1,this.doc.width*fraction/width,this.doc.height*fraction/height);
             const layer={id:'image-'+Date.now().toString(36)+'-'+(++serial),kind:'image',name:asset.name || '',asset:{...asset,width,height},
                 x:(this.doc.width-width*fit)/2,y:(this.doc.height-height*fit)/2,width:width*fit,height:height*fit,rotation:0,opacity:1,visible:true,locked:false};
             if(sourceNodeId){layer.sourceNodeId=sourceNodeId;layer.sourceUrl=asset.url;}
             this.doc.layers.push(layer);this.selected=layer.id;return layer;
+        }
+        reorder(id,targetId,above){
+            const layer=this.doc.layers.find(item=>item.id===id),target=this.doc.layers.find(item=>item.id===targetId);
+            if(!layer || !target || layer===target)return false;
+            const next=this.doc.layers.filter(item=>item!==layer),index=next.indexOf(target)+(above?1:0);next.splice(index,0,layer);
+            if(next.every((item,i)=>item===this.doc.layers[i]))return false;
+            this.remember();this.doc.layers=next;return true;
         }
         startCrop(){const layer=this.layer();if(!layer || layer.kind!=='image')return;this.tool='crop';this.crop={x:0,y:0,width:layer.width,height:layer.height,ratio:0};}
         cropRatio(ratio){

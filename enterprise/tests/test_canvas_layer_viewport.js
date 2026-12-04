@@ -11,4 +11,13 @@ const selection={x:200,y:400,width:100,height:200},focused=V.fit(stage,selection
 assert.equal(focused.x+250*focused.zoom,500);assert.equal(focused.y+500*focused.zoom,400);
 assert.equal(V.keyAction({key:'+',ctrlKey:true}),'zoom-in');assert.equal(V.keyAction({key:'0',metaKey:true}),'zoom-fit');
 assert.equal(V.keyAction({key:'@',code:'Digit2',shiftKey:true}),'zoom-selection');assert.equal(V.keyAction({key:'+',ctrlKey:true,altKey:true}),'');
+const layer={x:420,y:960,width:180,height:240},source={width:720,height:960};
+for(const sourceView of [view,zoomed,V.wheel(view,{deltaX:70,deltaY:-40},point)]){
+    const board=V.boardFromSource(sourceView,layer,source);
+    assert.equal(board.x+layer.x*board.zoom,sourceView.x);
+    assert.equal(board.y+layer.y*board.zoom,sourceView.y);
+    assert.equal(layer.width*board.zoom,source.width*sourceView.zoom);
+    assert.equal(layer.height*board.zoom,source.height*sourceView.zoom);
+    assert.equal((board.x+(layer.x+45)*board.zoom-sourceView.x)/sourceView.zoom,180,'cropped source coordinates remain aligned after pan and zoom');
+}
 console.log('Fullscreen viewport: centered fit, selection focus, anchored zoom, pan, bounds and keyboard commands passed');

@@ -101,6 +101,7 @@
             button.disabled = option.disabled || Boolean(parent.disabled);
             const label = document.createElement('span'); label.textContent = option.textContent;
             label.title = option.textContent;
+            if(option.dataset.description){const description=document.createElement('small');description.className='studio-select-description';description.textContent=option.dataset.description;label.append(description);}
             const mark = document.createElement('span'); mark.className = 'studio-select-check';
             mark.setAttribute('aria-hidden', 'true'); mark.textContent = option.selected ? '✓' : '';
             button.append(label, mark); list.append(button); count++;

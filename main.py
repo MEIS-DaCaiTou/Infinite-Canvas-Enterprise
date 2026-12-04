@@ -105,6 +105,7 @@ from enterprise.providers.suppliers import (
 )
 from enterprise.providers.volcengine_images import (
     image_profile as ark_image_profile, execute_image as execute_ark_image,
+    prepare_references as prepare_ark_image_references,
     normalize_legacy_size as normalize_volcengine_size, is_seedream_model as is_volcengine_seedream_model,
 )
 from enterprise.provider_image_profiles import (
@@ -2790,6 +2791,7 @@ class CanvasLLMRequest(CallSourceSelection):
     ms_model: str = ""
     images: List[str] = []   # 可以是 /output/*.png、/assets/*.png 本地路径 或 http(s) URL 或 data URL
     videos: List[str] = []   # 可以是 /output/*.mp4、/assets/*.mp4 本地路径 或 http(s) URL 或 data URL
+    image_text_recognition: bool = False
 
 class CanvasLLMTaskRequest(CanvasLLMRequest):
     request_id: str = ""
@@ -8920,13 +8922,18 @@ async def generate_volcengine_provider_image(prompt, size, model, reference_imag
     endpoint = volcengine_endpoint_url(provider)
     parameters = image_parameters or {}
     refs = [ref for ref in (reference_images or []) if ref.get("url")]
-    if not ark_image_profile(provider, model):
+    profile = ark_image_profile(provider, model)
+    if not profile:
         refs = refs[:ONLINE_IMAGE_REFERENCE_MAX]
-    if ark_image_profile(provider, model) and any(str(ref.get("role") or "").lower() == "mask" or str(ref.get("name") or "").lower().endswith("_mask.png") for ref in refs):
-        raise HTTPException(400, "Seedream 5.5 官方接口不接受 mask 参数")
+    if profile and any(str(ref.get("role") or "").lower() == "mask" or str(ref.get("name") or "").lower().endswith("_mask.png") for ref in refs):
+        raise HTTPException(400, "当前方舟 Seedream 模型不接受 mask 参数")
     from enterprise.creation_settings import native_background_parameters
     background = native_background_parameters(provider, model, parameters.get("background_mode", "auto"))
-    references = await prepared_inputs.urls(refs) if prepared_inputs else [volcengine_image_payload(ref) for ref in refs]
+    if prepared_inputs is None and profile.get("coordinate_edit"):
+        from enterprise.image_reference_preparation import ImageReferencePreparation
+        prepared_inputs = ImageReferencePreparation(refs, image_reference_file, limits=profile.get("reference_input"))
+    references = (await prepare_ark_image_references(prepared_inputs, refs, profile, background)
+                  if prepared_inputs else [volcengine_image_payload(ref) for ref in refs])
     async def before_request(request):
         prepared_inputs.validate_request(request)
     async with httpx.AsyncClient(timeout=httpx.Timeout(connect=20.0, read=1800.0, write=120.0, pool=20.0),
@@ -14180,6 +14187,9 @@ async def reconcile_canvas_video_task(task_id: str):
 @app.post("/api/canvas-llm")
 async def canvas_llm(payload: CanvasLLMRequest):
     _provider = get_api_provider(payload.provider)
+    if payload.image_text_recognition:
+        from enterprise.providers.image_text import validate_input
+        validate_input(payload.model, _provider, payload.images, payload.videos, payload.messages, payload.system_prompt)
     if is_codex_provider(_provider):
         model = selected_model(payload.model, (_provider.get("chat_models") or CODEX_DEFAULT_CHAT_MODELS)[0])
         payload.model = model
@@ -14206,13 +14216,14 @@ async def canvas_llm(payload: CanvasLLMRequest):
     # 构造用户消息：有图片/视频时用 OpenAI/Gemini 多模态格式
     image_inputs = [img for img in (payload.images or []) if is_image_reference_value(img)]
     video_inputs = [video for video in (payload.videos or []) if is_video_reference_value(video)]
+    content_parts = []
     if image_inputs or video_inputs:
         content_parts = [{"type": "text", "text": payload.message}]
         ok_imgs = 0
         for img in image_inputs[:8]:
             if not img or not isinstance(img, str):
                 continue
-            ref_url = media_reference_to_url(img, max_image_size=1024)
+            ref_url = media_reference_to_url(img, max_image_size=None if payload.image_text_recognition else 1024)
             if not ref_url:
                 continue
             content_parts.append({"type": "image_url", "image_url": {"url": ref_url}})
@@ -14238,14 +14249,26 @@ async def canvas_llm(payload: CanvasLLMRequest):
     else:
         upstream_messages.append({"role": "user", "content": payload.message})
     raw = None
+    native_ocr = None
+    if payload.image_text_recognition:
+        from enterprise.providers import qwen_ocr
+        from enterprise.providers import image_text as image_text_adapter
+        if model not in image_text_adapter.SPOTTING_MODELS:
+            native_ocr = qwen_ocr.endpoint(_llm_provider)
     try:
         async with httpx.AsyncClient(timeout=AI_REQUEST_TIMEOUT) as client:
             req_body = {"model": model, "messages": upstream_messages}
+            if payload.image_text_recognition:
+                from enterprise.providers.image_text import request_body
+                req_body = request_body(model, next((part["image_url"]["url"] for part in content_parts if part["type"] == "image_url"), ""))
+                if native_ocr:
+                    image_url = reference_to_data_url({'url': req_body['messages'][0]['content'][0]['image_url']['url']})
+                    req_body, ocr_dimensions = qwen_ocr.request_body(model, image_url)
             if _is_apimart:
                 req_body["stream"] = False   # APIMart 默认流式，强制关闭
             await llm_submitting(model)
             response = await client.post(
-                f"{chat_base}/chat/completions",
+                native_ocr or f"{chat_base}/chat/completions",
                 headers=chat_hdrs,
                 json=req_body,
             )
@@ -14265,7 +14288,12 @@ async def canvas_llm(payload: CanvasLLMRequest):
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"解析上游响应失败：{exc}") from exc
     try:
-        text = text_from_chat_response(raw).strip() if isinstance(raw, dict) else ""
+        if native_ocr:
+            text = qwen_ocr.result_text(raw, ocr_dimensions)
+        else:
+            text = text_from_chat_response(raw).strip() if isinstance(raw, dict) else ""
+            if payload.image_text_recognition:
+                text = image_text_adapter.result_text(text, model)
         validate_llm_text(text)
         text = text or "接口返回了空回复。"
     except Exception as exc:

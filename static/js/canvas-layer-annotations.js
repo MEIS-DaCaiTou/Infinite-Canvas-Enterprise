@@ -1,4 +1,4 @@
-/* Shared text input and tool color controls. Documents and task hints keep their own data. */
+/* Shared annotation geometry, text input and color controls. Callers own history. */
 (function(root){
     const colors=[['red','#ff3355'],['yellow','#ffc944'],['green','#66d675'],['blue','#3eadff'],['black','#111111'],['white','#ffffff']];
     const t=key=>root.StudioI18n.t('layers.'+key);
@@ -41,6 +41,38 @@
         const width=box.width*ratio,height=box.height*ratio;
         mark.fontSize=(start.fontSize||.04)*ratio;mark.box={width,height};mark.points=[{x:box.x+(corner.includes('w')?box.width-width:0),y:box.y+(corner.includes('n')?box.height-height:0)}];
     }
-    const api={colors,palette,textBox,TextInput,markBox,moveText,resizeText};root.CanvasLayerAnnotations=api;
+    const bound=(value,min,max)=>Math.max(min,Math.min(max,value));
+    function markerHit(mark,point,size){
+        const width=Math.max(1,size.width),height=Math.max(1,size.height),rect=mark.rect;
+        if(rect){
+            for(const corner of ['nw','ne','sw','se']){
+                const x=rect.x+(corner.includes('e')?rect.width:0),y=rect.y+(corner.includes('s')?rect.height:0);
+                if(Math.hypot((point.x-x)*width,(point.y-y)*height)<=8)return corner;
+            }
+        }
+        const pin=rect?{x:rect.x+rect.width,y:rect.y+rect.height}:mark.points[0];
+        const dx=(point.x-pin.x)*width,dy=(point.y-pin.y)*height;
+        if(Math.abs(dx)<=14&&dy>=-26&&dy<=4)return 'move';
+        if(!rect)return '';
+        const left=(point.x-rect.x)*width,top=(point.y-rect.y)*height,w=rect.width*width,h=rect.height*height;
+        return left>=-8&&left<=w+8&&top>=-8&&top<=h+8&&Math.min(Math.abs(left),Math.abs(left-w),Math.abs(top),Math.abs(top-h))<=8?'move':'';
+    }
+    function moveMarker(mark,start,dx,dy){
+        const rect=start.rect||{...start.points[0],width:0,height:0};
+        dx=bound(dx,-rect.x,1-rect.x-rect.width);dy=bound(dy,-rect.y,1-rect.y-rect.height);
+        mark.points=start.points.map(point=>({x:point.x+dx,y:point.y+dy}));
+        if(start.rect)mark.rect={...start.rect,x:rect.x+dx,y:rect.y+dy};
+        return dx!==0||dy!==0;
+    }
+    function resizeMarker(mark,start,corner,dx,dy,size){
+        const rect=start.rect,minWidth=Math.min(rect.width,4/Math.max(1,size.width)),minHeight=Math.min(rect.height,4/Math.max(1,size.height));
+        const left=corner.includes('w')?bound(rect.x+dx,0,rect.x+rect.width-minWidth):rect.x;
+        const right=corner.includes('e')?bound(rect.x+rect.width+dx,rect.x+minWidth,1):rect.x+rect.width;
+        const top=corner.includes('n')?bound(rect.y+dy,0,rect.y+rect.height-minHeight):rect.y;
+        const bottom=corner.includes('s')?bound(rect.y+rect.height+dy,rect.y+minHeight,1):rect.y+rect.height;
+        mark.rect={x:left,y:top,width:right-left,height:bottom-top};mark.points=[{x:left,y:top}];
+        return ['x','y','width','height'].some(key=>Math.abs(mark.rect[key]-rect[key])>1e-9);
+    }
+    const api={colors,palette,textBox,TextInput,markBox,moveText,resizeText,markerHit,moveMarker,resizeMarker};root.CanvasLayerAnnotations=api;
     if(typeof module!=='undefined')module.exports=api;
 })(typeof window!=='undefined'?window:globalThis);

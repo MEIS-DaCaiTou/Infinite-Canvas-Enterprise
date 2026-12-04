@@ -1,6 +1,26 @@
 # Enterprise Test Scripts
 
-Reviewed: 2026-11-28
+Reviewed: 2026-12-04
+
+2026-12-04 累计 PR 核对：相对 main 选择 29 个受影响 Python 测试模块，首次 502 通过、4 失败；两个请求用例仍要求旧版 1536/JPEG 或遗漏精确 5 Pro 的 PNG 参数，现按既有保原图与 PNG 规则更正。可选分割用例需要的 numpy 2.5.5 仅装到独立测试目录，不改应用运行时。原失败项、原图层入口及两个需后端输入的前端入口共 29 项复核通过；原 Interactions／Editor 另外覆盖延迟绘图期间撤销重建、较新草稿与跨全屏窗口的旧保存拒绝写回，Marketing／NodeSmartEdit 和语法检查通过。31 个受影响 JS 脚本通过 Python 装配或独立 Node 执行覆盖；40 个运行时 JS 文件语法通过。首次失败与复核均保留，未新增收费或生产验证。[本轮准确范围](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#cumulative-pr-handoff-20261204)
+
+2026-12-03 徽章总览缩放窄修：仅撤回图内按钮的逆缩放，原控制点／描边和图层状态保持；运行原 Popover、Interactions 两个脚本及Node语法检查，复用同日其他图层结果，不新增镜像CSS实现的测试。真实鼠标连续缩放2.45%至240%、13%展开和大比例收起、原页面刷新证据见[本轮记录](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-layer-badge-zoom-20261203)。
+
+2026-12-03 节点图层浮层：原 `test_canvas_layers.py` 新增 Popover 参数（同入口共22项），`test_canvas_layer_popover.js` 检查顶层优先投影不改变原文档、真实处理器的行选择／显隐共享撤销、悬停与隐藏层、外点／平移／取消、工具栏内部操作、模态暂停和Esc、边缘定位及销毁。实际页面已验证计数／箭头、零层放大间距、显隐／撤销／重做、刷新和日志遮罩；源反馈画布保持，见[本轮记录](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-node-layer-popover-20261203)。
+
+2026-12-03 两种画幅状态更正：原 Interactions 用真实指针处理器覆盖自动画幅拖远仍保留、手动画幅移出、拖回取消、边框调整切手动及撤销／重开恢复；更正上一轮自动状态也允许移出的用例预期。同一图片、同一拖动路径的页面对照见[本轮记录](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-layer-board-modes-20261203)。
+
+2026-12-03 图层转移续修：原 `test_canvas_layers.py` 的 Layout／Interactions 增补24屏幕像素阈值、近边返回与取消、仅节点内移出、自动画幅收拢和不变的世界位置、一次跨节点撤销、素材／变换往返、接收目标以及本地导出忙碌／旧对象拒绝写回。实际浏览器的自动／固定画幅、移出／拖回、全屏和刷新恢复见[本轮记录](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-layer-transfer-20261203)，原画布四节点作品保持，无收费模型调用。
+
+2026-12-03 图层画板交互：原 `test_canvas_layers.py` 入口覆盖四角等比／角外旋转、固定尺寸导入、图层顺序历史、实际 Surface 移出后保留原 asset／坐标、仅当前拖动层解除裁切、空闲完整选框、取消恢复、Editor 列表普通点击／指针排序与 Delete／Undo，另验证外层键盘不删除全屏画板。开发实例原位／全屏鼠标与保存证据见[本轮记录](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-layer-artboard-20261203)；无收费生成，检查通过不代替真实模型效果。
+
+2026-12-02 节点智能改图：`node enterprise/tests/test_canvas_node_smart_edit.js` 覆盖冻结原图、上传中退出并重开、单次原任务受理、独立原生结果、位置与标题、端口方向、组图原序号和营销编辑器互斥；纳入原 `test_canvas_layers.py` 参数化入口。真实出图与原页面鼠标行为仍单列在[本轮记录](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-node-smart-edit-20261202)，不以协议或函数检查替代生成效果。
+
+MKT-03 贞贞 Qwen3-VL（2026-12-02）：`test_image_text.py` 增加真实 `bbox_2d`／`text_content` 形状、0–999 转换、原回包保留、坏框拒绝和原任务重开零重投；即使是官方域名，Qwen3-VL 仍沿聊天定位，不误用原生 OCR 任务。与原 `test_qwen_ocr.py` 共 40 项通过，原 Node 行编辑和失败恢复检查保持。另有真实问题图／海报和原智能画布入口三次供应商成功结果，及实际选框／草稿修改清空／根刷新重开；这与单元检查分开记录，等待约 10.45／33.69／142.73 秒，不把位置识别当作改字成图通过。[原始回包、费用与页面证据](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-03-qwen3-spotting-live-20261202)
+
+MKT 提交与原生文字定位（2026-12-02）：`test_qwen_ocr.py` 24 项验证同一官方主机、原图／专用任务、像素四角与旋转框、坏回包、原文／usage 保留和实际持久任务重开零重投，普通官方聊天仍走原接口；全部 HTTP 经 MockTransport，无真实收费。沿原 `test_image_text.py`、文本任务／投影共 61 项定向检查通过。原 Editor 检查在配置／取图／上传等待中修改草稿的提交一致性；Marketing 运行真实节点工厂，验证第一次渲染的来源／型号和实际像素尺寸。首页进入智能画布的三个本机夹具请求验证草稿恢复、融合回填、型号／尺寸与刷新，仅测试流程，不当真实 OCR 或图像质量验收，不扩全量 CI。[本轮记录](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-submission-native-ocr-20261202)
+
+MKT 等待／失败反馈（2026-12-01）：`test_image_text.py`、`test_canvas_llm_tasks.py`、`test_generation_tasks.py` 及原 main 入口检查覆盖显式识别业务失败、原文和使用量保留、通用聊天不受影响；`test_canvas_image_text_flow.js` 检查原组件的失败重开、日志互斥、重新识别确认／取消和单次提交。`test_canvas_marketing_tasks.js` 经原 `test_canvas_layers.py` 接入，检查实际派生构造／布局／回填、无密钥或授权不创建任务、纵图等待和稳定位置；原 Editor／SmartEdit 检查补等待工具与恢复。实际浏览器用两次只连接本机的图片回包验证等待、退出重开、回填、撤销／重做、刷新和原坏 OCR 日志，无新外部模型调用。准确范围见[原集成记录](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#mkt-ui-failure-waiting-20261201)，不据交互检查宣称真实模型质量达标。
 
 SUP-04.VID／MKT-02.D（2026-11-28）：2 个真实视频及 5 个真实多尺寸图片任务完成。原 ID 续查、七项归档字节、实际时长／尺寸、两条浏览器播放与刷新及跨账号七任务／独立画布拒绝均按现有原入口验证；无新增业务代码，不重复执行全量协议回归。本批约 2.64 元／10 元，已经关闭；[准确覆盖与边界](../../docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#video-multisize-live-20261128)不以模拟代替。MKT-03 本轮仅官网／目录及官方 OCR 契约调研，未列作已实现测试。
 
