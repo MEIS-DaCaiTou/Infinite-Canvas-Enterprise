@@ -6,5 +6,6 @@
   "source": "https://unpkg.com/ag-psd@34.2.3/dist/bundle.js",
   "license_source": "https://unpkg.com/ag-psd@34.2.3/LICENSE",
   "retrieved_at": "2026-11-26",
-  "usage": "Lazy-loaded layered PSD export. Rasterized text and annotations; original layer assets are unchanged."
+  "usage": "Lazy-loaded layered PSD export. Rasterized text and annotations; original layer assets are unchanged.",
+  "local_changes": "Removed trailing whitespace from three upstream bundle lines for repository whitespace checks; no runtime behavior change."
 }
