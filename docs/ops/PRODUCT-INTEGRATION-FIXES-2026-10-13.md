@@ -3,7 +3,7 @@
 <a id="workspace-v5-codex-review-fixes-20261207"></a>
 ## 2026-12-07 三层空间 v5 复核修复、正式安装升级接线、隔离浏览器验收与 v6 设计修订
 
-**状态：三层空间 v5 与安装升级链路本地可用；整体项目受既有营销效果与未开工的 v6 影响维持部分可用；v6 编码实施未开始。**
+**状态：三层空间 v5 记为「部分可用」（隔离自动化、Python 3.14.6 复验与隔离浏览器验收已通过，待 Codex 源码包复核及后续合并／正式包验证）；v6 记为「未开始」。**
 
 **工作基线与范围。** 开工基线确认在集成分支 `feat/integrate-workspace-v5-pr219` 的 `bf30f607d229afe84b9656da40dd8163d8b4900f`（已合入 Codex `e28c074` 全部营销、图层与视频能力；`main` 仍为 `d821098`，`VERSION` 保持 `2026.11.3`，本地合流不代表 GitHub PR #219 已合并）。本轮未推送远端、未合并 `main`、未发布正式版、未触碰生产数据、未自动物理删文件、未触发任何收费模型调用。
 
@@ -18,11 +18,15 @@
 - **初轮发现并当场修复的 3 处页面问题**：① 只读公共图层节点点击 `#roLayerPanel` 报 `ReferenceError: smartPreviewMediaUrl is not defined`（`smart-canvas.js:12325` 改为 `smartPreviewImgHtml` 并补 VM 渲染单测）；② 首页画布列表切至「本部门 / 全公司」时 `autoLayoutNulls` 自动发 `POST /meta` 触发 403 弹“保存失败”（`canvas-list.js:521/972` 改为仅个人可编辑画布持久化）；③ 「角色造型室」更新与删除公共角色未透传 `scope`/`department_id` 报 404（`character-studio.js:516-596` 补齐透传与元数据保留）。
 - **复验全绿结果**：① 五角色三层空间与组织树权限严格隔离；② 部门公共智能画布与公司公共普通画布均只读进入、零 `PUT /api/canvases/*`、零任务恢复、缩放平移正常、节点禁拖、`n_gen` 仅显示原提交参考图（不含干扰 `qa_later_manual.png`、无推断标记）、`n_legacy_nosnap` 显示「推断参考（历史未存快照）」、`n_layer_ro` 正常展开 `#roLayerPanel` 2 个图层与缩略图、「一键做同款」克隆个人可编辑副本且图片全部 200 加载；③ 公共角色经 `member_b` 制作个人副本、`member_a` 在造型室连续保存 2 次（`revision` 1→2→3）并撤下、`sysadmin` 将 `member_a` 调至市场部后，实查隔离 SQLite：`department/dept_design` 的 `ref_count == 0`、`personal/u_b` 的 `ref_count == 1`、`user_resource_map` 所有者仍为 `u_a`、物理文件完好，`member_b` 副本两张图页面 HTTP 200 渲染，`qa_char_v2.png` 返回 404，`member_c` 全部返回 404；④ `member_a` 个人画布验证 PR #219 图层浮层（3 层显隐与全屏编辑）、智能改图打开退出、文字编辑侧栏打开退出、参考图端口 `+` 菜单均正常，0 个未捕获控制台错误。
 
-**三、自动化测试与 v6 设计修订。**
-- Python 角色与空间隔离套件：`test_workspace_scope_v5.py`、`test_characters.py`、`test_ownership_isolation.py` **48/48 通过**。
-- Python 安装、升级、发布、迁移与恢复套件：`test_v5_install_upgrade.py`、`test_department_release.py`、`test_versioned_release_snapshot.py`、`test_install_mvp_1.py`、`test_install_upgrade.py`、`test_data_mvp_1.py`、`test_update_mvp_1.py`、`test_development_runtime.py`（除本机 3.11.9 venv 与 3.14.6 运行时版本断言外）**187/187 功能测试通过**。
-- 前端独立 JS 单元测试：包含新增历史快照与 `#roLayerPanel` 渲染验证在内，**66/66 独立 JS 测试通过**（另 2 个实机浏览器脚本 `test_seedream_dual_source_ui.js`、`test_video_model_choices.js` 需实时服务环境，未纳入离线单测）。
-- v6 设计修订（v2.0）已按 Codex 7 项评审意见更新完成（待 Codex 复核后再启动 Phase 1 实施）。文档契约检查 `tools/check_docs.py` 通过。
+**三、Python 3.14.6 完整复验（含首次调用失败与重测留痕）与 v6 设计 v2.1 修订。**
+- **固定运行时校验**：使用本机独立隔离 `Python 3.14.6`（`ICE-Review-Workspace\.venv-cp314`），`tools/check_development_runtime.py` 返回 `Release-aligned development runtime: OK`；`tools/check_docs.py` 返回 `ok: true`（156 文档／874 本地链接／0 错误）。
+- **首次调用异常与重测记录**：初次调用 pytest 传入未预先创建的 `--basetemp` 父目录导致 `FileNotFoundError`（setup error），以及首批批量脚本误写 `test_shared_canvases.py` 导致 `exit=4`；两份原始错误日志均原样留存于交付包 `test_logs/` 目录中。修正目录与实际模块名后完整重跑如下，全部 0 失败：
+  - 运行时与文档契约（`test_development_runtime.py`、`test_documentation_contract.py`）：**22/22 通过**；
+  - 角色副本、公共授权与三层空间隔离（`test_workspace_scope_v5.py`、`test_characters.py`、`test_ownership_isolation.py`）：**48/48 通过**；
+  - 全新 v5 安装、11.3 升级、迁移失败与启动／健康检查失败恢复（`test_v5_install_upgrade.py`、`test_department_release.py`、`test_versioned_release_snapshot.py`、`test_install_mvp_1.py`、`test_install_upgrade.py`、`test_data_mvp_1.py`、`test_update_mvp_1.py`）：**175/175 通过**；
+  - 网关安全边界、部门治理与 PR #219 图层／文字兼容（`test_sec_p0_browser_boundaries.py`、`test_canvas_workspace.py`、`test_department_governance.py`、`test_canvas_layers.py`、`test_image_text.py`）：**102/102 通过**；
+  - 独立前端 JS 单元测试：**66/66 通过**（另 3 个实机服务/浏览器脚本 `test_canvas_persistence.js`、`test_seedream_dual_source_ui.js`、`test_video_model_choices.js` 跳过，未纳入离线单测）。
+- **v6 设计修订（v2.1 · 未开始编码）**：补清「画布写完、任务尚未标完成」崩溃时通过预绑定固定 `result_canvas_id` + Finalize-Only 收尾防重复创建规则；补清「`committing` 执行中取消」经 `cancelling` 协作通知后台 worker 检查点停止并关闭全部句柄后再清理暂存转 `aborted`；将生产默认上限调整为 `8 GiB` 单包上传／`12 GiB` 总展开并叠加双分区预留动态封顶，将原约 `4.83 GB` 大包列为 Phase 2 强制实测验收项；明确本批不增加抢救性部分导出开关。最新代码 Bundle／补丁、完整清单、Python 3.14.6 日志与页面截图已统一打包交付 Codex 复核。
 
 <a id="new-device-closeout-20261204"></a>
 ## 2026-12-04 新机 Photoshop 验收与工程收口续批

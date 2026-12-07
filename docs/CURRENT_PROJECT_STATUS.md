@@ -2,22 +2,23 @@
 
 更新时间：2026-12-07
 
-## 2026-12-07 三层空间 v5 复核修复、正式安装升级接线与隔离浏览器验收：部分可用（v5 隔离验收可用；v6 实施未开始）
+## 2026-12-07 三层空间 v5 复核修复、Python 3.14.6 复验与 v6 设计修订：v5 部分可用；v6 未开始
 
-本轮以 `feat/integrate-workspace-v5-pr219` 的 `bf30f60` 为已审查起点（完整保留已合入的 Codex `e28c074` 营销、图层与视频能力；注：本地集成分支合流不等同于 GitHub PR #219 已合并），按 Codex 评审意见优先修复 4 项已复现问题并补齐隔离环境真实页面实测，同时修订 v6 设计方案待复核。
+本轮以 `feat/integrate-workspace-v5-pr219` 的 `bf30f60` 为已审查起点（完整保留已合入的 Codex `e28c074` 营销、图层与视频能力；注：本地集成分支合流不等同于 GitHub PR #219 已合并），按 Codex 评审意见完成 4 项已复现问题修复、隔离环境真实页面验收、**项目固定 Python 3.14.6 运行时复验**与 v6 设计 v2.1 修订，并打包最新源码 Bundle／补丁与脱敏证据回传 Codex 复审。在 Codex 完成源码包复核与后续正式合并发版前，**v5 仍记为「部分可用」，v6 记为「未开始」**。
 
-1. **三层空间 v5 与公共只读回放（本地开发：可用）**：
+1. **三层空间 v5 与公共只读回放（本地状态：部分可用；隔离自动化与浏览器核心路径已通过）**：
    - **个人角色副本独立留存**：为个人副本建立按用户隔离的 `resource_scope_grants(scope='personal', department_id=owner_user_id)` 持久授权（同时覆盖角色副本、画布「一键做同款」个人副本与个人资产沉淀，并纳入离职交接）；原公共角色撤下、原作者停用或调部门均不破坏已有副本，原媒体 `user_resource_map` 所有者不被篡改，跨部门成员保持隔离。
    - **公共角色更新与撤下幂等授权**：新增 `sync_resource_scope_diff`，按对象实际活跃媒体集合差量增减授权计数，重复保存、幂等重放与换图均不再累加计数；撤下后无副本普通成员立即失权、有副本成员保留访问、底层物理文件绝不删除。
    - **历史任务输入快照准确回放**：`smart-canvas.js` 提交任务时冻结 `submittedRunInputRefs` / `submittedRunPromptRefs`，断线与编辑态清理不再破坏历史快照；`smartReadOnlyReferenceSnapshotFor` 优先展示提交快照且绝不混入后续新增 `manualInputRefs` 或重生的上游图；仅当历史快照缺失时才回退上游并明确标注「推断参考（历史未存快照）」。
-   - **v5 正式安装、11.3 升级与故障恢复**：`fresh_install.py`、`ops/update/mvp.py`、`install_upgrade.py`、`release_builder_v2.py`、`tools/build_release_manifest_v2.py` 与 `tools/check_development_runtime.py` 统一对齐至 `workspace_scope_v5.release_registry()`，不改已执行 `v1..v4` 迁移校验和，普通启动不静默建表，未提高正式 `VERSION`（仍为 `2026.11.3`）。全新 v5 安装、11.3（v4）预置注册表升级至 v5、迁移校验失败恢复、目标启动/健康检查失败备份恢复均已验证通过。
+   - **v5 正式安装、11.3 升级与故障恢复**：`fresh_install.py`、`ops/update/mvp.py`、`install_upgrade.py`、`release_builder_v2.py`、`tools/build_release_manifest_v2.py` 与 `tools/check_development_runtime.py` 统一对齐至 `workspace_scope_v5.release_registry()`，不改已执行 `v1..v4` 迁移校验和，普通启动不静默建表，未提高正式 `VERSION`（仍为 `2026.11.3`）。使用项目固定 **Python 3.14.6**（`tools/check_development_runtime.py` 输出 `Release-aligned development runtime: OK`）完成复验：**347 项 Python 测试（含运行时与文档 22 项、角色与隔离 48 项、全新 v5 安装／11.3 升级／迁移失败与启动健康失败恢复 175 项、网关边界与 PR #219 图层文字兼容 102 项）及 66 项独立前端 JS 测试全部通过**。
    - **隔离浏览器实测同步修补 3 处前端缺陷**：修复只读图层节点 `#roLayerPanel` 崩溃（`smartPreviewMediaUrl` 未定义）、首页公共空间切换触发非法 `POST /meta` 报 403、以及「角色造型室」更新/删除部门公共角色缺少 `scope`/`department_id` 报 404，均已在隔离实例（`127.0.0.1:8010`）复验通过，原 PR #219 图层编辑、智能改图、文字编辑与参考图连线均未受损，全程 0 收费模型调用。
 2. **剩余差距与限制**：
-   - **v6 媒体去重与跨环境大画布流式迁移（未开始编码）**：已完成 v2.0 修订设计（覆盖 7 项 Codex 评审意见），待 Codex 复核并敲定生产默认配额等 4 项决策后再分 Phase 1–3 实施；当前单请求仍受网关 `256 MB` 限制，大画布跨环境迁移尚未落地。
+   - **v5 待 Codex 复核源码包与后续合流／发版**：当前改动仅在本地集成分支提交并打包交付，尚未推送 GitHub、合并 `main` 或执行 Windows 正式发行安装包现场验收，因此 v5 维持 **部分可用**。
+   - **v6 媒体去重与跨环境大画布流式迁移（未开始）**：已完成 v2.1 修订设计（补清「画布写完、任务未标完成」崩溃时的确定性 `result_canvas_id` 预分配 + Finalize-Only 防重创建规则、「执行中取消」的 `cancelling` 协作停止 worker 并关闭句柄后再清理暂存机制、默认 `8 GiB` 上传／`12 GiB` 展开 + 可用磁盘动态封顶以直接覆盖原约 `4.83 GB` 真实大包并列为 Phase 2 强制实测项，明确本批不增加抢救性部分导出开关）；待 Codex 复核后启动实施。
    - **既有营销生成效果边界保持（部分可用）**：本轮未新增付费模型调用，复杂服装保真、独立人物遮挡、自然融合与文字识别速度结论维持 2026-12-04 记录。
-   - **次要体验项**：普通成员访问 `asset-manager.html` 初始化时仍会请求仅管理员可用的 `/api/providers`、`/api/shared-folders`（返回 403，不阻塞页面主流程，待后续收敛）；本机隔离测试 venv 为 Python 3.11.9，正式发行运行时仍以固定 CPython 3.14.6 为准。
+   - **次要体验项**：普通成员访问 `asset-manager.html` 初始化时仍会请求仅管理员可用的 `/api/providers`、`/api/shared-folders`（返回 403，不阻塞页面主流程，待后续收敛）。
 
-[本轮修复详情、测试与隔离浏览器证据](ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#workspace-v5-codex-review-fixes-20261207)。本地开发（集成分支 `feat/integrate-workspace-v5-pr219`）：部分可用（v5 核心与隔离验收可用，v6 实施未开始）；GitHub：本轮未推送、PR #219 仍未合并；正式版：仍为 `v2026.11.3`（`VERSION` 未改动）；生产：本轮未部署、生产数据未触碰。
+[本轮修复详情、Python 3.14.6 复验与隔离浏览器证据](ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#workspace-v5-codex-review-fixes-20261207)。本地开发（集成分支 `feat/integrate-workspace-v5-pr219`）：部分可用（v5 记为部分可用、v6 为未开始）；GitHub：本轮未推送、PR #219 仍未合并；正式版：仍为 `v2026.11.3`（`VERSION` 未改动）；生产：本轮未部署、生产数据未触碰。
 
 ## 2026-12-04 新机实机验收与收口续批
 
