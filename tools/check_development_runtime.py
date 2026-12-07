@@ -48,7 +48,7 @@ def instance_database(root=ROOT):
 
 
 def check_instance(root=ROOT):
-    from enterprise.migrations.canvas_workspace import release_registry
+    from enterprise.migrations.workspace_scope_v5 import release_registry
     from enterprise.migrations.versioned import inspect_schema_metadata, STATE_READY
     from enterprise.fresh_install import require_gateway_database_ready
     from enterprise.paths import derive_development_path_roots
@@ -75,7 +75,7 @@ def initialize_instance(root=ROOT):
     from contextlib import closing
     from enterprise import db
     from enterprise.fresh_install import _normalized_username, validate_first_password
-    from enterprise.migrations.canvas_workspace import release_registry
+    from enterprise.migrations.workspace_scope_v5 import release_registry
     from enterprise.migrations.versioned import initialize_current_schema_in_transaction
 
     settings, database = instance_database(root)

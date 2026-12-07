@@ -518,7 +518,9 @@ function autoLayoutNulls(items){
         c.board_x = X0 + col * XSTRIDE;
         c.board_y = Y0 + rowIdx * YSTRIDE;
         i++;
-        persistMeta(c.id, { board_x: c.board_x, board_y: c.board_y });
+        if((c.enterprise_scope || 'personal') === 'personal' && c.can_edit !== false && c.enterprise_can_edit !== false){
+            persistMeta(c.id, { board_x: c.board_x, board_y: c.board_y });
+        }
     });
 }
 
@@ -969,7 +971,7 @@ function attachCardDrag(card, c){
             document.removeEventListener('mouseup', onUp);
             card.classList.remove('dragging');
             if(moved){
-                if(c.can_edit !== false) {
+                if(c.can_edit !== false && c.enterprise_can_edit !== false) {
                     persistMeta(c.id, { board_x: Math.round(c.board_x), board_y: Math.round(c.board_y) });
                 }
             } else {
@@ -986,8 +988,8 @@ function openCanvas(c){
     const project = encodeURIComponent(c.project || currentProjectId || 'default');
     rememberProjectId(c.project || currentProjectId || 'default');
     window.location.href = (c.kind === 'smart')
-        ? `/static/smart-canvas.html?id=${enc}&project=${project}&v=20261207.2`
-        : `/static/canvas.html?id=${enc}&project=${project}&v=20261207.2`;
+        ? `/static/smart-canvas.html?id=${enc}&project=${project}&v=20261207.4`
+        : `/static/canvas.html?id=${enc}&project=${project}&v=20261207.4`;
 }
 
 /* ===== Card create flow ===== */

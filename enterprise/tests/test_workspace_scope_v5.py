@@ -732,3 +732,250 @@ def test_canvas_gallery_cover_and_custom_cover_api(env_v5):
             assert r_clear.json()["cover_url"] == "/assets/output/a_final_02.png"
 
     asyncio.run(_cover_flow())
+
+
+def test_personal_character_copy_retains_independent_media_access_after_source_revoked_or_author_changed(env_v5):
+    """复现并验证问题 1：公共角色另存为个人副本后，原件撤下、作者停用或调部门均不破坏副本图片访问。"""
+    data_root = env_v5["data_root"]
+    db_path = env_v5["db_path"]
+    u = env_v5["users"]
+    chars = Characters(
+        CharacterRepository(data_root),
+        interceptors.normalize_resource_url,
+        interceptors.can_access_resource,
+    )
+
+    img_front = "/assets/output/hero_a_front.png"
+    img_sheet = "/assets/output/hero_a_sheet.png"
+    edb.record_resource_owners("u_a", [img_front, img_sheet], "test")
+
+    # A 发布部门公共角色
+    pub_char = chars.save(
+        u["a"],
+        {
+            "name": "主视觉模特 A",
+            "description": "公共参考角色",
+            "images": [img_front, img_sheet],
+            "cover_url": img_front,
+            "scope": "department",
+            "department_id": "dept_design",
+        },
+    )
+
+    # B 制作个人副本
+    personal_copy = chars.promote(
+        u["b"],
+        pub_char["id"],
+        source_scope="department",
+        source_department_id="dept_design",
+        target_scope="personal",
+        new_name="B 的个人副本",
+    )
+    assert personal_copy["id"] != pub_char["id"]
+    assert interceptors.can_access_resource(u["b"], img_front) is True
+    assert interceptors.can_access_resource(u["b"], img_sheet) is True
+    assert interceptors.can_access_resource(u["c"], img_front) is False
+
+    # 校验原媒体所有者未被篡改
+    with closing(sqlite3.connect(db_path)) as conn:
+        owners = dict(
+            conn.execute(
+                "SELECT resource_url, user_id FROM user_resource_map WHERE resource_url IN (?, ?)",
+                (img_front, img_sheet),
+            ).fetchall()
+        )
+    assert owners == {img_front: "u_a", img_sheet: "u_a"}
+
+    # 原公共角色撤下 + 原作者 A 调部门且停用
+    chars.remove(u["a"], pub_char["id"], pub_char["revision"], scope="department", department_id="dept_design")
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute("UPDATE department_members SET department_id = 'dept_mkt' WHERE user_id = 'u_a'")
+        conn.execute("UPDATE users SET is_active = 0 WHERE id = 'u_a'")
+        conn.commit()
+
+    # B 的个人副本记录仍在，且图片与封面均可独立持久访问（unavailable_images == 0）；原媒体所有者未变；跨部门成员 C 仍无权访问
+    b_rows = chars.list(u["b"])
+    b_copy_row = next((row for row in b_rows if row["id"] == personal_copy["id"]), None)
+    assert b_copy_row is not None
+    assert b_copy_row["unavailable_images"] == 0
+    assert b_copy_row["images"] == [img_front, img_sheet]
+    assert b_copy_row["cover_url"] == img_front
+    assert interceptors.can_access_resource(u["b"], img_front) is True
+    assert interceptors.can_access_resource(u["b"], img_sheet) is True
+    assert interceptors.can_access_resource(u["mgr"], img_front) is True
+    assert interceptors.can_access_resource(u["c"], img_front) is False
+    assert interceptors.can_access_resource(u["c"], img_sheet) is False
+    assert ws_scope.resource_public_ref_count(img_front) == 0
+
+    with closing(sqlite3.connect(db_path)) as conn:
+        owners_after = dict(
+            conn.execute(
+                "SELECT resource_url, user_id FROM user_resource_map WHERE resource_url IN (?, ?)",
+                (img_front, img_sheet),
+            ).fetchall()
+        )
+    assert owners_after == {img_front: "u_a", img_sheet: "u_a"}
+
+    # B 自己移除个人副本后，B 对应的个人媒体授权回收
+    chars.remove(u["b"], personal_copy["id"], personal_copy["revision"], scope="personal")
+    assert interceptors.can_access_resource(u["b"], img_front) is False
+    assert interceptors.can_access_resource(u["b"], img_sheet) is False
+
+
+def test_public_character_save_and_revoke_uses_idempotent_diff_grants(env_v5):
+    """复现并验证问题 2：公共角色多次保存/换图/重放均按差量幂等计次，撤下后非副本成员失权、副本成员保留、物理文件不删。"""
+    data_root = env_v5["data_root"]
+    db_path = env_v5["db_path"]
+    u = env_v5["users"]
+
+    # 新增同部门无副本成员 u_d，用于严格检验撤下后同部门普通成员不再可读
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute(
+            "INSERT INTO users(id,username,password_hash,display_name,is_admin,role,auth_version,is_active,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            ("u_d", "member_d", "h", "设计成员D", 0, "user", 1, 1, 100),
+        )
+        conn.execute("INSERT INTO department_members(user_id,department_id,manager) VALUES ('u_d','dept_design',0)")
+        conn.commit()
+    u_d = {"user_id": "u_d", "username": "member_d", "role": "user", "is_admin": False, "auth_version": 1}
+
+    chars = Characters(
+        CharacterRepository(data_root),
+        interceptors.normalize_resource_url,
+        interceptors.can_access_resource,
+    )
+    img_v1 = "/assets/output/pub_char_v1.png"
+    img_v2 = "/assets/output/pub_char_v2.png"
+    img_extra = "/assets/output/pub_char_extra.png"
+    edb.record_resource_owners("u_a", [img_v1, img_v2, img_extra], "test")
+
+    # 准备真实物理文件，验证撤下授权绝不删除物理媒体
+    phys_dir = env_v5["tmp"] / "assets" / "output"
+    phys_dir.mkdir(parents=True, exist_ok=True)
+    phys_v2 = phys_dir / "pub_char_v2.png"
+    phys_v2.write_bytes(b"PNG-PLACEHOLDER-V2")
+
+    # 1. 创建公共角色并验证 create_request_id 幂等重放不累加 ref_count
+    create_payload = {
+        "name": "品牌主形象",
+        "description": "v1 版本",
+        "images": [img_v1, img_extra],
+        "cover_url": img_v1,
+        "scope": "department",
+        "department_id": "dept_design",
+        "create_request_id": "0123456789abcdef0123456789abcdef",
+    }
+    pub1 = chars.save(u["a"], create_payload)
+    pub1_replay = chars.save(u["a"], create_payload)
+    assert pub1_replay["id"] == pub1["id"]
+    assert ws_scope.resource_public_ref_count(img_v1) == 1
+    assert ws_scope.resource_public_ref_count(img_extra) == 1
+
+    # 2. 连续保存改名/改文案（未改图），ref_count 必须保持 1 不累加；非贡献者普通成员编辑被拒绝（403）
+    from enterprise.character_repository import CharacterError
+
+    with pytest.raises(CharacterError) as exc_info:
+        chars.save(
+            u["b"],
+            {
+                "name": "越权修改他人公共角色",
+                "images": [img_v1, img_extra],
+                "cover_url": img_v1,
+                "scope": "department",
+                "department_id": "dept_design",
+                "expected_revision": pub1["revision"],
+            },
+            character_id=pub1["id"],
+        )
+    assert exc_info.value.status == 403
+
+    pub1 = chars.save(
+        u["a"],
+        {
+            "name": "品牌主形象（修订1）",
+            "description": "只改文案",
+            "images": [img_v1, img_extra],
+            "cover_url": img_v1,
+            "scope": "department",
+            "department_id": "dept_design",
+            "expected_revision": pub1["revision"],
+        },
+        character_id=pub1["id"],
+    )
+    assert ws_scope.resource_public_ref_count(img_v1) == 1
+    assert ws_scope.resource_public_ref_count(img_extra) == 1
+
+    # 3. 替换参考图 img_v1 -> img_v2：差量收回 img_v1、授予 img_v2、保持 img_extra 为 1
+    pub1 = chars.save(
+        u["a"],
+        {
+            "name": "品牌主形象（修订2）",
+            "description": "换了主参考图",
+            "images": [img_v2, img_extra],
+            "cover_url": img_v2,
+            "scope": "department",
+            "department_id": "dept_design",
+            "expected_revision": pub1["revision"],
+        },
+        character_id=pub1["id"],
+    )
+    assert ws_scope.resource_public_ref_count(img_v1) == 0
+    assert ws_scope.resource_public_ref_count(img_v2) == 1
+    assert ws_scope.resource_public_ref_count(img_extra) == 1
+    assert interceptors.can_access_resource(u_d, img_v1) is False
+    assert interceptors.can_access_resource(u_d, img_v2) is True
+
+    # 4. 再次保存（不改图），验证依然不会累加
+    pub1 = chars.save(
+        u["a"],
+        {
+            "name": "品牌主形象（定稿）",
+            "description": "定稿文案",
+            "images": [img_v2, img_extra],
+            "cover_url": img_v2,
+            "scope": "department",
+            "department_id": "dept_design",
+            "expected_revision": pub1["revision"],
+        },
+        character_id=pub1["id"],
+    )
+    assert ws_scope.resource_public_ref_count(img_v2) == 1
+    assert ws_scope.resource_public_ref_count(img_extra) == 1
+
+    # 5. B 创建个人副本；A 再发布第二个共用 img_extra 的公共角色
+    b_copy = chars.promote(
+        u["b"],
+        pub1["id"],
+        source_scope="department",
+        source_department_id="dept_design",
+        target_scope="personal",
+        new_name="B 留存副本",
+    )
+    pub2 = chars.save(
+        u["a"],
+        {
+            "name": "第二公共角色",
+            "images": [img_extra],
+            "cover_url": img_extra,
+            "scope": "department",
+            "department_id": "dept_design",
+        },
+    )
+    assert ws_scope.resource_public_ref_count(img_v2) == 1
+    assert ws_scope.resource_public_ref_count(img_extra) == 2
+
+    # 6. 撤下第一个公共角色：u_d 对 img_v2 立即失权，但对仍被 pub2 引用的 img_extra 仍可读；B 副本两者均可读；物理文件保留
+    chars.remove(u["a"], pub1["id"], pub1["revision"], scope="department", department_id="dept_design")
+    assert ws_scope.resource_public_ref_count(img_v2) == 0
+    assert ws_scope.resource_public_ref_count(img_extra) == 1
+    assert interceptors.can_access_resource(u_d, img_v2) is False
+    assert interceptors.can_access_resource(u_d, img_extra) is True
+    assert interceptors.can_access_resource(u["b"], img_v2) is True
+    assert interceptors.can_access_resource(u["b"], img_extra) is True
+    assert phys_v2.is_file() and phys_v2.read_bytes() == b"PNG-PLACEHOLDER-V2"
+
+    # 7. 撤下第二个公共角色：u_d 对 img_extra 也失权；B 个人副本依旧可用
+    chars.remove(u["a"], pub2["id"], pub2["revision"], scope="department", department_id="dept_design")
+    assert ws_scope.resource_public_ref_count(img_extra) == 0
+    assert interceptors.can_access_resource(u_d, img_extra) is False
+    assert interceptors.can_access_resource(u["b"], img_extra) is True
+    assert b_copy["id"] in {row["id"] for row in chars.list(u["b"])}

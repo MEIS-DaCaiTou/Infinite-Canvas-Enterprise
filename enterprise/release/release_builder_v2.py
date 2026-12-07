@@ -466,8 +466,7 @@ from enterprise.migrations.versioned import (
     preview_legacy_schema_enrollment, schema_objects, schema_snapshot_sha256,
     inspect_schema_metadata_connection,
 )
-from enterprise.migrations.canvas_workspace import release_registry as v4_release_registry
-from enterprise.migrations.workspace_scope_v5 import release_registry as v5_release_registry
+from enterprise.migrations.workspace_scope_v5 import release_registry as current_release_registry
 from enterprise.security_audit import ensure_security_audit_schema_in_transaction
 from enterprise.migrations.sec_1b2_activation import ensure_bootstrap_lifecycle_schema_in_transaction
 root=Path(os.environ["ICE_DB_SNAPSHOT_ROOT"])
@@ -499,7 +498,7 @@ enrolled=initialize_schema_metadata_in_transaction(con)
 if enrolled["schema_sha256"]!=enrolled_sha:
     raise RuntimeError("VERSIONED_ENROLLMENT_UNEXPECTED")
 target_version=int(os.environ["ICE_DB_TARGET_VERSION"])
-registry=v5_release_registry() if target_version==5 else v4_release_registry()
+registry=current_release_registry()
 _apply_steps_in_transaction(con,tuple(step for step in registry if step.to_version<=target_version))
 target_objects=schema_objects(con)
 target_sha=schema_snapshot_sha256(con)

@@ -9286,6 +9286,7 @@ function disconnectConnections(spec){
             toNode.inputNodeIds = toNode.inputNodeIds.filter(id => id !== conn.from);
         }
         if(toNode && ['input','flow'].includes(conn.kind || 'flow')){
+            preserveSubmittedRunInputSnapshot(toNode);
             if(!canvas.connections.some(c=>c.from===conn.from&&c.to===conn.to&&['input','flow'].includes(c.kind||'flow'))){
                 for(const key of ['manualInputRefs','runInputRefs','runPromptRefs'])if(Array.isArray(toNode[key]))toNode[key]=CanvasNodeReferences.withoutSource(toNode[key],conn.from);
                 const clean=html=>{const box=document.createElement('div');box.innerHTML=html||'';box.querySelectorAll('.mention-image-token').forEach(token=>{if(token.dataset.nodeId===conn.from)token.remove();});return box.innerHTML;};
@@ -12114,7 +12115,9 @@ function smartNodeHasCreationProcess(node){
         node.nodeEditSource || node.layerSettings || node.mergeSourceNodeId || node.creationProcess
     );
     const hasRunRefs = Boolean(
-        (Array.isArray(node.runInputRefs) && node.runInputRefs.length)
+        (Array.isArray(node.submittedRunInputRefs) && node.submittedRunInputRefs.length)
+        || (Array.isArray(node.submittedRunPromptRefs) && node.submittedRunPromptRefs.length)
+        || (Array.isArray(node.runInputRefs) && node.runInputRefs.length)
         || (Array.isArray(node.runPromptRefs) && node.runPromptRefs.length)
         || (Array.isArray(node.manualInputRefs) && node.manualInputRefs.length)
         || (canvas?.connections || []).some(c => c && c.to === node.id && ['input', 'flow'].includes(c.kind || 'flow'))
@@ -12136,8 +12139,8 @@ function smartNodeProcessBadge(node){
     const isVideo = rs.apiKind === 'video' || Boolean(rs.videoModel) || (firstItem && mediaKindForItem(firstItem) === 'video');
     return isVideo ? 'AI 视频生成' : 'AI 图片生成';
 }
-function smartReadOnlyReferenceImagesFor(node){
-    if(!node) return [];
+function smartReadOnlyReferenceSnapshotFor(node){
+    if(!node) return { items: [], inferred: false, hasSnapshot: false };
     const collected = [];
     const seen = new Set();
     const pushItem = (raw, fallbackRole='') => {
@@ -12155,14 +12158,30 @@ function smartReadOnlyReferenceImagesFor(node){
             role: raw.role || fallbackRole || ''
         });
     };
-    // 1. 优先展示提交任务时实际落盘的输入参考图（不含节点自身成品图）
-    (Array.isArray(node.runInputRefs) ? node.runInputRefs : []).forEach(ref => pushItem(ref));
-    (Array.isArray(node.runPromptRefs) ? node.runPromptRefs : []).forEach(ref => pushItem(ref));
-    if(node.layerSource?.url) pushItem(node.layerSource, 'source');
-    if(node.nodeEditSource?.image?.url) pushItem(node.nodeEditSource.image, 'source');
-    (Array.isArray(node.creationProcess?.references) ? node.creationProcess.references : []).forEach(ref => pushItem(ref));
-    (Array.isArray(node.manualInputRefs) ? node.manualInputRefs : []).forEach(ref => pushItem(ref));
-    // 2. 兜底补充上游连线节点的媒体（适配历史未落盘 runInputRefs 的模板节点）
+    // 1. 严格优先使用任务提交时冻结的原始输入快照（不受后续 manualInputRefs、上游重生、断线重连影响）
+    const hasExplicitSubmitted = Array.isArray(node.submittedRunInputRefs) || Array.isArray(node.submittedRunPromptRefs);
+    const hasLegacyRunSnapshot = (Array.isArray(node.runInputRefs) && node.runInputRefs.length > 0)
+        || (Array.isArray(node.runPromptRefs) && node.runPromptRefs.length > 0);
+    const hasProcessSnapshot = Boolean(
+        node.layerSource?.url
+        || node.nodeEditSource?.image?.url
+        || (Array.isArray(node.creationProcess?.references) && node.creationProcess.references.length > 0)
+    );
+    if(hasExplicitSubmitted || hasLegacyRunSnapshot || hasProcessSnapshot){
+        const primaryInputRefs = Array.isArray(node.submittedRunInputRefs)
+            ? node.submittedRunInputRefs
+            : (Array.isArray(node.runInputRefs) ? node.runInputRefs : []);
+        const primaryPromptRefs = Array.isArray(node.submittedRunPromptRefs)
+            ? node.submittedRunPromptRefs
+            : (Array.isArray(node.runPromptRefs) ? node.runPromptRefs : []);
+        primaryInputRefs.forEach(ref => pushItem(ref));
+        primaryPromptRefs.forEach(ref => pushItem(ref));
+        if(node.layerSource?.url) pushItem(node.layerSource, 'source');
+        if(node.nodeEditSource?.image?.url) pushItem(node.nodeEditSource.image, 'source');
+        (Array.isArray(node.creationProcess?.references) ? node.creationProcess.references : []).forEach(ref => pushItem(ref));
+        return { items: collected, inferred: false, hasSnapshot: true };
+    }
+    // 2. 仅当历史快照完全缺失时，才根据当前上游连线与手动参考推断，并显式标为 inferred
     const directParentIds = new Set();
     (canvas?.connections || []).forEach(c => {
         if(c && c.to === node.id && ['input', 'flow'].includes(c.kind || 'flow') && c.from && c.from !== node.id){
@@ -12179,7 +12198,11 @@ function smartReadOnlyReferenceImagesFor(node){
             if(img?.url) pushItem({ ...img, nodeId: src.id }, 'upstream');
         });
     });
-    return collected;
+    (Array.isArray(node.manualInputRefs) ? node.manualInputRefs : []).forEach(ref => pushItem(ref));
+    return { items: collected, inferred: collected.length > 0, hasSnapshot: false };
+}
+function smartReadOnlyReferenceImagesFor(node){
+    return smartReadOnlyReferenceSnapshotFor(node).items;
 }
 function smartReadOnlyPromptTextFor(node){
     if(!node) return '';
@@ -12195,11 +12218,15 @@ function smartReadOnlyPromptTextFor(node){
 }
 function loadSmartReadOnlyPrompt(node){
     const rawPrompt = smartReadOnlyPromptTextFor(node);
+    const promptRefs = Array.isArray(node?.submittedRunPromptRefs)
+        ? node.submittedRunPromptRefs
+        : (Array.isArray(node?.runPromptRefs) ? node.runPromptRefs : []);
     const refs = [
-        ...(Array.isArray(node?.runPromptRefs) ? node.runPromptRefs : []),
+        ...promptRefs,
         ...smartReadOnlyReferenceImagesFor(node)
     ];
-    if(node?.promptDraftHtml && String(node.promptDraftHtml).includes('mention-image-token')){
+    const draftMatchesRun = !node?.runPrompt || String(node?.promptDraftText || '').trim() === String(node.runPrompt).trim();
+    if(draftMatchesRun && node?.promptDraftHtml && String(node.promptDraftHtml).includes('mention-image-token')){
         promptInput.innerHTML = node.promptDraftHtml;
     } else if(rawPrompt){
         const rebuilt = promptHtmlWithMentionTokens(rawPrompt, refs);
@@ -12252,7 +12279,8 @@ function renderSmartReadOnlyLayerPanel(node){
     const provId = ls.provider_id || (node.layerSmartEdit?.modelKey ? String(node.layerSmartEdit.modelKey).split('|')[0] : '');
     const modelName = ls.model || (node.layerSmartEdit?.modelKey ? String(node.layerSmartEdit.modelKey).split('|')[1] : '');
     const provName = provId ? ((apiProviders || []).find(p => p && p.id === provId)?.name || provId) : '';
-    const refs = smartReadOnlyReferenceImagesFor(node);
+    const refSnap = smartReadOnlyReferenceSnapshotFor(node);
+    const refs = refSnap.items;
     const promptText = smartReadOnlyPromptTextFor(node);
     const hasFork = typeof window.__iceQuickForkCurrent === 'function';
 
@@ -12265,7 +12293,7 @@ function renderSmartReadOnlyLayerPanel(node){
 
     const refsHtml = refs.length
         ? `<div class="ro-layer-refs">
-            <span class="ro-layer-section-tag">源素材</span>
+            <span class="ro-layer-section-tag">源素材${refSnap.inferred ? ' <span class="ro-inferred-badge" title="历史节点未保存提交时的输入快照，根据当前上游推断">推断</span>' : ''}</span>
             <div class="ro-layer-ref-strip">${refs.map((ref, idx) => {
                 const srcUrl = ref.originalLocalUrl || ref.url || '';
                 const kind = mediaKindForItem(ref);
@@ -12294,7 +12322,7 @@ function renderSmartReadOnlyLayerPanel(node){
             const thumb = isText
                 ? '<span class="ro-layer-icon-badge">T</span>'
                 : (layer.asset?.url
-                    ? `<img class="ro-layer-item-thumb" src="${escapeAttr(smartPreviewMediaUrl({ url: layer.asset.url }, 120))}" alt="" loading="lazy">`
+                    ? smartPreviewImgHtml({ url: layer.asset.url }, 120, 'class="ro-layer-item-thumb" draggable="false" alt=""')
                     : '<span class="ro-layer-icon-badge">图</span>');
             return `<div class="ro-layer-row ${layer.visible === false ? 'is-hidden' : ''}" data-ro-layer-id="${escapeAttr(layer.id || '')}">
                 ${thumb}
@@ -12524,7 +12552,9 @@ function renderInputThumbsRow(node){
         syncJimengModelPillForRefs();
         syncJimengVideoModelPillForRefs();
     }
-    const dedup = node ? (ro ? smartReadOnlyReferenceImagesFor(node) : visibleReferenceImagesFor(node)) : [];
+    const roSnapshot = (node && ro) ? smartReadOnlyReferenceSnapshotFor(node) : null;
+    const dedup = node ? (ro ? roSnapshot.items : visibleReferenceImagesFor(node)) : [];
+    const roInferred = Boolean(ro && roSnapshot?.inferred && dedup.length);
     const manualRefKeys = ro ? new Set() : new Set(manualReferenceImagesFor(node).map(img => inputRefKey(img)));
     const addActive = !ro && mentionInsertMode === 'manual-ref';
     // 仅当参考图集合/状态真正变化时才重建缩略图 DOM。否则每敲一个字都重建并重新解码所有图片，
@@ -12532,6 +12562,7 @@ function renderInputThumbsRow(node){
     const thumbsSignature = JSON.stringify({
         node: node?.id || '',
         ro,
+        inferred: roInferred,
         items: dedup.map(img => `${inputRefKey(img)}@${img.url || ''}`),
         manual: [...manualRefKeys],
         add: addActive,
@@ -12580,7 +12611,8 @@ function renderInputThumbsRow(node){
         const removeBtn = removable ? `<button class="input-thumb-remove" type="button" data-input-remove-reference="${escapeHtml(inputRefKey(img))}" title="删除参考图" aria-label="删除参考图">×</button>` : '';
         return `<div class="input-thumb ${isSelf ? 'input-self' : ''} ${removable ? 'input-manual-ref' : ''} ${ro ? 'ro-previewable' : ''}" draggable="false" data-kind="${escapeAttr(kind)}" data-thumb-index="${i}" data-node-id="${escapeHtml(img.nodeId || '')}" data-image-index="${img.imageIndex ?? ''}" data-url="${escapeHtml(img.url || '')}" data-source-url="${escapeHtml(sourceUrl)}" title="${escapeHtml(ro ? title : `${img.name || tr('smart.inputNum').replace('{n}', String(i + 1))} · ${title}`)}">${inner}<span class="input-thumb-label">${escapeHtml(label)}</span>${removeBtn}</div>`;
     }).join('');
-    inputThumbsRow.innerHTML = `<div class="input-thumb-list">${thumbsHtml}${dedup.length > 1 ? `<span class="input-thumb-count">${escapeHtml(tr('smart.inputCount').replace('{n}', String(dedup.length)))}</span>` : ''}</div>${addButton ? `<div class="input-thumb-actions">${addButton}</div>` : ''}`;
+    const inferredBadge = roInferred ? '<span class="ro-inferred-badge" title="该历史节点未保存提交时的输入快照，以下参考图根据当前上游连线推断展示">推断参考（历史未存快照）</span>' : '';
+    inputThumbsRow.innerHTML = `<div class="input-thumb-list">${thumbsHtml}${dedup.length > 1 ? `<span class="input-thumb-count">${escapeHtml(tr('smart.inputCount').replace('{n}', String(dedup.length)))}</span>` : ''}${inferredBadge}</div>${addButton ? `<div class="input-thumb-actions">${addButton}</div>` : ''}`;
     bindSmartPreviewImageFallbacks(inputThumbsRow);
     bindInputThumbsDrag(node, dedup, manualRefKeys);
     if(!ro) bindInputThumbReferenceActions();
@@ -13287,14 +13319,20 @@ function attachRunMeta(targetNode, meta){
     if(!targetNode || !meta) return;
     targetNode.runPrompt = meta.displayPrompt || meta.promptText || meta.prompt;
     targetNode.runModelPrompt = meta.prompt;
-    targetNode.runPromptRefs = meta.promptRefs || [];
-    targetNode.runInputRefs = (meta.inputRefs || meta.promptRefs || []).map(ref => ({
+    targetNode.runPromptRefs = (meta.promptRefs || []).map(ref => ({...ref}));
+    const normalizedInputRefs = (meta.inputRefs || meta.promptRefs || []).map(ref => ({
         url:ref.url || '',
+        ...(ref.originalLocalUrl ? {originalLocalUrl:ref.originalLocalUrl} : {}),
         name:ref.name || '',
         nodeId:ref.nodeId || '',
         imageIndex:ref.imageIndex ?? '',
-        kind:ref.kind || ''
+        kind:ref.kind || '',
+        ...(ref.role ? {role:ref.role} : {})
     })).filter(ref => ref.url);
+    targetNode.runInputRefs = normalizedInputRefs.map(ref => ({...ref}));
+    // 永久冻结提交时的输入快照，后续改参考图/断线重连/上游重新生成均不覆盖该历史快照
+    targetNode.submittedRunInputRefs = normalizedInputRefs.map(ref => ({...ref}));
+    targetNode.submittedRunPromptRefs = (meta.promptRefs || []).map(ref => ({...ref}));
     targetNode.runSettings = meta.settings;
     if(meta.sourceNodeId) targetNode.sourceNodeId = meta.sourceNodeId;
     else delete targetNode.sourceNodeId;
@@ -13380,10 +13418,24 @@ function inputNodesFor(node){
 function workflowInputNodesFor(node){
     return upstreamNodesForKinds(node, ['input', 'flow']);
 }
+function preserveSubmittedRunInputSnapshot(node){
+    if(!node || Array.isArray(node.submittedRunInputRefs)) return;
+    const hasLegacyInputRefs = Array.isArray(node.runInputRefs);
+    const hasLegacyPromptRefs = Array.isArray(node.runPromptRefs);
+    if(!hasLegacyInputRefs && !hasLegacyPromptRefs) return;
+    const baseRefs = hasLegacyInputRefs ? node.runInputRefs : node.runPromptRefs;
+    node.submittedRunInputRefs = (baseRefs || [])
+        .filter(ref => ref && (ref.url || ref.originalLocalUrl))
+        .map(ref => ({...ref}));
+    if(!Array.isArray(node.submittedRunPromptRefs) && hasLegacyPromptRefs){
+        node.submittedRunPromptRefs = node.runPromptRefs.map(ref => ({...ref}));
+    }
+}
 function clearDetachedRunInputRefs(node){
     if(!node) return;
     const hasUpstream = Boolean((canvas?.connections || []).some(conn => conn.to === node.id && ['input','flow'].includes(conn.kind || 'flow')));
     if(hasUpstream || (!canvasUsesConnections && Array.isArray(node.inputNodeIds) && node.inputNodeIds.some(id => nodes.some(n => n.id === id)))) return;
+    preserveSubmittedRunInputSnapshot(node);
     delete node.runInputRefs;
     delete node.runPromptRefs;
     delete node.sourceNodeId;
@@ -14251,6 +14303,8 @@ function createParallelLoopOutputNode(templateNode, sourceNode, roundIndex, roun
     delete output.runModelPrompt;
     delete output.runPromptRefs;
     delete output.runInputRefs;
+    delete output.submittedRunPromptRefs;
+    delete output.submittedRunInputRefs;
     // 克隆自模板节点会带上 inputNodeIds（含上游提示词节点），而生成出的输出槽并未真正
     // 连线到这些上游；若不清空，节点即便没有任何连线也会一直显示"上游输入xxxx"。
     output.inputNodeIds = [];
@@ -14316,6 +14370,8 @@ function createLoopOutputSlot(rootNode, roundIndex, roundOffset=0, options={}){
     delete output.runModelPrompt;
     delete output.runPromptRefs;
     delete output.runInputRefs;
+    delete output.submittedRunPromptRefs;
+    delete output.submittedRunInputRefs;
     delete output.runFinishedAt;
     delete output.runElapsedMs;
     // 同 createParallelLoopOutputNode：清空克隆带来的 inputNodeIds，否则输出槽虽只用 flow
@@ -14464,6 +14520,7 @@ function showDirectLoopRoundPreview(loopNode, target, refs, loopIndex, total){
         imageIndex:ref.imageIndex ?? '',
         kind:ref.kind || ''
     })).filter(ref => ref.url);
+    target.submittedRunInputRefs = target.runInputRefs.map(ref => ({...ref}));
     target.outputKind = mediaKindForUrls(preview, preview.some(isVideoMediaItem) ? 'video' : 'image');
     target.scale = preview.length > 1 ? MEDIA_GROUP_DEFAULT_SCALE : MEDIA_NODE_DEFAULT_SCALE;
     target.title = total > 1 ? `Image ${loopIndex}/${total}` : (target.title || 'Image');
@@ -15087,6 +15144,8 @@ async function runCascadeStepIntoNode(sourceNode, targetNode, inputRefs, ctx=sma
         runModelPrompt:targetNode.runModelPrompt,
         runPromptRefs:targetNode.runPromptRefs ? targetNode.runPromptRefs.map(ref => ({...ref})) : undefined,
         runInputRefs:targetNode.runInputRefs ? targetNode.runInputRefs.map(ref => ({...ref})) : undefined,
+        submittedRunPromptRefs:targetNode.submittedRunPromptRefs ? targetNode.submittedRunPromptRefs.map(ref => ({...ref})) : undefined,
+        submittedRunInputRefs:targetNode.submittedRunInputRefs ? targetNode.submittedRunInputRefs.map(ref => ({...ref})) : undefined,
         runSettings:targetNode.runSettings ? cloneSmartSettings(targetNode.runSettings) : undefined,
         sourceNodeId:targetNode.sourceNodeId,
         runAt:targetNode.runAt
@@ -15121,6 +15180,8 @@ async function runCascadeStepIntoNode(sourceNode, targetNode, inputRefs, ctx=sma
         outputNode.runModelPrompt = targetPromptState.runModelPrompt;
         outputNode.runPromptRefs = targetPromptState.runPromptRefs || [];
         outputNode.runInputRefs = targetPromptState.runInputRefs || [];
+        if(targetPromptState.submittedRunPromptRefs !== undefined) outputNode.submittedRunPromptRefs = targetPromptState.submittedRunPromptRefs;
+        if(targetPromptState.submittedRunInputRefs !== undefined) outputNode.submittedRunInputRefs = targetPromptState.submittedRunInputRefs;
         outputNode.runSettings = targetPromptState.runSettings;
         outputNode.sourceNodeId = targetPromptState.sourceNodeId;
         outputNode.runAt = targetPromptState.runAt;
@@ -18575,7 +18636,10 @@ function createLayerResultNode(source,doc,images,runSettings,options={}){
         if(size&&!runSettings.resolution)Object.assign(node.runSettings,{resolution:'custom',ratio:'',
             customWidth:Number(size.width),customHeight:Number(size.height),customSize:`${size.width}x${size.height}`});
         node.sourceNodeId=source.id;
-        if(options.inputRefs)node.runInputRefs=options.inputRefs.map(ref=>({...ref}));
+        if(options.inputRefs){
+            node.runInputRefs=options.inputRefs.map(ref=>({...ref}));
+            node.submittedRunInputRefs=options.inputRefs.map(ref=>({...ref}));
+        }
     }});
     addConnection(source.id,target.id,'flow');
     if(options.select!==false){const frame=CanvasLayerLayout.frame(sourceRect,rect,{scale:viewport.scale,width:shell.clientWidth,height:shell.clientHeight});viewport.scale=safeScale(frame.scale);centerViewportOnWorldPoint(frame);}

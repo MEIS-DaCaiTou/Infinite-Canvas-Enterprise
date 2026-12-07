@@ -522,8 +522,9 @@ def create_router() -> APIRouter:
             media_urls = _extract_media_urls_from_obj(cloned)
             if media_urls:
                 if target_scope in {"department", "company"}:
-                    ws_scope.grant_resource_scope(media_urls, target_scope, department_id=target_dept, granted_by=actor.user_id)
+                    ws_scope.sync_resource_scope_diff(set(), media_urls, target_scope, department_id=target_dept, granted_by=actor.user_id)
                 else:
+                    ws_scope.sync_resource_scope_diff(set(), media_urls, "personal", owner_user_id=actor.user_id, granted_by=actor.user_id)
                     edb.record_resource_owners(actor.user_id, media_urls, "canvas_clone")
 
             ws_scope.audit_workspace_action(actor, "canvas_snapshot_cloned", {
@@ -587,18 +588,12 @@ def create_router() -> APIRouter:
                 if cover_url.startswith(("/assets/", "/output/")):
                     if not can_access_resource(principal, cover_url):
                         raise HTTPException(403, "无权限引用该封面资源")
-                    if meta.scope in {"department", "company"}:
-                        ws_scope.grant_resource_scope(
-                            [cover_url],
-                            meta.scope,
-                            department_id=meta.department_id,
-                            granted_by=actor.user_id,
-                        )
 
             canvas_file = _canvas_dir() / f"{cid}.json"
             if not canvas_file.is_file():
                 raise HTTPException(404, "画布文件不存在")
 
+            old_cover_url = ""
             with document_lock(canvas_file):
                 try:
                     doc = read_json(canvas_file)
@@ -606,12 +601,24 @@ def create_router() -> APIRouter:
                     raise HTTPException(503, "画布暂不可读") from None
                 if not isinstance(doc, dict):
                     raise HTTPException(503, "画布格式无效")
+                old_cover_url = str(doc.get("enterprise_cover_url") or "").strip()
                 if cover_url:
                     doc["enterprise_cover_url"] = cover_url
                 else:
                     doc.pop("enterprise_cover_url", None)
                 # 刻意保持 doc["updated_at"] 不变，避免正在编辑同一画布的窗口保存时触发 409 版本冲突
                 atomic_write_json(canvas_file, doc, create_parent=True)
+
+            if meta.scope in {"department", "company"}:
+                old_cover_set = {old_cover_url} if old_cover_url.startswith(("/assets/", "/output/")) else set()
+                new_cover_set = {cover_url} if cover_url.startswith(("/assets/", "/output/")) else set()
+                ws_scope.sync_resource_scope_diff(
+                    old_cover_set,
+                    new_cover_set,
+                    meta.scope,
+                    department_id=meta.department_id,
+                    granted_by=actor.user_id,
+                )
 
             preview = scope_filters._extract_canvas_preview_from_doc(doc)
             ws_scope.audit_workspace_action(actor, "canvas_cover_updated", {
@@ -741,10 +748,12 @@ def create_router() -> APIRouter:
                         source="workspace_promote",
                     )
 
-                if target_scope in {"department", "company"}:
-                    ws_scope.grant_resource_scope([norm_url], target_scope, department_id=target_dept, granted_by=actor.user_id)
-                else:
-                    edb.record_resource_owners(actor.user_id, [norm_url], "workspace_promote")
+                if not already_saved:
+                    if target_scope in {"department", "company"}:
+                        ws_scope.sync_resource_scope_diff(set(), [norm_url], target_scope, department_id=target_dept, granted_by=actor.user_id)
+                    else:
+                        ws_scope.sync_resource_scope_diff(set(), [norm_url], "personal", owner_user_id=actor.user_id, granted_by=actor.user_id)
+                        edb.record_resource_owners(actor.user_id, [norm_url], "workspace_promote")
 
                 ws_scope.audit_workspace_action(actor, "asset_promoted", {
                     "item_id": item_record["id"],
@@ -1162,6 +1171,7 @@ def create_router() -> APIRouter:
                         "UPDATE workspace_character_scopes SET owner_user_id = ?, storage_path = ?, updated_at = ? WHERE scope = 'personal' AND owner_user_id = ?",
                         (to_uid, to_uid, now, from_uid),
                     )
+                    ws_scope.transfer_personal_resource_grants(from_uid, to_uid, conn=conn)
                 conn.commit()
             finally:
                 conn.close()

@@ -549,7 +549,7 @@ def test_restore_post_replace_sync_failure_reports_uncertain_state(monkeypatch: 
 
 
 def test_release_database_snapshot_binds_versioned_schema_contract(tmp_path: Path) -> None:
-    from enterprise.migrations.canvas_workspace import release_registry
+    from enterprise.migrations.workspace_scope_v5 import release_registry
     from enterprise.migrations.versioned import migration_registry_sha256
     repository = Path(__file__).resolve().parents[2]
     payload = json.loads(_database_snapshot(repository, tmp_path / "snapshot.tmp"))

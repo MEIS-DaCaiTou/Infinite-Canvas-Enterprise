@@ -1,5 +1,29 @@
 # 产品集成修复：供应商图像适配、个人模型与企业入口
 
+<a id="workspace-v5-codex-review-fixes-20261207"></a>
+## 2026-12-07 三层空间 v5 复核修复、正式安装升级接线、隔离浏览器验收与 v6 设计修订
+
+**状态：三层空间 v5 与安装升级链路本地可用；整体项目受既有营销效果与未开工的 v6 影响维持部分可用；v6 编码实施未开始。**
+
+**工作基线与范围。** 开工基线确认在集成分支 `feat/integrate-workspace-v5-pr219` 的 `bf30f607d229afe84b9656da40dd8163d8b4900f`（已合入 Codex `e28c074` 全部营销、图层与视频能力；`main` 仍为 `d821098`，`VERSION` 保持 `2026.11.3`，本地合流不代表 GitHub PR #219 已合并）。本轮未推送远端、未合并 `main`、未发布正式版、未触碰生产数据、未自动物理删文件、未触发任何收费模型调用。
+
+**一、四项已复现问题（先补失败复现测试，再修复并通过回归）。**
+1. **个人角色副本独立留存**：复现 `test_personal_character_copy_retains_independent_media_access_after_source_revoked_or_author_changed` 改前失败（`unavailable_images == 2`）。修复在 `enterprise/policies/workspace_scope.py` 利用既有 Schema v5 表 `resource_scope_grants` 为个人副本建立 `scope='personal', department_id=owner_user_id` 独立持久授权（零 DDL 变动，不改 `user_resource_map` 原所有者，不向无关成员开放，并支持部门管理员只读巡检下属副本与离职交接转移 `transfer_personal_resource_grants`），同步覆盖 `enterprise/characters.py` 与 `enterprise/workspace_api.py`（个人画布克隆与资产沉淀）。
+2. **公共角色更新与撤下幂等授权**：复现 `test_public_character_save_and_revoke_uses_idempotent_diff_grants` 改前失败（幂等重放或多次保存后 `ref_count == 2`）。新增 `ws_scope.sync_resource_scope_diff(old_urls, new_urls, ...)` 统一按实际活跃媒体集合差量增减，并修正 `Characters.save()` 更新已有公共角色前误以无贡献者上下文拦截贡献者本人编辑的问题；`workspace_api.py` 的自定义封面与重复资产沉淀同步改为差量/幂等保护。验证公共撤下后无副本成员立即失权、有副本成员保留访问、底层物理文件完好保留。
+3. **制作过程历史输入快照准确回放**：复现 `testSmartReadOnlyHistoricalInputSnapshotStability` 改前失败（`smartReadOnlyReferenceImagesFor` 丢失原提交图并混入 `later_manual.jpg` 与重连新上游）。在 `static/js/smart-canvas.js` 中由 `attachRunMeta` / `createLayerResultNode` / `showDirectLoopRoundPreview` 冻结不可变 `submittedRunInputRefs` 与 `submittedRunPromptRefs`，`disconnectConnections` 与 `clearDetachedRunInputRefs` 清理前先通过 `preserveSubmittedRunInputSnapshot` 保护历史快照；新增 `smartReadOnlyReferenceSnapshotFor(node)`，有快照时绝不混入 `manualInputRefs` 或当前上游产物，仅在历史快照缺失时回退上游并展示 `.ro-inferred-badge`「推断参考（历史未存快照）」。
+4. **v5 正式安装、11.3 升级与故障恢复接线**：复现 `test_v5_install_upgrade.py` 改前失败（`fresh_install` 报 `INSTALL_DATABASE_CONTRACT_UNSUPPORTED`，`mvp._database_update_plan` 报 `SYSTEM_UPDATE_DATABASE_MIGRATION_PLAN_INVALID`）。统一将 `enterprise/fresh_install.py`、`enterprise/ops/update/mvp.py`、`enterprise/install_upgrade.py`（`SUPPORTED_SCHEMA_VERSIONS` 改为由 `mvp.RELEASE_MIGRATIONS` 动态派生）、`enterprise/release/release_builder_v2.py`、`tools/build_release_manifest_v2.py`（`--database-schema-version` 增加 `5`）与 `tools/check_development_runtime.py` 对齐至 `workspace_scope_v5.release_registry()`。验证：`v1..v4` 迁移校验和零改动、普通 `db.init_db()` 不在 v4 库上静默建表、`check_instance` 只读报错不改库；全新 v5 安装、11.3（v4）预置注册表升级 v5 并回填个人空间、迁移校验失败回滚 `FAILED` 恢复 v4、目标启动失败/健康检查失败 `ROLLED_BACK` 还原 v4 备份并重启原版本全部通过。
+
+**二、隔离环境真实浏览器验收与同步修复 3 处页面缺陷。**
+在独立临时目录与端口（`127.0.0.1:8010` / `3011`，零触碰项目与生产数据，空 `api_providers.json` 杜绝收费调用）预置 5 类测试角色（`sysadmin`、`deptmgr`、`member_a`、`member_b`、`member_c`）、两类公共画布、带冻结快照与无快照历史节点、PR #219 多图层节点与公共角色，经真实浏览器逐项操作：
+- **初轮发现并当场修复的 3 处页面问题**：① 只读公共图层节点点击 `#roLayerPanel` 报 `ReferenceError: smartPreviewMediaUrl is not defined`（`smart-canvas.js:12325` 改为 `smartPreviewImgHtml` 并补 VM 渲染单测）；② 首页画布列表切至「本部门 / 全公司」时 `autoLayoutNulls` 自动发 `POST /meta` 触发 403 弹“保存失败”（`canvas-list.js:521/972` 改为仅个人可编辑画布持久化）；③ 「角色造型室」更新与删除公共角色未透传 `scope`/`department_id` 报 404（`character-studio.js:516-596` 补齐透传与元数据保留）。
+- **复验全绿结果**：① 五角色三层空间与组织树权限严格隔离；② 部门公共智能画布与公司公共普通画布均只读进入、零 `PUT /api/canvases/*`、零任务恢复、缩放平移正常、节点禁拖、`n_gen` 仅显示原提交参考图（不含干扰 `qa_later_manual.png`、无推断标记）、`n_legacy_nosnap` 显示「推断参考（历史未存快照）」、`n_layer_ro` 正常展开 `#roLayerPanel` 2 个图层与缩略图、「一键做同款」克隆个人可编辑副本且图片全部 200 加载；③ 公共角色经 `member_b` 制作个人副本、`member_a` 在造型室连续保存 2 次（`revision` 1→2→3）并撤下、`sysadmin` 将 `member_a` 调至市场部后，实查隔离 SQLite：`department/dept_design` 的 `ref_count == 0`、`personal/u_b` 的 `ref_count == 1`、`user_resource_map` 所有者仍为 `u_a`、物理文件完好，`member_b` 副本两张图页面 HTTP 200 渲染，`qa_char_v2.png` 返回 404，`member_c` 全部返回 404；④ `member_a` 个人画布验证 PR #219 图层浮层（3 层显隐与全屏编辑）、智能改图打开退出、文字编辑侧栏打开退出、参考图端口 `+` 菜单均正常，0 个未捕获控制台错误。
+
+**三、自动化测试与 v6 设计修订。**
+- Python 角色与空间隔离套件：`test_workspace_scope_v5.py`、`test_characters.py`、`test_ownership_isolation.py` **48/48 通过**。
+- Python 安装、升级、发布、迁移与恢复套件：`test_v5_install_upgrade.py`、`test_department_release.py`、`test_versioned_release_snapshot.py`、`test_install_mvp_1.py`、`test_install_upgrade.py`、`test_data_mvp_1.py`、`test_update_mvp_1.py`、`test_development_runtime.py`（除本机 3.11.9 venv 与 3.14.6 运行时版本断言外）**187/187 功能测试通过**。
+- 前端独立 JS 单元测试：包含新增历史快照与 `#roLayerPanel` 渲染验证在内，**66/66 独立 JS 测试通过**（另 2 个实机浏览器脚本 `test_seedream_dual_source_ui.js`、`test_video_model_choices.js` 需实时服务环境，未纳入离线单测）。
+- v6 设计修订（v2.0）已按 Codex 7 项评审意见更新完成（待 Codex 复核后再启动 Phase 1 实施）。文档契约检查 `tools/check_docs.py` 通过。
+
 <a id="new-device-closeout-20261204"></a>
 ## 2026-12-04 新机 Photoshop 验收与工程收口续批
 

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from enterprise.migrations.canvas_workspace import release_registry
+from enterprise.migrations.workspace_scope_v5 import release_registry
 from enterprise.migrations.versioned import DEFAULT_MIGRATIONS, inspect_schema_metadata, migration_registry_sha256
 from enterprise.ops.update.mvp import _database_update_plan, execute_update_job, UpdateMvpError
 from enterprise.release.release_builder_v2 import _versioned_database_snapshot

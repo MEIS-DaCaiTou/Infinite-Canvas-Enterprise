@@ -225,8 +225,9 @@ class Characters:
         actor = ws_scope.resolve_actor_context(principal)
         if req_scope != 'personal' or req_dept:
             try:
+                # 先校验目标空间与部门归属有效；已有对象的编辑权限（贡献者/部门管理员/系统管理员）在 apply() 内按对象级精确校验
                 target_scope, target_dept = ws_scope.resolve_target_scope(
-                    actor, req_scope, req_dept, action='append_archive' if not character_id else 'edit',
+                    actor, req_scope, req_dept, action='append_archive',
                 )
             except ws_scope.WorkspaceScopeError as exc:
                 raise CharacterError(exc.status_code, exc.message) from None
@@ -249,13 +250,16 @@ class Characters:
                         raise CharacterError(403, '无权限编辑该公共角色')
                 if row['revision'] != expected:
                     raise CharacterError(409, '角色已在其他页面修改，请刷新后核对；本次内容未覆盖')
+                old_active_media = set() if row.get('archived') else set(self._collect_media_urls(row))
                 row.update(profile, revision=row['revision'] + 1, updated_at=now)
+                new_active_media = set() if row.get('archived') else set(self._collect_media_urls(row))
+                return {'row': row, 'old_media': old_active_media, 'new_media': new_active_media, 'replayed': False}
             else:
                 existing = next((item for item in rows if item['id'] == nonce), None) if nonce else None
                 if existing:
                     if any(existing.get(key) != value for key, value in profile.items()):
                         raise CharacterError(409, '该创建请求已保存其他内容，请刷新角色库核对')
-                    return existing
+                    return {'row': existing, 'old_media': set(), 'new_media': set(), 'replayed': True}
                 if len(rows) >= 500:
                     raise CharacterError(409, '角色库已达到500个，请先整理')
                 row = {
@@ -268,11 +272,13 @@ class Characters:
                 if target_scope in {'department', 'company'}:
                     row['contributor_user_id'] = actor.user_id
                 rows.append(row)
-            return row
+                new_active_media = set() if row.get('archived') else set(self._collect_media_urls(row))
+                return {'row': row, 'old_media': set(), 'new_media': new_active_media, 'replayed': False}
 
         if target_scope in {'department', 'company'}:
-            saved = self.repository.mutate_shared(target_scope, target_dept, apply)
-            if actor.schema_v5_ready:
+            outcome = self.repository.mutate_shared(target_scope, target_dept, apply)
+            saved = outcome['row']
+            if actor.schema_v5_ready and not outcome['replayed']:
                 ws_scope.set_character_scope(
                     saved['id'],
                     scope=target_scope,
@@ -281,8 +287,9 @@ class Characters:
                     contributor_user_id=str(saved.get('contributor_user_id') or actor.user_id),
                     storage_path=f'shared/{target_scope}_{target_dept}' if target_scope == 'department' else 'shared/company',
                 )
-                ws_scope.grant_resource_scope(
-                    self._collect_media_urls(saved),
+                ws_scope.sync_resource_scope_diff(
+                    outcome['old_media'],
+                    outcome['new_media'],
                     target_scope,
                     department_id=target_dept,
                     granted_by=actor.user_id,
@@ -292,14 +299,22 @@ class Characters:
                 })
             return saved
 
-        saved = self.repository.mutate(principal['user_id'], apply)
-        if actor.schema_v5_ready:
+        outcome = self.repository.mutate(principal['user_id'], apply)
+        saved = outcome['row']
+        if actor.schema_v5_ready and not outcome['replayed']:
             ws_scope.set_character_scope(
                 saved['id'],
                 scope='personal',
                 owner_user_id=actor.user_id,
                 contributor_user_id=actor.user_id,
                 storage_path=actor.user_id,
+            )
+            ws_scope.sync_resource_scope_diff(
+                outcome['old_media'],
+                outcome['new_media'],
+                'personal',
+                owner_user_id=actor.user_id,
+                granted_by=actor.user_id,
             )
         return saved
 
@@ -324,23 +339,27 @@ class Characters:
                     raise CharacterError(403, '无权限删除该公共角色')
             if row['revision'] != expected:
                 raise CharacterError(409, '角色已在其他页面修改，请刷新后核对')
+            was_archived = bool(row.get('archived'))
+            active_media = set() if was_archived else set(self._collect_media_urls(row))
             row.update(archived=True, revision=row['revision'] + 1, updated_at=int(time.time() * 1000))
-            return {'archived': True, '_media': self._collect_media_urls(row)}
+            return {'archived': True, '_media': active_media}
 
         if norm_scope in {'department', 'company'}:
             res = self.repository.mutate_shared(norm_scope, norm_dept, apply)
             if actor.schema_v5_ready:
-                ws_scope.release_resource_scope(res.get('_media') or [], norm_scope, department_id=norm_dept)
+                ws_scope.sync_resource_scope_diff(res.get('_media') or set(), set(), norm_scope, department_id=norm_dept)
                 ws_scope.audit_workspace_action(actor, 'character_public_archived', {
                     'character_id': character_id, 'scope': norm_scope, 'department_id': norm_dept,
                 })
             return {'archived': True}
 
-        self.repository.mutate(principal['user_id'], apply)
+        res = self.repository.mutate(principal['user_id'], apply)
+        if actor.schema_v5_ready and res.get('_media'):
+            ws_scope.sync_resource_scope_diff(res['_media'], set(), 'personal', owner_user_id=actor.user_id)
         return {'archived': True}
 
     def promote(self, principal, character_id, *, source_scope='personal', source_department_id='', source_owner_id='', target_scope='department', target_department_id='', new_name=''):
-        """将角色以独立快照副本形式沉淀到目标空间（个人副本 / 部门公共 / 公司公共），自动授予媒体只读引用。"""
+        """将角色以独立快照副本形式沉淀到目标空间（个人副本 / 部门公共 / 公司公共），自动授予独立持久的媒体只读引用。"""
         actor = ws_scope.resolve_actor_context(principal)
         try:
             dest_scope, dest_dept = ws_scope.resolve_target_scope(
@@ -411,8 +430,9 @@ class Characters:
                 source_character_id=character_id,
             )
             if dest_scope in {'department', 'company'}:
-                ws_scope.grant_resource_scope(media_urls, dest_scope, department_id=dest_dept, granted_by=actor.user_id)
+                ws_scope.sync_resource_scope_diff(set(), media_urls, dest_scope, department_id=dest_dept, granted_by=actor.user_id)
             else:
+                ws_scope.sync_resource_scope_diff(set(), media_urls, 'personal', owner_user_id=actor.user_id, granted_by=actor.user_id)
                 edb.record_resource_owners(actor.user_id, media_urls, 'character_clone')
             ws_scope.audit_workspace_action(actor, 'character_promoted', {
                 'source_character_id': character_id,

@@ -1887,3 +1887,25 @@ html.ice-canvas-readonly .image-node.ro-upstream-source {
     box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.24) !important;
     border-radius: 4px;
 }
+
+/* 历史节点未保存输入快照时的显式推断提示标记 */
+.ro-inferred-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1.4;
+    color: #b45309;
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.36);
+    white-space: nowrap;
+}
+
+html.dark .ro-inferred-badge,
+[data-theme="dark"] .ro-inferred-badge {
+    color: #fbbf24;
+    background: rgba(245, 158, 11, 0.18);
+    border-color: rgba(251, 191, 36, 0.42);
+}

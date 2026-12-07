@@ -1577,22 +1577,61 @@ def set_character_scope(
 
 # ── 跨空间只读媒体引用授权与防裂图保护 ──────────────────────────
 
+def _normalize_grant_url(raw_url: str) -> str:
+    text = str(raw_url or "").strip()
+    if not text:
+        return ""
+    return text.split("?", 1)[0].split("#", 1)[0].strip()
+
+
+def _normalize_grant_urls(resource_urls: Iterable[str] | str | None) -> set[str]:
+    if not resource_urls:
+        return set()
+    items = [resource_urls] if isinstance(resource_urls, str) else list(resource_urls)
+    result: set[str] = set()
+    for item in items:
+        norm = _normalize_grant_url(item)
+        if norm:
+            result.add(norm)
+    return result
+
+
+def _grant_scope_key(scope: str, *, department_id: str = "", owner_user_id: str = "") -> str | None:
+    """将三层空间授权映射为 resource_scope_grants.department_id 分区键。
+
+    - company: 固定 ''
+    - department: 目标部门 ID（不能为空，避免写入通配授权）
+    - personal: 受益个人用户 ID（不能为空，独立于原媒体所有者）
+    """
+    if scope == "company":
+        return ""
+    if scope == "department":
+        key = str(department_id or "").strip()
+        return key or None
+    if scope == "personal":
+        key = str(owner_user_id or department_id or "").strip()
+        return key or None
+    return None
+
+
 def grant_resource_scope(
     resource_urls: Iterable[str] | str,
     scope: str,
     *,
     department_id: str = "",
+    owner_user_id: str = "",
     granted_by: str = "",
     conn: sqlite3.Connection | None = None,
 ) -> int:
-    """为跨空间共享画布/素材/角色引用的本地媒体登记只读访问授权并递增引用计数。"""
+    """为跨空间共享画布/素材/角色或个人独立副本引用的本地媒体登记只读访问授权并递增引用计数。"""
     if scope not in VALID_SCOPES:
         return 0
-    urls = [resource_urls] if isinstance(resource_urls, str) else list(resource_urls or [])
-    normalized = [str(u or "").strip() for u in urls if str(u or "").strip()]
+    scope_key = _grant_scope_key(scope, department_id=department_id, owner_user_id=owner_user_id)
+    if scope_key is None:
+        return 0
+    normalized = _normalize_grant_urls(resource_urls)
     if not normalized:
         return 0
-    dept = str(department_id or "").strip() if scope == "department" else ""
     now = int(time.time())
     own_conn = conn is None
     db_conn = edb.get_db() if own_conn else conn
@@ -1600,7 +1639,7 @@ def grant_resource_scope(
         if not is_workspace_scope_schema_ready(db_conn):
             return 0
         count = 0
-        for url in set(normalized):
+        for url in sorted(normalized):
             db_conn.execute(
                 """
                 INSERT INTO resource_scope_grants
@@ -1611,7 +1650,7 @@ def grant_resource_scope(
                     granted_by = COALESCE(NULLIF(excluded.granted_by, ''), resource_scope_grants.granted_by),
                     updated_at = excluded.updated_at
                 """,
-                (url, scope, dept, str(granted_by or ""), now, now),
+                (url, scope, scope_key, str(granted_by or ""), now, now),
             )
             count += 1
         if own_conn:
@@ -1627,21 +1666,25 @@ def release_resource_scope(
     scope: str,
     *,
     department_id: str = "",
+    owner_user_id: str = "",
     conn: sqlite3.Connection | None = None,
 ) -> None:
-    """删除公共对象时安全递减跨空间媒体引用计数。"""
-    urls = [resource_urls] if isinstance(resource_urls, str) else list(resource_urls or [])
-    normalized = [str(u or "").strip() for u in urls if str(u or "").strip()]
-    if not normalized or scope not in VALID_SCOPES:
+    """删除或撤下对象时安全递减对应空间/个人副本的媒体引用计数（不删除物理文件）。"""
+    if scope not in VALID_SCOPES:
         return
-    dept = str(department_id or "").strip() if scope == "department" else ""
+    scope_key = _grant_scope_key(scope, department_id=department_id, owner_user_id=owner_user_id)
+    if scope_key is None:
+        return
+    normalized = _normalize_grant_urls(resource_urls)
+    if not normalized:
+        return
     now = int(time.time())
     own_conn = conn is None
     db_conn = edb.get_db() if own_conn else conn
     try:
         if not is_workspace_scope_schema_ready(db_conn):
             return
-        for url in set(normalized):
+        for url in sorted(normalized):
             db_conn.execute(
                 """
                 UPDATE resource_scope_grants
@@ -1649,7 +1692,7 @@ def release_resource_scope(
                     updated_at = ?
                 WHERE resource_url = ? AND scope = ? AND department_id = ?
                 """,
-                (now, url, scope, dept),
+                (now, url, scope, scope_key),
             )
         if own_conn:
             db_conn.commit()
@@ -1658,9 +1701,127 @@ def release_resource_scope(
             db_conn.close()
 
 
+def sync_resource_scope_diff(
+    old_urls: Iterable[str] | str | None,
+    new_urls: Iterable[str] | str | None,
+    scope: str,
+    *,
+    department_id: str = "",
+    owner_user_id: str = "",
+    granted_by: str = "",
+    conn: sqlite3.Connection | None = None,
+) -> tuple[int, int]:
+    """按对象实际媒体引用集合做幂等差量授权同步（新增 +1、移除 -1、未变 0 写入）。"""
+    if scope not in VALID_SCOPES:
+        return (0, 0)
+    scope_key = _grant_scope_key(scope, department_id=department_id, owner_user_id=owner_user_id)
+    if scope_key is None:
+        return (0, 0)
+    old_set = _normalize_grant_urls(old_urls)
+    new_set = _normalize_grant_urls(new_urls)
+    added = sorted(new_set - old_set)
+    removed = sorted(old_set - new_set)
+    if not added and not removed:
+        return (0, 0)
+    now = int(time.time())
+    own_conn = conn is None
+    db_conn = edb.get_db() if own_conn else conn
+    try:
+        if not is_workspace_scope_schema_ready(db_conn):
+            return (0, 0)
+        for url in added:
+            db_conn.execute(
+                """
+                INSERT INTO resource_scope_grants
+                    (resource_url, scope, department_id, granted_by, ref_count, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 1, ?, ?)
+                ON CONFLICT(resource_url, scope, department_id) DO UPDATE SET
+                    ref_count = resource_scope_grants.ref_count + 1,
+                    granted_by = COALESCE(NULLIF(excluded.granted_by, ''), resource_scope_grants.granted_by),
+                    updated_at = excluded.updated_at
+                """,
+                (url, scope, scope_key, str(granted_by or ""), now, now),
+            )
+        for url in removed:
+            db_conn.execute(
+                """
+                UPDATE resource_scope_grants
+                SET ref_count = CASE WHEN ref_count > 0 THEN ref_count - 1 ELSE 0 END,
+                    updated_at = ?
+                WHERE resource_url = ? AND scope = ? AND department_id = ?
+                """,
+                (now, url, scope, scope_key),
+            )
+        if own_conn:
+            db_conn.commit()
+        return (len(added), len(removed))
+    finally:
+        if own_conn:
+            db_conn.close()
+
+
+def transfer_personal_resource_grants(
+    from_user_id: str,
+    to_user_id: str,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> int:
+    """离职/停用成员资产交接时，将其个人副本媒体持久授权转移给接任成员。"""
+    src_uid = str(from_user_id or "").strip()
+    dst_uid = str(to_user_id or "").strip()
+    if not src_uid or not dst_uid or src_uid == dst_uid:
+        return 0
+    now = int(time.time())
+    own_conn = conn is None
+    db_conn = edb.get_db() if own_conn else conn
+    try:
+        if not is_workspace_scope_schema_ready(db_conn):
+            return 0
+        rows = db_conn.execute(
+            """
+            SELECT resource_url, ref_count, granted_by
+            FROM resource_scope_grants
+            WHERE scope = 'personal' AND department_id = ? AND ref_count > 0
+            """,
+            (src_uid,),
+        ).fetchall()
+        moved = 0
+        for row in rows:
+            url = str(row["resource_url"] or "")
+            rc = int(row["ref_count"] or 0)
+            if not url or rc <= 0:
+                continue
+            db_conn.execute(
+                """
+                INSERT INTO resource_scope_grants
+                    (resource_url, scope, department_id, granted_by, ref_count, created_at, updated_at)
+                VALUES (?, 'personal', ?, ?, ?, ?, ?)
+                ON CONFLICT(resource_url, scope, department_id) DO UPDATE SET
+                    ref_count = resource_scope_grants.ref_count + excluded.ref_count,
+                    updated_at = excluded.updated_at
+                """,
+                (url, dst_uid, str(row["granted_by"] or dst_uid), rc, now, now),
+            )
+            db_conn.execute(
+                """
+                UPDATE resource_scope_grants
+                SET ref_count = 0, updated_at = ?
+                WHERE resource_url = ? AND scope = 'personal' AND department_id = ?
+                """,
+                (now, url, src_uid),
+            )
+            moved += 1
+        if own_conn:
+            db_conn.commit()
+        return moved
+    finally:
+        if own_conn:
+            db_conn.close()
+
+
 def resource_public_ref_count(resource_url: str, *, conn: sqlite3.Connection | None = None) -> int:
     """查询指定媒体 URL 在部门/公司公共空间中的有效引用总数（>0 时禁止删除底层物理文件）。"""
-    url = str(resource_url or "").strip()
+    url = _normalize_grant_url(resource_url)
     if not url:
         return 0
     own_conn = conn is None
@@ -1688,8 +1849,8 @@ def can_access_resource_via_scope(
     *,
     conn: sqlite3.Connection | None = None,
 ) -> bool:
-    """判定操作者是否可通过公共空间授权、本地目录归属或部门管理员成员巡检读取指定媒体 URL。"""
-    url = str(resource_url or "").strip()
+    """判定操作者是否可通过公共空间授权、个人副本独立授权、本地目录归属或部门管理员成员巡检读取指定媒体 URL。"""
+    url = _normalize_grant_url(resource_url)
     if not url or not actor.user_id or not actor.is_active:
         return False
     if actor.is_system_admin:
@@ -1697,16 +1858,21 @@ def can_access_resource_via_scope(
     own_conn = conn is None
     db_conn = edb.get_db() if own_conn else conn
     try:
-        if is_workspace_scope_schema_ready(db_conn):
-            # 1. 公共空间显式引用授权
+        v5_ready = is_workspace_scope_schema_ready(db_conn)
+        if v5_ready:
+            # 1. 公共空间显式引用授权 或 个人副本独立持久授权（不篡改原媒体所有者、不放开全员）
             row = db_conn.execute(
                 """
                 SELECT 1 FROM resource_scope_grants
                 WHERE resource_url = ? AND ref_count > 0
-                  AND (scope = 'company' OR (scope = 'department' AND department_id = ?))
+                  AND (
+                        scope = 'company'
+                     OR (scope = 'department' AND department_id = ?)
+                     OR (scope = 'personal' AND department_id = ?)
+                  )
                 LIMIT 1
                 """,
-                (url, actor.department_id or "__none__"),
+                (url, actor.department_id or "__none__", actor.user_id),
             ).fetchone()
             if row is not None:
                 return True
@@ -1716,7 +1882,7 @@ def can_access_resource_via_scope(
             folder_meta = infer_local_path_scope(rel, conn=db_conn)
             if folder_meta.scope in {"company", "department"} and can_read(actor, folder_meta):
                 return True
-        # 3. 部门管理员只读查看本部门成员个人资源
+        # 3. 部门管理员只读查看本部门成员个人资源（含成员合法创建的个人副本）
         if actor.is_dept_manager and actor.department_id:
             owner_row = db_conn.execute(
                 "SELECT user_id FROM user_resource_map WHERE resource_url = ?",
@@ -1726,6 +1892,19 @@ def can_access_resource_via_scope(
                 owner_dept = get_user_department_id(str(owner_row["user_id"]), conn=db_conn)
                 if owner_dept and owner_dept == actor.department_id:
                     return True
+            if v5_ready:
+                holder_rows = db_conn.execute(
+                    """
+                    SELECT department_id AS owner_user_id
+                    FROM resource_scope_grants
+                    WHERE resource_url = ? AND scope = 'personal' AND ref_count > 0 AND department_id != ''
+                    """,
+                    (url,),
+                ).fetchall()
+                for hrow in holder_rows:
+                    holder_dept = get_user_department_id(str(hrow["owner_user_id"] or ""), conn=db_conn)
+                    if holder_dept and holder_dept == actor.department_id:
+                        return True
         return False
     finally:
         if own_conn:

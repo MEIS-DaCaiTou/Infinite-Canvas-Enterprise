@@ -528,6 +528,12 @@
         data.create_request_id = row._edit_nonce ||= crypto
           .randomUUID()
           .replaceAll("-", "");
+      const rowScope = row.enterprise_scope || row.scope || "";
+      if (rowScope && rowScope !== "personal") {
+        data.scope = rowScope;
+        const rowDept = row.enterprise_department_id || row.department_id || "";
+        if (rowScope === "department" && rowDept) data.department_id = rowDept;
+      }
       data.archived = false;
       return data;
     }
@@ -536,7 +542,7 @@
       await this.perform(async () => {
         const row = this.draft,
           data = this.payload(row);
-        const saved = await this.request(
+        const savedRaw = await this.request(
           "/enterprise/api/me/characters" + (row.id ? "/" + row.id : ""),
           {
             method: row.id ? "PUT" : "POST",
@@ -544,6 +550,17 @@
             body: JSON.stringify(data),
           },
         );
+        const saved = { ...savedRaw };
+        for (const key of [
+          "enterprise_scope",
+          "enterprise_department_id",
+          "enterprise_department_name",
+          "enterprise_can_edit",
+          "enterprise_can_delete",
+          "enterprise_contributor_name",
+        ]) {
+          if (row[key] !== undefined && saved[key] === undefined) saved[key] = row[key];
+        }
         this.rows = [
           saved,
           ...this.rows.filter((item) => item.id !== saved.id),
@@ -572,10 +589,17 @@
           for (const id of ids) {
             const row = this.rows.find((row) => row.id === id);
             if (!row) throw new Error("角色已变化，请重新打开后核对。");
+            const delBody = { expected_revision: row.revision };
+            const rowScope = row.enterprise_scope || row.scope || "";
+            if (rowScope && rowScope !== "personal") {
+              delBody.scope = rowScope;
+              const rowDept = row.enterprise_department_id || row.department_id || "";
+              if (rowScope === "department" && rowDept) delBody.department_id = rowDept;
+            }
             await this.request("/enterprise/api/me/characters/" + id, {
               method: "DELETE",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ expected_revision: row.revision }),
+              body: JSON.stringify(delBody),
             });
           }
           this.message(

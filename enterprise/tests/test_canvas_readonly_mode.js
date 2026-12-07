@@ -206,6 +206,7 @@ function testSmartReadOnlyProvenanceAndClassification() {
     const snippets = [
         extractFunctionSource(smartSrc, 'function smartNodeHasCreationProcess(node){'),
         extractFunctionSource(smartSrc, 'function smartNodeProcessBadge(node){'),
+        extractFunctionSource(smartSrc, 'function smartReadOnlyReferenceSnapshotFor(node){'),
         extractFunctionSource(smartSrc, 'function smartReadOnlyReferenceImagesFor(node){'),
         extractFunctionSource(smartSrc, 'function computeSmartSelectionLineage(selectedList){'),
     ].join('\n\n');
@@ -290,6 +291,208 @@ function testSmartReadOnlyProvenanceAndClassification() {
     const lineageRaw = ctx.computeSmartSelectionLineage(['n_raw']);
     assert.equal(lineageRaw.downstreamEdgeKeys.has('n_raw->n_gen_mid'), true);
     assert.equal(lineageRaw.upstreamEdgeKeys.size, 0);
+}
+
+function testSmartReadOnlyHistoricalInputSnapshotStability() {
+    const smartSrc = fs.readFileSync(path.join(__dirname, '../../static/js/smart-canvas.js'), 'utf8').replace(/\r\n/g, '\n');
+    const snippets = [
+        extractFunctionSource(smartSrc, 'function attachRunMeta(targetNode, meta){'),
+        extractFunctionSource(smartSrc, 'function disconnectConnections(spec){'),
+        extractFunctionSource(smartSrc, 'function clearDetachedRunInputRefs(node){'),
+        extractFunctionSource(smartSrc, 'function cleanupDetachedRunInputRefs(){'),
+        extractFunctionSource(smartSrc, 'function smartReadOnlyReferenceImagesFor(node){'),
+        ...(smartSrc.includes('function preserveSubmittedRunInputSnapshot(node){')
+            ? [extractFunctionSource(smartSrc, 'function preserveSubmittedRunInputSnapshot(node){')]
+            : []),
+        ...(smartSrc.includes('function smartReadOnlyReferenceSnapshotFor(node){')
+            ? [extractFunctionSource(smartSrc, 'function smartReadOnlyReferenceSnapshotFor(node){')]
+            : []),
+    ].join('\n\n');
+
+    const upNode = {
+        id: 'n_up',
+        type: 'smart-image',
+        images: [{ url: '/assets/orig_v1.jpg', name: '初始参考图.jpg' }],
+    };
+    const otherUpNode = {
+        id: 'n_other_up',
+        type: 'smart-image',
+        images: [{ url: '/assets/reconnected_other.jpg', name: '重连的新上游.jpg' }],
+    };
+    const genNode = {
+        id: 'n_gen',
+        type: 'smart-image',
+        images: [{ url: '/output/gen_result.jpg', name: '成品.jpg' }],
+    };
+    const textOnlyNode = {
+        id: 'n_text_only',
+        type: 'smart-image',
+        images: [{ url: '/output/text_only_result.jpg', name: '纯文生图成品.jpg' }],
+    };
+    const legacySnapshotNode = {
+        id: 'n_legacy_snap',
+        type: 'smart-image',
+        runAt: 1700000000000,
+        runPrompt: '历史旧版已保存 runInputRefs',
+        runSettings: { engine: 'api', apiKind: 'image', model: 'seedream-4.5' },
+        runInputRefs: [{ url: '/assets/legacy_orig.jpg', name: '旧版原始参考.jpg', nodeId: 'n_up' }],
+        images: [{ url: '/output/legacy_snap_out.jpg' }],
+    };
+    const legacyNoSnapNode = {
+        id: 'n_legacy_nosnap',
+        type: 'smart-image',
+        runPrompt: '无历史快照的旧模板节点',
+        runSettings: { engine: 'api', apiKind: 'image', model: 'seedream-4.0' },
+        images: [{ url: '/output/legacy_nosnap_out.jpg' }],
+    };
+
+    const ctx = vm.createContext({
+        window: { __iceCanvasReadOnly: false },
+        canvasUsesConnections: true,
+        nodes: [upNode, otherUpNode, genNode, textOnlyNode, legacySnapshotNode, legacyNoSnapNode],
+        canvas: {
+            connections: [
+                { from: 'n_up', to: 'n_gen', kind: 'input' },
+                { from: 'n_up', to: 'n_legacy_snap', kind: 'input' },
+                { from: 'n_other_up', to: 'n_legacy_nosnap', kind: 'input' },
+            ],
+        },
+        CanvasNodeReferences: {
+            withoutSource: (refs, fromId) => (refs || []).filter(r => r?.nodeId !== fromId),
+        },
+        document: {
+            createElement: () => ({ innerHTML: '', querySelectorAll: () => [] }),
+        },
+        promptInput: { innerHTML: '' },
+        selectedNode: () => null,
+        pushUndo: () => {},
+        render: () => {},
+        scheduleSave: () => {},
+        isHistoryGroupNode: () => false,
+        demoteHistoryGroupNode: () => {},
+        stripImageGenerationMeta: (img) => img,
+        promptHtmlWithMentionTokens: () => '',
+        imagesForNode: (node) => node?.images || [],
+    });
+    vm.runInContext(snippets, ctx);
+
+    // 1. 提交图生图任务 & 纯文生图任务
+    ctx.attachRunMeta(genNode, {
+        displayPrompt: '基于初始毛衣换背景',
+        prompt: '基于初始毛衣换背景',
+        promptRefs: [{ url: '/assets/orig_v1.jpg', name: '初始参考图.jpg', nodeId: 'n_up' }],
+        inputRefs: [{ url: '/assets/orig_v1.jpg', name: '初始参考图.jpg', nodeId: 'n_up' }],
+        sourceNodeId: 'n_up',
+        settings: { engine: 'api', apiKind: 'image', model: 'seedream-5.0' },
+        createdAt: 1710000000000,
+    });
+    ctx.attachRunMeta(textOnlyNode, {
+        displayPrompt: '纯文生图无参考图',
+        prompt: '纯文生图无参考图',
+        promptRefs: [],
+        inputRefs: [],
+        sourceNodeId: '',
+        settings: { engine: 'api', apiKind: 'image', model: 'seedream-5.0' },
+        createdAt: 1710000000001,
+    });
+
+    // 2. 提交后模拟：新增手动参考图 + 上游重新生成换图 + 断线重连 + 序列化保存重开（编辑态清理 detached refs）
+    genNode.manualInputRefs = [{ url: '/assets/later_manual.jpg', name: '提交后手动新增参考.jpg' }];
+    textOnlyNode.manualInputRefs = [{ url: '/assets/later_manual_on_textonly.jpg', name: '文生图后来加的参考.jpg' }];
+    legacySnapshotNode.manualInputRefs = [{ url: '/assets/later_manual_legacy.jpg', name: '旧节点后来加的参考.jpg' }];
+    upNode.images = [{ url: '/output/upstream_regenerated_v2.jpg', name: '上游重新生成的新图.jpg' }];
+
+    // 断开 n_up -> n_gen 与 n_up -> n_legacy_snap
+    ctx.disconnectConnections([0, 1]);
+    // 给 n_gen 重连到另一个上游节点 n_other_up，并给 textOnlyNode 也连一个上游
+    ctx.canvas.connections.push({ from: 'n_other_up', to: 'n_gen', kind: 'input' });
+    ctx.canvas.connections.push({ from: 'n_other_up', to: 'n_text_only', kind: 'input' });
+
+    // 模拟保存再重开（JSON 往返 + 编辑态打开触发 cleanupDetachedRunInputRefs）
+    const persistedNodes = JSON.parse(JSON.stringify(ctx.nodes));
+    ctx.nodes.length = 0;
+    persistedNodes.forEach(n => ctx.nodes.push(n));
+    ctx.cleanupDetachedRunInputRefs();
+
+    // 3. 切回只读模式核对回放快照
+    ctx.window.__iceCanvasReadOnly = true;
+    const reloadedGen = ctx.nodes.find(n => n.id === 'n_gen');
+    assert.deepEqual(Array.from(ctx.smartReadOnlyReferenceImagesFor(reloadedGen)).map(r => r.url), ['/assets/orig_v1.jpg']);
+    assert.equal(typeof ctx.smartReadOnlyReferenceSnapshotFor, 'function', '应提供 smartReadOnlyReferenceSnapshotFor 区分真实快照与推断回退');
+
+    const genSnap = ctx.smartReadOnlyReferenceSnapshotFor(reloadedGen);
+    assert.equal(genSnap.hasSnapshot, true);
+    assert.equal(genSnap.inferred, false);
+    assert.deepEqual(Array.from(genSnap.items).map(r => r.url), ['/assets/orig_v1.jpg']);
+
+    // 纯文生图历史节点提交时无参考图，后续新增手动参考图或连入上游都不应篡改其历史输入
+    const reloadedTextOnly = ctx.nodes.find(n => n.id === 'n_text_only');
+    const textSnap = ctx.smartReadOnlyReferenceSnapshotFor(reloadedTextOnly);
+    assert.equal(textSnap.hasSnapshot, true);
+    assert.equal(textSnap.inferred, false);
+    assert.deepEqual(Array.from(textSnap.items), []);
+
+    // 兼容存量旧画布（原本仅有 runInputRefs，断线重开后仍保留原始输入，不混入后续 manualInputRefs / 上游新图）
+    const reloadedLegacySnap = ctx.nodes.find(n => n.id === 'n_legacy_snap');
+    const legacySnap = ctx.smartReadOnlyReferenceSnapshotFor(reloadedLegacySnap);
+    assert.equal(legacySnap.hasSnapshot, true);
+    assert.equal(legacySnap.inferred, false);
+    assert.deepEqual(Array.from(legacySnap.items).map(r => r.url), ['/assets/legacy_orig.jpg']);
+
+    // 缺失历史快照的老节点：允许回退当前上游连线，但必须明确标为 inferred = true
+    const reloadedLegacyNoSnap = ctx.nodes.find(n => n.id === 'n_legacy_nosnap');
+    const inferredSnap = ctx.smartReadOnlyReferenceSnapshotFor(reloadedLegacyNoSnap);
+    assert.equal(inferredSnap.hasSnapshot, false);
+    assert.equal(inferredSnap.inferred, true);
+    assert.deepEqual(Array.from(inferredSnap.items).map(r => r.url), ['/assets/reconnected_other.jpg']);
+
+    // 验证只读图层回放面板 renderSmartReadOnlyLayerPanel 无未定义函数崩溃并输出真实图层列表
+    const layerPanelSnippets = [
+        extractFunctionSource(smartSrc, 'function smartReadOnlyReferenceSnapshotFor(node){'),
+        extractFunctionSource(smartSrc, 'function smartReadOnlyPromptTextFor(node){'),
+        extractFunctionSource(smartSrc, 'function renderSmartReadOnlyLayerPanel(node){'),
+    ].join('\n\n');
+    const roPanelEl = makeFakeElement('div');
+    roPanelEl.innerHTML = '';
+    roPanelEl.hidden = true;
+    const layerCtx = vm.createContext({
+        window: { __iceCanvasReadOnly: true, __iceQuickForkCurrent: () => {} },
+        roLayerPanel: roPanelEl,
+        apiProviders: [],
+        nodes: [],
+        canvas: { connections: [] },
+        imagesForNode: () => [],
+        mediaKindForItem: () => 'image',
+        escapeHtml: (s) => String(s ?? ''),
+        escapeAttr: (s) => String(s ?? ''),
+        smartPreviewImgHtml: (item) => `<img src="${item.url}">`,
+        smartVideoPreviewHtml: (item) => `<video src="${item.url}"></video>`,
+        bindSmartPreviewImageFallbacks: () => {},
+        positionRoLayerPanelForNode: () => {},
+        clearSmartReadOnlyLayerHighlight: () => {},
+        highlightSmartReadOnlyLayer: () => {},
+        openMediaPreview: () => {},
+        copyText: async () => true,
+        toast: () => {},
+    });
+    vm.runInContext(layerPanelSnippets, layerCtx);
+    layerCtx.renderSmartReadOnlyLayerPanel({
+        id: 'n_layer_ro',
+        layerSource: { url: '/assets/output/qa_mid_gen.png', name: '原图.png' },
+        layerSettings: { model: 'seedream-v5.5/layer-decomposition', prompt: '海报分层' },
+        layerDocument: {
+            width: 420,
+            height: 320,
+            layers: [
+                { id: 'l1', kind: 'image', name: '底图', width: 420, height: 320, x: 0, y: 0, asset: { url: '/assets/output/qa_layer_base.png' } },
+                { id: 'l2', kind: 'text', name: '卖点文案', width: 200, height: 42, x: 24, y: 24, text: '限量发售 ¥399' },
+            ],
+        },
+    });
+    assert.equal(roPanelEl.hidden, false);
+    assert.ok(roPanelEl.innerHTML.includes('2 个图层'));
+    assert.ok(roPanelEl.innerHTML.includes('/assets/output/qa_layer_base.png'));
+    assert.ok(roPanelEl.innerHTML.includes('卖点文案'));
 }
 
 function testCanvasReadOnlyContracts() {
@@ -395,6 +598,7 @@ function testCanvasReadOnlyContracts() {
 async function main() {
     await testWorkspaceScopeUiReadOnlyStateAndFetchGuard();
     testSmartReadOnlyProvenanceAndClassification();
+    testSmartReadOnlyHistoricalInputSnapshotStability();
     testCanvasReadOnlyContracts();
     console.log('canvas readonly mode: passed');
 }
