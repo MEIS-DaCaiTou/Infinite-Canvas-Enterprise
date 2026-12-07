@@ -160,7 +160,7 @@
                 if(!drag)return;const gesture=drag;drag=null;this.gesture=null;
                 if(gesture.remembered&&['move','resize','rotate','board','draw'].includes(gesture.kind)){this.s.history(-1);this.paint();this.o.onMode?.();}this.layout();
             };
-            root.ondblclick=event=>{if(event.target.closest('input,textarea'))return;const layer=this.hit(this.point(event));if(layer?.kind==='text'){event.preventDefault();event.stopPropagation();this.s.selected=layer.id;this.editText(layer);}};
+            root.ondblclick=event=>{if(this.o.canInteract?!this.o.canInteract():this.o.canEdit&&!this.o.canEdit())return;if(event.target.closest('input,textarea'))return;const layer=this.hit(this.point(event));if(layer?.kind==='text'){event.preventDefault();event.stopPropagation();this.s.selected=layer.id;this.editText(layer);}};
         }
         editText(layer,isNew=false){
             this.textInput ||= new CanvasLayerAnnotations.TextInput();

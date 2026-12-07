@@ -162,7 +162,28 @@ async function testWorkspaceScopeUiReadOnlyStateAndFetchGuard() {
     const exportRes = await windowObj.fetch('/api/canvas-workflows/export', { method: 'POST', body: '{}' });
     assert.equal(exportRes.status, 200);
 
-    // 显式解锁维护编辑后，PUT /api/canvases/pub_dept_1 自动携带 X-Enterprise-Edit-Unlock: 1
+    // 只读态弹出节点参数学习卡，解锁编辑后自动关闭
+    const inspEl = ui.showReadOnlyNodeInspector({
+        nodeId: 'n_demo',
+        kindLabel: 'AI 图片生成',
+        title: '毛衣静物海报',
+        subtitle: '4096 × 4096',
+        params: [
+            { label: '生成引擎', value: 'API 生成' },
+            { label: '生图模型', value: 'seedream-5.0' },
+            { label: '画幅比例', value: '1:1' },
+        ],
+        prompts: [{ label: '生成提示词', text: '柔和自然光下的冬日毛衣叠放产品摄影' }],
+        refs: [{ url: '/assets/input/ref1.jpg', name: '参考图1', role: '参考图 1' }],
+        layers: [{ kind: 'image', name: '主图', size: '4096 × 4096' }],
+    });
+    assert.ok(inspEl);
+    assert.equal(inspEl.id, 'iceRoNodeInspector');
+    assert.ok(inspEl.innerHTML.includes('seedream-5.0'));
+    assert.ok(inspEl.innerHTML.includes('柔和自然光下的冬日毛衣叠放产品摄影'));
+    assert.ok(inspEl.innerHTML.includes('图层结构清单'));
+
+    // 显式解锁维护编辑后，参数学习卡自动关闭，且 PUT /api/canvases/pub_dept_1 自动携带 X-Enterprise-Edit-Unlock: 1
     ui.applyCanvasAccessState(access, { readOnly: false, unlocked: true });
     assert.equal(ui.isCanvasReadOnly(), false);
     assert.equal(htmlEl.classList.contains('ice-canvas-readonly'), false);
@@ -181,16 +202,20 @@ function testCanvasReadOnlyContracts() {
     const classicSrc = fs.readFileSync(path.join(__dirname, '../../static/js/canvas.js'), 'utf8');
     const shelfSrc = fs.readFileSync(path.join(__dirname, '../../static/js/canvas-asset-shelf.js'), 'utf8');
     const layerNodeSrc = fs.readFileSync(path.join(__dirname, '../../static/js/canvas-layer-node.js'), 'utf8');
+    const layerSurfaceSrc = fs.readFileSync(path.join(__dirname, '../../static/js/canvas-layer-surface.js'), 'utf8');
     const cssSrc = fs.readFileSync(path.join(__dirname, '../../static/css/workspace-scope-ui.css'), 'utf8');
 
-    // 智能画布首帧同步、只读拖拽转平移、隐藏 composer、节点悬浮栏复制提示词与编辑/营销/图层入口锁
+    // 智能画布首帧同步、只读节点彻底禁止拖动、点击查看参数学习卡、隐藏 composer、节点悬浮栏参数/复制提示词与编辑/营销/图层入口锁
     const normalizedSmart = smartSrc.replace(/\r\n/g, '\n');
     for (const marker of [
         '_syncSmartCanvasReadOnlyState(data.enterprise_access);',
         "window.addEventListener('ice-canvas-readonly-change'",
         'if(isSmartCanvasReadOnly()){\n        composer.classList.remove(\'open\');',
+        "key:'inspect'",
         "key:'copy-prompt'",
-        'if(isSmartCanvasReadOnly()){\n                if(e.detail >= 2) return;\n                e.preventDefault();',
+        'if(isSmartCanvasReadOnly()){\n                if(e.detail >= 2) return;\n                e.preventDefault();\n                e.stopPropagation();\n                roLockedNodePress = {x:e.clientX, y:e.clientY, warned:false};',
+        'function buildSmartReadOnlyInspectorSpec(node){',
+        'syncSmartReadOnlyNodeInspector(selectedNode());',
         'if(isSmartCanvasReadOnly() && mode !== \'preview\') mode = \'preview\';',
         'if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }',
         'if(typeof window !== \'undefined\' && window.__iceCanvasReadOnly){notifySmartReadOnlyEdit();return false;}',
@@ -204,7 +229,7 @@ function testCanvasReadOnlyContracts() {
     const roGateIdx = normalizedSmart.indexOf("if(isSmartCanvasReadOnly()){\n        notifySmartReadOnlyEdit();\n        return;\n    }\n    if(action === 'smart-edit')");
     assert.ok(roGateIdx > 0, 'smart-canvas.js 的 smart-edit/marketing/layers 入口必须位于只读拦截之后');
 
-    // 图层节点内联编辑只读锁
+    // 图层节点与图层画布内联编辑只读锁
     const normalizedLayerNode = layerNodeSrc.replace(/\r\n/g, '\n');
     for (const marker of [
         '!adapter.isReadOnly?.()',
@@ -213,13 +238,17 @@ function testCanvasReadOnlyContracts() {
     ]) {
         assert.ok(normalizedLayerNode.includes(marker), `canvas-layer-node.js 缺少只读保护片段: ${marker}`);
     }
+    assert.ok(layerSurfaceSrc.includes('root.ondblclick=event=>{if(this.o.canInteract?!this.o.canInteract():this.o.canEdit&&!this.o.canEdit())return;'), 'canvas-layer-surface.js 缺少双击文本只读保护');
 
-    // 普通画布首帧同步、只读拖拽转平移、表单只读/禁用、连线删除按钮隐藏、防误触运行/划刀/灯箱重跑
+    // 普通画布首帧同步、只读节点锁定防拖动、点击查看参数学习卡、表单只读/禁用、连线删除按钮隐藏、防误触运行/划刀/灯箱重跑
     const normalizedClassic = classicSrc.replace(/\r\n/g, '\n');
     for (const marker of [
         'if(typeof _syncClassicCanvasReadOnlyState === \'function\') _syncClassicCanvasReadOnlyState(data.enterprise_access);',
         'if(!(typeof window !== \'undefined\' && window.__iceCanvasReadOnly)) await touchCanvasOpened(canvas.id);',
-        'if(isClassicCanvasReadOnly()){\n        if(e.detail >= 2) return;\n        startBoardPan(e);\n        return;\n    }',
+        'roLockedClassicPress = {sx:e.clientX, sy:e.clientY, node, warned:false};',
+        'showClassicReadOnlyNodeInspector(node);',
+        'function buildClassicReadOnlyInspectorSpec(node){',
+        'if(isClassicCanvasReadOnly()){ dragNode = null; return; }',
         "el.querySelectorAll('textarea').forEach(ta => { ta.readOnly = true; });",
         "el.querySelectorAll('input, select').forEach(ctrl => { ctrl.disabled = true; });",
         'if(!isClassicCanvasReadOnly()) linkControlsEl.appendChild(linkDeleteButton(c, a, b));',
@@ -235,7 +264,7 @@ function testCanvasReadOnlyContracts() {
     assert.ok(normalizedShelf.includes('CanvasTaskQuery.requestId'));
     assert.ok(normalizedShelf.includes("if(window.__iceCanvasReadOnly){notify('当前画布为只读预览，请点击左上角「一键做同款」后再插入素材',true)"));
 
-    // CSS 只读隐藏锁（含 PR #219 图层与营销面板）
+    // CSS 只读隐藏锁、锁定指针态与只读节点参数学习卡样式
     assert.ok(cssSrc.includes('html.ice-canvas-readonly #composer'));
     assert.ok(cssSrc.includes('html.ice-canvas-readonly #outputRerunBtn'));
     assert.ok(cssSrc.includes('html.ice-canvas-readonly #imageEditApplyBtn'));
@@ -244,6 +273,8 @@ function testCanvasReadOnlyContracts() {
     assert.ok(cssSrc.includes('html.ice-canvas-readonly .canvas-layer-separation'));
     assert.ok(cssSrc.includes('html.ice-canvas-readonly .canvas-multi-size'));
     assert.ok(cssSrc.includes('html.ice-canvas-readonly .canvas-image-text'));
+    assert.ok(cssSrc.includes('.ice-ro-inspector'));
+    assert.ok(cssSrc.includes('cursor: pointer !important;'));
 }
 
 async function main() {

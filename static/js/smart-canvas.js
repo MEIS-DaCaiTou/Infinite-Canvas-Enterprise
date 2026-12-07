@@ -5,8 +5,8 @@ const sourceProjectId = params.get('project') || '';
 function isSmartCanvasReadOnly(){
     return Boolean(window.__iceCanvasReadOnly);
 }
-function notifySmartReadOnlyEdit(){
-    window.WorkspaceScopeUI?.notifyReadOnlyEdit?.();
+function notifySmartReadOnlyEdit(customText=''){
+    window.WorkspaceScopeUI?.notifyReadOnlyEdit?.(customText);
 }
 function _syncSmartCanvasReadOnlyState(access){
     if(!access || typeof access !== 'object') return;
@@ -43,7 +43,10 @@ window.addEventListener('ice-canvas-readonly-change', () => {
                 if(canvasNodeReferences?.menu) canvasNodeReferences.menu.hidden = true;
             }
             if(typeof endLayerCanvasPick === 'function') endLayerCanvasPick();
+            dragState = null; resizeState = null; thumbDragState = null; roLockedNodePress = null;
             clearTimeout(saveTimer); saveTimer = null;
+        } else {
+            window.WorkspaceScopeUI?.hideReadOnlyNodeInspector?.();
         }
         if(typeof updateComposer === 'function') updateComposer();
         if(typeof render === 'function' && canvas) render();
@@ -129,6 +132,8 @@ let selectedId = '';
 let selectedIds = [];
 let selectedImage = {nodeId:'', index:-1};
 let dragState = null;
+let roLockedNodePress = null;
+let roDismissedInspectorNodeId = '';
 let loopInsertPreview = null;
 let selectionState = null;
 let isRKeyDown = false;
@@ -7711,15 +7716,18 @@ function smartNodeToolbarHtml(node){
     const isImageNode = isLayerNode || node?.type === 'smart-image' || !node?.type;
     const images = node?.images || [];
     if(isSmartCanvasReadOnly()){
-        if(!isImageNode || !images.some(img => img?.url)) return '';
-        const item = imageForDisplay(images[smartNodeToolbarImageIndex(node)] || images.find(img => img?.url));
-        if(!item?.url) return '';
-        const kind = mediaKindForItem(item);
+        if(!isImageNode) return '';
+        const item = images.some(img => img?.url)
+            ? imageForDisplay(images[smartNodeToolbarImageIndex(node)] || images.find(img => img?.url))
+            : null;
+        if(!item?.url && !isLayerNode) return '';
+        const kind = item?.url ? mediaKindForItem(item) : '';
         const promptText = String(node.runPrompt || node.runModelPrompt || node.promptDraftText || '').trim();
         const roActions = [
-            {key:'preview', icon:'eye', label:'预览', enabled:kind === 'image' || kind === 'video'},
+            ...(item?.url ? [{key:'preview', icon:'eye', label:'预览', enabled:kind === 'image' || kind === 'video'}] : []),
+            {key:'inspect', icon:'sliders-horizontal', label:'参数', enabled:true},
             ...(promptText ? [{key:'copy-prompt', icon:'copy', label:'复制提示词', enabled:true}] : []),
-            {key:'download', icon:'download', label:'下载', enabled:true}
+            ...(item?.url ? [{key:'download', icon:'download', label:'下载', enabled:true}] : [])
         ];
         return `<div class="smart-node-floating-menu" data-smart-node-menu="1">${roActions.map(action => `
             <button type="button" data-smart-node-action="${escapeAttr(action.key)}" data-node-id="${escapeAttr(node.id)}" ${action.enabled ? '' : 'disabled'} title="${escapeAttr(action.label)}">
@@ -7770,12 +7778,17 @@ function runSmartNodeToolbarAction(nodeId, action, anchor){
     const node = nodes.find(n => n.id === nodeId);
     if(!node) return;
     const index = smartNodeToolbarImageIndex(node);
-    const item = imageForDisplay(node.images?.[index]);
-    if(!item?.url) return;
-    const kind = mediaKindForItem(item);
     selectedId = nodeId;
     selectedIds = [];
     selectedImage = {nodeId, index};
+    if(action === 'inspect'){
+        roDismissedInspectorNodeId = '';
+        syncSmartReadOnlyNodeInspector(node, { force: true });
+        return;
+    }
+    const item = imageForDisplay(node.images?.[index]);
+    if(!item?.url) return;
+    const kind = mediaKindForItem(item);
     if(action === 'copy-prompt'){
         const promptText = String(node.runPrompt || node.runModelPrompt || node.promptDraftText || '').trim();
         if(!promptText){ toast('当前节点暂无提示词'); return; }
@@ -8622,6 +8635,7 @@ function bindNodeEvents(){
             if(didPan || Date.now() < suppressNodeClickUntil) return;
             const node = nodes.find(n => n.id === id);
             hideRunTimerForNode(node);
+            roDismissedInspectorNodeId = '';
             const alreadySelected = selectedId === id && selectedIds.length === 0 && selectedImage.nodeId === '';
             selectedId = id;
             selectedIds = [];
@@ -8809,14 +8823,15 @@ function bindNodeEvents(){
                 clearImageClickTimer();
                 imageClickTimer = setTimeout(() => {
                     imageClickTimer = null;
-                hideRunTimerForNode(owner);
-                selectedId = id;
-                selectedIds = [];
-                // Composer 绑定节点本身；这里记录图层焦点，用于交叠时置顶和工具栏目标。
-                selectedImage = {nodeId:target.targetNodeId, index:target.imageIndex};
+                    hideRunTimerForNode(owner);
+                    roDismissedInspectorNodeId = '';
+                    selectedId = id;
+                    selectedIds = [];
+                    // Composer 绑定节点本身；这里记录图层焦点，用于交叠时置顶和工具栏目标。
+                    selectedImage = {nodeId:target.targetNodeId, index:target.imageIndex};
                     if(smartCascadeAnyRunning()) smartCascadeSilentSelection = false;
                     syncSelectionUi();
-                    scheduleComposerUpdate(180);
+                    scheduleComposerUpdate(isSmartCanvasReadOnly() ? 0 : 180);
                 }, 220);
             });
         item.addEventListener('dblclick', e => {
@@ -8893,9 +8908,7 @@ function bindNodeEvents(){
                 if(e.detail >= 2) return;
                 e.preventDefault();
                 e.stopPropagation();
-                didPan = false;
-                panState = {button:0, startX:e.clientX, startY:e.clientY, ox:viewport.x, oy:viewport.y};
-                shell.classList.add('panning');
+                roLockedNodePress = {x:e.clientX, y:e.clientY, warned:false};
                 return;
             }
             e.preventDefault(); e.stopPropagation();
@@ -8942,6 +8955,7 @@ function bindNodeEvents(){
             port.addEventListener('dblclick', e => { e.stopPropagation(); });
         });
         el.onmousedown = beginNodeDrag;
+        el.ondragstart = e => { e.preventDefault(); e.stopPropagation(); };
         el.ondragover = e => {
             if(isSmartCanvasReadOnly()){ e.preventDefault(); e.dataTransfer.dropEffect = 'none'; return; }
             setSmartDropCopyEffect(e);
@@ -11892,6 +11906,260 @@ function scheduleComposerUpdate(delay=120){
         updateComposer();
     }, Math.max(0, Number(delay) || 0));
 }
+// ── 只读预览模式：节点生成参数提取与学习卡联动 ──────────────────────────
+const SMART_RATIO_DISPLAY_MAP = {
+    square:'1:1', portrait:'2:3', landscape:'3:2', portrait43:'3:4', landscape43:'4:3',
+    story:'9:16', wide:'16:9', ultrawide:'21:9', ultratall:'9:21', auto:'自动'
+};
+const SMART_ENGINE_DISPLAY_MAP = {
+    api:'API 生成', volcengine:'火山引擎', modelscope:'ModelScope', comfy:'ComfyUI', runninghub:'RunningHub'
+};
+function _smartReadableRatio(ratio, customRatio, cw, ch){
+    if(ratio === 'custom'){
+        if(cw && ch) return `${cw}:${ch}`;
+        if(customRatio) return String(customRatio);
+        return '自定义比例';
+    }
+    return SMART_RATIO_DISPLAY_MAP[ratio] || (ratio ? String(ratio) : '');
+}
+function _smartProviderDisplayName(providerId){
+    const pid = String(providerId || '').trim();
+    if(!pid) return '';
+    const found = (apiProviders || []).find(p => p && p.id === pid);
+    return found?.name || pid;
+}
+function buildSmartReadOnlyInspectorSpec(node){
+    if(!node) return null;
+    const isLayerNode = Boolean(node.layerDocument || node.layerDraft);
+    const rs = node.runSettings || {};
+    const imgIdx = smartNodeToolbarImageIndex(node);
+    const activeItem = imageForDisplay(node.images?.[imgIdx] || node.images?.find(img => img?.url));
+    const activeW = Number(activeItem?.natural_w || activeItem?.width || 0);
+    const activeH = Number(activeItem?.natural_h || activeItem?.height || 0);
+    const dimText = (activeW > 0 && activeH > 0) ? `${activeW} × ${activeH}` : '';
+    const params = [];
+    const prompts = [];
+    const extraParams = [];
+    const layers = [];
+    const refs = [];
+    const seenRefUrls = new Set();
+    const pushRef = (url, name, role) => {
+        const clean = String(url || '').trim();
+        if(!clean || seenRefUrls.has(clean)) return;
+        seenRefUrls.add(clean);
+        refs.push({
+            url: clean,
+            thumbUrl: smartPreviewMediaUrl({ url: clean }, 160),
+            name: name || '参考图',
+            role: role || `参考图 ${refs.length + 1}`
+        });
+    };
+
+    let kindLabel = '画布节点';
+    let title = (node.title && !['Image', 'Group'].includes(node.title))
+        ? node.title
+        : (activeItem?.name || (node.type === 'smart-prompt' ? '提示词节点' : node.type === 'smart-loop' ? '循环节点' : node.type === 'smart-group' ? '智能分组' : '图片节点'));
+    let subtitle = dimText;
+    let emptyPromptHint = '';
+
+    if(isLayerNode){
+        kindLabel = '图层画板';
+        const doc = node.layerDraft || node.layerDocument || {};
+        const docW = Number(doc.width || 0), docH = Number(doc.height || 0);
+        const docDim = (docW > 0 && docH > 0) ? `${docW} × ${docH}` : dimText;
+        subtitle = docDim;
+        if(docDim) params.push({label:'画板尺寸', value:docDim});
+        const docLayers = Array.isArray(doc.layers) ? doc.layers : [];
+        params.push({label:'图层数量', value:`${docLayers.length} 层`});
+        if(node.layerSmartEdit?.modelKey){
+            const [pId, mName] = String(node.layerSmartEdit.modelKey).split('|');
+            if(pId) params.push({label:'编辑渠道', value:_smartProviderDisplayName(pId)});
+            if(mName) params.push({label:'编辑模型', value:mName});
+        }
+        if(node.layerSettings?.model) params.push({label:'拆分模型', value:node.layerSettings.model});
+        if(node.layerSource?.url) pushRef(node.layerSource.url, node.layerSource.name || '底图', '原始底图');
+        docLayers.forEach((layer, i) => {
+            const lw = Math.round(Number(layer.width) || 0), lh = Math.round(Number(layer.height) || 0);
+            layers.push({
+                kind: layer.kind === 'text' ? 'text' : 'image',
+                name: layer.name || (layer.kind === 'text' ? `文字层 ${i + 1}` : `图层 ${i + 1}`),
+                size: (lw > 0 && lh > 0) ? `${lw} × ${lh}` : '',
+                text: layer.kind === 'text' ? String(layer.text || '').trim() : '',
+                thumbUrl: layer.asset?.url ? smartPreviewMediaUrl({ url: layer.asset.url }, 120) : '',
+                hidden: layer.visible === false
+            });
+        });
+        if(node.layerSmartEdit?.prompt) prompts.push({label:'智能编辑提示词', text:String(node.layerSmartEdit.prompt).trim()});
+        if(!prompts.length) emptyPromptHint = '图层画板用于多图层合成与二次精修；点击「一键做同款」后可双击画板自由调整各图层。';
+    } else if(node.type === 'smart-prompt'){
+        kindLabel = node.llmEnabled ? '提示词 · LLM' : '提示词节点';
+        if(node.llmEnabled){
+            if(node.llmProvider) params.push({label:'LLM 渠道', value:_smartProviderDisplayName(node.llmProvider)});
+            if(node.llmModel) params.push({label:'LLM 模型', value:node.llmModel});
+        }
+        if(node.promptSplitEnabled) params.push({label:'拆分分隔符', value:node.promptSeparator || ';'});
+        if(String(node.llmSystemPrompt || '').trim()) prompts.push({label:'系统提示词', text:String(node.llmSystemPrompt).trim()});
+        if(String(node.llmInstruction || '').trim()) prompts.push({label:'LLM 执行指令', text:String(node.llmInstruction).trim()});
+        if(String(node.text || '').trim()) prompts.push({label:node.llmEnabled ? '提示词 / 输出正文' : '提示词内容', text:String(node.text).trim()});
+        if(!prompts.length) emptyPromptHint = '该提示词节点当前暂无文本内容。';
+    } else if(node.type === 'smart-loop'){
+        kindLabel = '循环控制';
+        params.push({label:'循环模式', value:node.loopMode === 'list' ? '按列表遍历' : '按次数循环'});
+        if(node.loopCount) params.push({label:'循环轮数', value:String(node.loopCount)});
+        if(node.loopBatchSize) params.push({label:'每轮批次', value:String(node.loopBatchSize)});
+    } else if(node.type === 'smart-group'){
+        kindLabel = '智能分组';
+        const members = smartGroupMembers(node);
+        const imgs = (node.images || []).filter(i => i?.url);
+        params.push({label:'成员节点', value:`${members.length} 个`});
+        if(imgs.length) params.push({label:'组内媒体', value:`${imgs.length} 项`});
+        const gText = String(node.runPrompt || node.promptDraftText || textForNode(node) || '').trim();
+        if(gText) prompts.push({label:'分组提示词', text:gText});
+    } else {
+        const engine = rs.engine || '';
+        const isVideo = rs.apiKind === 'video' || (activeItem && mediaKindForItem(activeItem) === 'video');
+        const hasRealGen = Boolean(
+            String(node.runPrompt || node.runModelPrompt || '').trim()
+            || rs.model || rs.videoModel || rs.comfyWorkflow || rs.rhConfigKey
+            || node.nodeEditSource || node.layerSettings || node.mergeSourceNodeId
+        );
+        if(node.nodeEditSource) kindLabel = '局部智能编辑';
+        else if(node.layerSettings) kindLabel = '抠图拆层';
+        else if(node.mergeSourceNodeId) kindLabel = '图层融合';
+        else if(!hasRealGen) kindLabel = '参考素材';
+        else if(engine === 'comfy') kindLabel = 'ComfyUI 生成';
+        else if(engine === 'runninghub') kindLabel = 'RunningHub';
+        else kindLabel = isVideo ? 'AI 视频生成' : 'AI 图片生成';
+
+        if(engine) params.push({label:'生成引擎', value:SMART_ENGINE_DISPLAY_MAP[engine] || engine});
+        if(engine === 'comfy'){
+            if(rs.comfyWorkflow) params.push({label:'工作流', value:rs.comfyWorkflow});
+            else if(rs.comfyMode) params.push({label:'Comfy 模式', value:rs.comfyMode});
+            if(rs.comfyParams && typeof rs.comfyParams === 'object'){
+                Object.entries(rs.comfyParams).forEach(([k, v]) => {
+                    if(v !== undefined && v !== null && String(v).trim() !== ''){
+                        extraParams.push({label:k, value:typeof v === 'object' ? JSON.stringify(v) : String(v)});
+                    }
+                });
+            }
+        } else if(engine === 'runninghub'){
+            if(rs.rhConfigKey) params.push({label:'应用配置', value:rs.rhConfigKey});
+            if(rs.rhPayment) params.push({label:'算力档位', value:rs.rhPayment});
+            if(rs.rhParams && typeof rs.rhParams === 'object'){
+                Object.entries(rs.rhParams).forEach(([k, v]) => {
+                    if(v !== undefined && v !== null && String(v).trim() !== ''){
+                        extraParams.push({label:k, value:typeof v === 'object' ? JSON.stringify(v) : String(v)});
+                    }
+                });
+            }
+        } else if(engine === 'modelscope'){
+            const msModel = rs.msCustomModel || rs.msgenModel;
+            if(msModel) params.push({label:'模型', value:msModel});
+            const msRatio = _smartReadableRatio(rs.msRatio, rs.msCustomRatio, rs.msCustomRatioWidth, rs.msCustomRatioHeight);
+            if(msRatio) params.push({label:'画幅比例', value:msRatio});
+            if(rs.msResolution){
+                const resLabel = rs.msResolution === 'custom' && (rs.msCustomSize || (rs.msCustomWidth && rs.msCustomHeight))
+                    ? (rs.msCustomSize || `${rs.msCustomWidth}×${rs.msCustomHeight}`)
+                    : String(rs.msResolution).toUpperCase();
+                params.push({label:'分辨率', value:resLabel});
+            }
+        } else if(isVideo){
+            const vProv = _smartProviderDisplayName(rs.videoProvider || rs.provider_id);
+            if(vProv) params.push({label:'视频渠道', value:vProv});
+            if(rs.videoModel || rs.model) params.push({label:'视频模型', value:rs.videoModel || rs.model});
+            if(rs.videoChannel) params.push({label:'调用通道', value:rs.videoChannel});
+            if(rs.videoAspect) params.push({label:'视频比例', value:rs.videoAspect});
+            if(rs.videoResolution) params.push({label:'清晰度', value:rs.videoResolution});
+            if(rs.videoDuration) params.push({label:'视频时长', value:`${rs.videoDuration} 秒`});
+            if(rs.videoUseFrameRoles) params.push({label:'帧控制', value:'首尾帧模式'});
+            else if(rs.videoMultimodal) params.push({label:'参考模式', value:'多模态参考'});
+        } else {
+            const prov = _smartProviderDisplayName(rs.provider_id);
+            if(prov) params.push({label:'生图渠道', value:prov});
+            if(rs.model || activeItem?.model) params.push({label:'生图模型', value:rs.model || activeItem?.model});
+            const ratioLabel = _smartReadableRatio(rs.ratio, rs.customRatio, rs.customRatioWidth, rs.customRatioHeight);
+            if(ratioLabel) params.push({label:'画幅比例', value:ratioLabel});
+            if(rs.resolution){
+                const resLabel = rs.resolution === 'custom' && (rs.customSize || (rs.customWidth && rs.customHeight))
+                    ? (rs.customSize || `${rs.customWidth}×${rs.customHeight}`)
+                    : (rs.resolution === 'auto' ? '自动' : String(rs.resolution).toUpperCase());
+                params.push({label:'分辨率档位', value:resLabel});
+            } else if(rs.size){
+                params.push({label:'生成尺寸', value:rs.size});
+            }
+            if(rs.quality && rs.quality !== 'auto') params.push({label:'画质', value:rs.quality});
+        }
+
+        if(dimText) params.push({label:'成品分辨率', value:dimText});
+        if(Number(rs.count) > 1) params.push({label:'单次生成数', value:`${rs.count} 张`});
+        if(node.images?.length > 1) params.push({label:'节点媒体数', value:`${node.images.length} 项`});
+
+        const mainPrompt = String(node.runPrompt || node.runModelPrompt || node.promptDraftText || '').trim();
+        if(mainPrompt) prompts.push({label:'生成提示词', text:mainPrompt});
+        const upstreamPrompt = typeof inputPromptTextFor === 'function' ? String(inputPromptTextFor(node) || '').trim() : '';
+        if(upstreamPrompt && upstreamPrompt !== mainPrompt){
+            prompts.push({label:'上游连线提示词', text:upstreamPrompt});
+        }
+        if(node.layerSettings?.prompt && String(node.layerSettings.prompt).trim() !== mainPrompt){
+            prompts.push({label:'拆层提示词', text:String(node.layerSettings.prompt).trim()});
+        }
+        if(!prompts.length){
+            emptyPromptHint = hasRealGen
+                ? '该节点未记录文本提示词（可能为纯图生图 / 局部重绘 / 扩展操作）。'
+                : '该节点为上传参考素材（未绑定提示词），上方展示原图规格与节点预设参数。';
+        }
+    }
+
+    // 收集节点运行时的输入参考图与上游连线图
+    (Array.isArray(node.runInputRefs) ? node.runInputRefs : []).forEach((r, idx) => {
+        const roleLabel = r.role === 'first_frame' ? '首帧' : r.role === 'last_frame' ? '尾帧' : `参考图 ${idx + 1}`;
+        pushRef(r.originalLocalUrl || r.url, r.name || '参考图', roleLabel);
+    });
+    (Array.isArray(node.manualInputRefs) ? node.manualInputRefs : []).forEach((r, idx) => {
+        pushRef(r.originalLocalUrl || r.url, r.name || '手动参考图', `参考图 ${idx + 1}`);
+    });
+    const upstreamConns = (canvas?.connections || []).filter(c => c && c.to === node.id);
+    upstreamConns.forEach(c => {
+        const src = nodes.find(n => n.id === c.from);
+        if(!src) return;
+        (src.images || []).slice(0, 4).forEach(img => {
+            if(img?.url) pushRef(img.originalLocalUrl || img.url, img.name || src.title || '上游节点', '上游输入');
+        });
+    });
+
+    return {
+        nodeId: node.id,
+        kindLabel,
+        title,
+        subtitle,
+        params,
+        prompts,
+        refs,
+        layers,
+        extraParams,
+        emptyPromptHint,
+        onPreviewRef: (ref) => {
+            if(ref?.url && typeof smartLogPreviewNode === 'function'){
+                smartLogPreviewNode(ref.url, 'image');
+            }
+        },
+        onClose: () => {
+            roDismissedInspectorNodeId = node.id;
+        }
+    };
+}
+function syncSmartReadOnlyNodeInspector(node, { force = false } = {}){
+    if(!window.WorkspaceScopeUI?.showReadOnlyNodeInspector) return;
+    if(!isSmartCanvasReadOnly() || !node){
+        window.WorkspaceScopeUI.hideReadOnlyNodeInspector();
+        return;
+    }
+    if(!force && roDismissedInspectorNodeId === node.id) return;
+    const spec = buildSmartReadOnlyInspectorSpec(node);
+    if(spec) window.WorkspaceScopeUI.showReadOnlyNodeInspector(spec);
+    else window.WorkspaceScopeUI.hideReadOnlyNodeInspector();
+}
+
 function updateComposer(){
     if(composerUpdateTimer){
         clearTimeout(composerUpdateTimer);
@@ -11904,6 +12172,7 @@ function updateComposer(){
         activeComposerSubject = null;
         lastComposerNodeId = '';
         setPromptInputLocked(true);
+        syncSmartReadOnlyNodeInspector(selectedNode());
         return;
     }
     const node = selectedNode();
@@ -16346,7 +16615,8 @@ shell.addEventListener('click', e => {
 }, true);
 shell.onmousedown = e => {
     if(zoomPreviewState && e.button === 0 && !e.target.closest('.composer,.smart-back,.asset-panel,.asset-toggle,.smart-log-toggle,.smart-shortcut-toggle,.smart-workflow-toggle,.log-modal,.shortcut-modal,.image-edit-modal,.create-menu,.canvas-dock,.canvas-add-menu,.smart-minimap')) return;
-    if(e.target.closest('.image-node,.composer,.smart-back,.asset-panel,.asset-toggle,.smart-log-toggle,.smart-shortcut-toggle,.smart-workflow-toggle,.log-modal,.shortcut-modal,.create-menu,.canvas-dock,.canvas-add-menu,.smart-minimap')) return;
+    if(e.target.closest('.composer,.smart-back,.asset-panel,.asset-toggle,.smart-log-toggle,.smart-shortcut-toggle,.smart-workflow-toggle,.log-modal,.shortcut-modal,.create-menu,.canvas-dock,.canvas-add-menu,.smart-minimap,.ice-ro-inspector')) return;
+    if(e.button !== 1 && e.target.closest('.image-node')) return;
     closeCreateMenu();
     if(e.button === 0 && isRKeyDown){
         e.preventDefault();
@@ -16519,7 +16789,16 @@ window.onmousemove = e => {
         renderCropBox();
         return;
     }
+    if(roLockedNodePress){
+        if(!roLockedNodePress.warned && Math.hypot(e.clientX - roLockedNodePress.x, e.clientY - roLockedNodePress.y) > 8){
+            roLockedNodePress.warned = true;
+            suppressNodeClickUntil = Date.now() + 260;
+            notifySmartReadOnlyEdit('当前为只读预览，节点已锁定不可拖动；拖动空白区域可平移视图');
+        }
+        return;
+    }
     if(resizeState){
+        if(isSmartCanvasReadOnly()){ resizeState = null; return; }
         const node = nodes.find(n => n.id === resizeState.id);
         if(!node) return;
         const dx = (e.clientX - resizeState.startX) / viewport.scale;
@@ -16618,6 +16897,7 @@ window.onmousemove = e => {
         return;
     }
     if(thumbDragState){
+        if(isSmartCanvasReadOnly()){ thumbDragState = null; return; }
         const dx = e.clientX - thumbDragState.startX;
         const dy = e.clientY - thumbDragState.startY;
         const source = nodes.find(n => n.id === thumbDragState.nodeId);
@@ -16663,6 +16943,7 @@ window.onmousemove = e => {
         return;
     }
     if(!dragState) return;
+    if(isSmartCanvasReadOnly()){ dragState = null; return; }
     const node = nodes.find(n => n.id === dragState.id);
     if(!node) return;
     const moveDx = (e.clientX - dragState.startX) / viewport.scale;
@@ -16699,6 +16980,7 @@ window.onmousemove = e => {
     if(target) setDropHighlight(target.id);
 };
 window.onmouseup = e => {
+    roLockedNodePress = null;
     document.body.classList.remove('smart-node-drag');
     document.body.classList.remove('smart-node-resize');
     if(portDragState){
