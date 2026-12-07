@@ -1367,3 +1367,30 @@ html.ice-canvas-readonly #assetGrid .asset-item-insert,
 html.ice-canvas-readonly #canvasAssetGrid .canvas-asset-insert {
     display: none !important;
 }
+
+/* 智能画布图层画板与营销能力（图层编辑 / 局部重绘 / 抠图拆层 / 多尺寸 / 图文编辑 / 节点引用）只读锁定 */
+html.ice-canvas-readonly .layer-node-portal,
+html.ice-canvas-readonly .layer-popover-portal,
+html.ice-canvas-readonly .layer-inline-badges,
+html.ice-canvas-readonly .layer-empty button,
+html.ice-canvas-readonly .layer-inline-title small,
+html.ice-canvas-readonly .layer-board-handle,
+html.ice-canvas-readonly .layer-selection,
+html.ice-canvas-readonly .node-reference-menu,
+html.ice-canvas-readonly .node-reference-picker,
+html.ice-canvas-readonly .node-reference-banner,
+html.ice-canvas-readonly .layer-smart-edit,
+html.ice-canvas-readonly .canvas-layer-separation,
+html.ice-canvas-readonly .layer-separation-region,
+html.ice-canvas-readonly .canvas-multi-size,
+html.ice-canvas-readonly .canvas-image-text,
+html.ice-canvas-readonly .image-text-regions,
+html.ice-canvas-readonly .canvas-layer-editor {
+    display: none !important;
+}
+
+html.ice-canvas-readonly .layer-inline-board,
+html.ice-canvas-readonly .layer-inline-surface,
+html.ice-canvas-readonly .layer-render-item {
+    cursor: grab !important;
+}

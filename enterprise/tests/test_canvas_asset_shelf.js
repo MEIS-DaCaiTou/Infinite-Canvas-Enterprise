@@ -128,6 +128,13 @@ async function run(){
     await assert.rejects(model.collect(source,clothes),/权限已变化/);
     assert.equal(calls.filter(row=>row.method==='POST').length,writes,'a deleted/revoked library never falls back to writing into another library');
     await model.selectLibrary('mine');
+    const removable=await model.lookup({match_url:second.url}),fileCount=files.size;
+    await model.remove(removable.id);
+    assert.equal(await model.lookup({item_id:removable.id}),null,'saved entry is removed from the selected library');
+    assert.equal(files.size,fileCount,'deleting a collection must preserve bytes reused by canvases');
+    const deletions=calls.filter(row=>row.method==='DELETE').length;
+    await assert.rejects(model.remove('missing-item'),/素材已删除/);
+    assert.equal(calls.filter(row=>row.method==='DELETE').length,deletions,'missing entries do not target another collection');
     actor='bob';const before=calls.filter(row=>row.method==='POST').length;
     await assert.rejects(model.collect(source,pose),/账号已变化/);assert.equal(calls.filter(row=>row.method==='POST').length,before);
     const found=mediaFromNodes([{id:'a',type:'image',url:'/assets/input/a.png'},

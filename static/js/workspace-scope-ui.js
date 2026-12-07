@@ -736,7 +736,7 @@
                     }));
                 } catch (_) {}
                 const targetPage = (nc.kind || kind) === 'smart' ? '/static/smart-canvas.html' : '/static/canvas.html';
-                window.location.href = `${targetPage}?id=${encodeURIComponent(nc.id)}&project=${encodeURIComponent(nc.project || 'default')}&v=20261206.1`;
+                window.location.href = `${targetPage}?id=${encodeURIComponent(nc.id)}&project=${encodeURIComponent(nc.project || 'default')}&v=20261207.1`;
             }
             return data;
         } catch (err) {
@@ -1067,6 +1067,7 @@
                         || url.includes('/api/ai/upload')
                         || url.includes('/api/upload')
                         || url.includes('/api/comfyui/upload-base64')
+                        || url.includes('/api/image-segmentation')
                     );
                     if (isCanvasWrite) {
                         const now = Date.now();
@@ -1172,7 +1173,7 @@
                 if (defaultScope === 'personal' && data?.canvas?.id) {
                     const nc = data.canvas;
                     const targetPage = (nc.kind || kind) === 'smart' ? '/static/smart-canvas.html' : '/static/canvas.html';
-                    window.location.href = `${targetPage}?id=${encodeURIComponent(nc.id)}&project=${encodeURIComponent(nc.project || 'default')}&v=20261206.1`;
+                    window.location.href = `${targetPage}?id=${encodeURIComponent(nc.id)}&project=${encodeURIComponent(nc.project || 'default')}&v=20261207.1`;
                     return;
                 }
                 const targetLabel = data?.canvas?.enterprise_scope === 'company' ? '公司公共模板' : '部门公共模板';

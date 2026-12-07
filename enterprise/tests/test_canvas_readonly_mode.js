@@ -155,6 +155,9 @@ async function testWorkspaceScopeUiReadOnlyStateAndFetchGuard() {
     const taskBlocked = await windowObj.fetch('/api/canvas-image-tasks', { method: 'POST', body: '{}' });
     assert.equal(taskBlocked.status, 403);
 
+    const segBlocked = await windowObj.fetch('/api/image-segmentation', { method: 'POST', body: '{}' });
+    assert.equal(segBlocked.status, 403);
+
     // 只读态下允许导出工作流与资产校验
     const exportRes = await windowObj.fetch('/api/canvas-workflows/export', { method: 'POST', body: '{}' });
     assert.equal(exportRes.status, 200);
@@ -177,9 +180,11 @@ function testCanvasReadOnlyContracts() {
     const smartSrc = fs.readFileSync(path.join(__dirname, '../../static/js/smart-canvas.js'), 'utf8');
     const classicSrc = fs.readFileSync(path.join(__dirname, '../../static/js/canvas.js'), 'utf8');
     const shelfSrc = fs.readFileSync(path.join(__dirname, '../../static/js/canvas-asset-shelf.js'), 'utf8');
+    const layerNodeSrc = fs.readFileSync(path.join(__dirname, '../../static/js/canvas-layer-node.js'), 'utf8');
     const cssSrc = fs.readFileSync(path.join(__dirname, '../../static/css/workspace-scope-ui.css'), 'utf8');
 
-    // 智能画布首帧同步、只读拖拽转平移、隐藏 composer、节点悬浮栏复制提示词与编辑入口锁
+    // 智能画布首帧同步、只读拖拽转平移、隐藏 composer、节点悬浮栏复制提示词与编辑/营销/图层入口锁
+    const normalizedSmart = smartSrc.replace(/\r\n/g, '\n');
     for (const marker of [
         '_syncSmartCanvasReadOnlyState(data.enterprise_access);',
         "window.addEventListener('ice-canvas-readonly-change'",
@@ -188,17 +193,32 @@ function testCanvasReadOnlyContracts() {
         'if(isSmartCanvasReadOnly()){\n                if(e.detail >= 2) return;\n                e.preventDefault();',
         'if(isSmartCanvasReadOnly() && mode !== \'preview\') mode = \'preview\';',
         'if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }',
-        'if(isSmartCanvasReadOnly()){notifySmartReadOnlyEdit();return false;}',
+        'if(typeof window !== \'undefined\' && window.__iceCanvasReadOnly){notifySmartReadOnlyEdit();return false;}',
+        'isReadOnly:()=>Boolean(typeof window !== \'undefined\' && window.__iceCanvasReadOnly),',
+        'interactionBlocked:()=>smartLogModal.classList.contains(\'open\') || Boolean(typeof window !== \'undefined\' && window.__iceCanvasReadOnly),',
+        'canvasNodeSmartEdit?.close?.(false);',
+        'canvasLayerSeparation?.close?.();',
     ]) {
-        const normalizedSmart = smartSrc.replace(/\r\n/g, '\n');
         assert.ok(normalizedSmart.includes(marker), `smart-canvas.js 缺少只读保护片段: ${marker}`);
+    }
+    const roGateIdx = normalizedSmart.indexOf("if(isSmartCanvasReadOnly()){\n        notifySmartReadOnlyEdit();\n        return;\n    }\n    if(action === 'smart-edit')");
+    assert.ok(roGateIdx > 0, 'smart-canvas.js 的 smart-edit/marketing/layers 入口必须位于只读拦截之后');
+
+    // 图层节点内联编辑只读锁
+    const normalizedLayerNode = layerNodeSrc.replace(/\r\n/g, '\n');
+    for (const marker of [
+        '!adapter.isReadOnly?.()',
+        'if(adapter.isReadOnly?.()){window.WorkspaceScopeUI?.notifyReadOnlyEdit?.();return;}',
+        'Boolean(adapter.isReadOnly?.())',
+    ]) {
+        assert.ok(normalizedLayerNode.includes(marker), `canvas-layer-node.js 缺少只读保护片段: ${marker}`);
     }
 
     // 普通画布首帧同步、只读拖拽转平移、表单只读/禁用、连线删除按钮隐藏、防误触运行/划刀/灯箱重跑
     const normalizedClassic = classicSrc.replace(/\r\n/g, '\n');
     for (const marker of [
-        '_syncClassicCanvasReadOnlyState(data.enterprise_access);',
-        'if(!isClassicCanvasReadOnly()) await touchCanvasOpened(canvas.id);',
+        'if(typeof _syncClassicCanvasReadOnlyState === \'function\') _syncClassicCanvasReadOnlyState(data.enterprise_access);',
+        'if(!(typeof window !== \'undefined\' && window.__iceCanvasReadOnly)) await touchCanvasOpened(canvas.id);',
         'if(isClassicCanvasReadOnly()){\n        if(e.detail >= 2) return;\n        startBoardPan(e);\n        return;\n    }',
         "el.querySelectorAll('textarea').forEach(ta => { ta.readOnly = true; });",
         "el.querySelectorAll('input, select').forEach(ctrl => { ctrl.disabled = true; });",
@@ -215,11 +235,15 @@ function testCanvasReadOnlyContracts() {
     assert.ok(normalizedShelf.includes('CanvasTaskQuery.requestId'));
     assert.ok(normalizedShelf.includes("if(window.__iceCanvasReadOnly){notify('当前画布为只读预览，请点击左上角「一键做同款」后再插入素材',true)"));
 
-    // CSS 只读隐藏锁
+    // CSS 只读隐藏锁（含 PR #219 图层与营销面板）
     assert.ok(cssSrc.includes('html.ice-canvas-readonly #composer'));
     assert.ok(cssSrc.includes('html.ice-canvas-readonly #outputRerunBtn'));
     assert.ok(cssSrc.includes('html.ice-canvas-readonly #imageEditApplyBtn'));
     assert.ok(cssSrc.includes('html.ice-canvas-readonly .reference-shelf-insert'));
+    assert.ok(cssSrc.includes('html.ice-canvas-readonly .layer-node-portal'));
+    assert.ok(cssSrc.includes('html.ice-canvas-readonly .canvas-layer-separation'));
+    assert.ok(cssSrc.includes('html.ice-canvas-readonly .canvas-multi-size'));
+    assert.ok(cssSrc.includes('html.ice-canvas-readonly .canvas-image-text'));
 }
 
 async function main() {

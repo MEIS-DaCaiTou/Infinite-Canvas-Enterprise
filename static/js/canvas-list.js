@@ -297,7 +297,7 @@ function renderListLoadState(){
     if(newProjectBtn.style) newProjectBtn.style.display = (listHasLoaded && !canCreateProj) ? 'none' : '';
     const isBoardEmptyHidden = typeof boardDisplayMode !== 'undefined' && boardDisplayMode !== 'board';
     boardEmptyHint.classList.toggle('hidden', isBoardEmptyHidden || !listHasLoaded || loading || failed || partial || canvasesInProject(currentProjectId).length > 0);
-    if(boardResetViewBtn?.style) boardResetViewBtn.style.display = boardDisplayMode === 'board' ? '' : 'none';
+    if(typeof boardResetViewBtn !== 'undefined' && boardResetViewBtn?.style) boardResetViewBtn.style.display = (typeof boardDisplayMode === 'undefined' || boardDisplayMode === 'board') ? '' : 'none';
     if(typeof emptyCreateCanvasBtn !== 'undefined' && emptyCreateCanvasBtn?.style) emptyCreateCanvasBtn.style.display = (listHasLoaded && !canCreateCanvas) ? 'none' : '';
     if(!listHasLoaded){
         boardProjectName.textContent = loading ? L('加载中…','Loading…') : L('未加载','Not loaded');
@@ -864,23 +864,25 @@ function setDisplayMode(mode){
 
 function renderBoard(){
     updateBoardHeader();
-    _syncViewModeButtons();
+    if(typeof _syncViewModeButtons === 'function') _syncViewModeButtons();
     const items = canvasesInProject(currentProjectId);
     autoLayoutNulls(items);
     boardWorld.innerHTML = '';
-    if(boardDisplayMode === 'board'){
-        boardWorld.style.display = '';
+    const mode = typeof boardDisplayMode === 'undefined' ? 'board' : boardDisplayMode;
+    const listEl = typeof canvasListViewEl !== 'undefined' ? canvasListViewEl : null;
+    if(mode === 'board'){
+        if(boardWorld.style) boardWorld.style.display = '';
         items.forEach(c => boardWorld.appendChild(buildCard(c)));
-        if(canvasListViewEl) canvasListViewEl.hidden = true;
+        if(listEl) listEl.hidden = true;
     } else {
-        boardWorld.style.display = 'none';
-        if(canvasListViewEl){
-            canvasListViewEl.hidden = false;
-            if(boardDisplayMode === 'gallery'){
-                canvasListViewEl.className = 'ws-list-view-wrap ws-gallery-wrap';
+        if(boardWorld.style) boardWorld.style.display = 'none';
+        if(listEl){
+            listEl.hidden = false;
+            if(mode === 'gallery'){
+                listEl.className = 'ws-list-view-wrap ws-gallery-wrap';
                 renderGalleryView(items);
             } else {
-                canvasListViewEl.className = 'ws-list-view-wrap';
+                listEl.className = 'ws-list-view-wrap';
                 renderListView(items);
             }
         }
@@ -984,8 +986,8 @@ function openCanvas(c){
     const project = encodeURIComponent(c.project || currentProjectId || 'default');
     rememberProjectId(c.project || currentProjectId || 'default');
     window.location.href = (c.kind === 'smart')
-        ? `/static/smart-canvas.html?id=${enc}&project=${project}&v=20261206.1`
-        : `/static/canvas.html?id=${enc}&project=${project}&v=20261206.1`;
+        ? `/static/smart-canvas.html?id=${enc}&project=${project}&v=20261207.1`
+        : `/static/canvas.html?id=${enc}&project=${project}&v=20261207.1`;
 }
 
 /* ===== Card create flow ===== */

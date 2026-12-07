@@ -38,8 +38,26 @@ def validate_llm_text(text):
         raise ValueError('文本接口没有返回可确认的正文')
 
 
+def recognition_view(record):
+    """Business status for explicitly marked OCR; preserve the received body."""
+    if record.get('type') != 'llm' or record.get('image_text_recognition') is not True or record.get('status') not in {'succeeded', 'failed'}:
+        return record
+    result = record.get('result') or record.get('llm_result') or {}
+    if not result.get('text'):
+        return record
+    from enterprise.providers.image_text import result_error
+    failure = result_error(result['text'], result.get('model') or record.get('model'))
+    if not failure:
+        return record
+    return {**record, 'status': 'failed', 'error': failure['message'], 'error_code': failure['code'],
+            'recovery_required': False, 'provider_receipts': [
+                {**item, 'state': 'failed', 'error': failure['message']} for item in record.get('provider_receipts') or []]}
+
+
 def can_restore_llm(record):
-    return record.get('type') == 'llm' and record.get('status') == 'failed' and bool(record.get('llm_result'))
+    record = recognition_view(record)
+    return (record.get('type') == 'llm' and record.get('status') == 'failed' and bool(record.get('llm_result'))
+            and not str(record.get('error_code', '')).startswith('IMAGE_TEXT_'))
 
 
 class CanvasLLMTasks:
@@ -69,6 +87,7 @@ class CanvasLLMTasks:
                 'updated_at':time.time(), 'provider_id':payload.provider, 'model':payload.model or payload.ms_model,
                 'source':payload.source.model_dump() if payload.source else None,
                 'result':None, 'error':'', 'provider_receipts':[{'index':0, 'state':'started'}],
+                **({'image_text_recognition': True} if getattr(payload, 'image_text_recognition', False) else {}),
             }, owner)
             if self.enqueue:
                 await self.enqueue(task_id, payload)
@@ -100,8 +119,13 @@ class CanvasLLMTasks:
             await asyncio.to_thread(self.journal.record_provider_request, task_id, 0,
                 {'state':'generated', 'reported_usage':reported_usage({'usage':response.get('raw_usage')} )})
             result = await self._archive(task_id, value)
-            await asyncio.to_thread(self.journal.record_provider_request, task_id, 0, {'state':'succeeded'})
-            changes = {'status':'succeeded', 'result':result, 'model':value['model'], 'error':'', 'recovery_required':False}
+            from enterprise.providers.image_text import result_error
+            failure = result_error(text, value['model']) if getattr(payload, 'image_text_recognition', False) else None
+            await asyncio.to_thread(self.journal.record_provider_request, task_id, 0,
+                {'state':'failed', 'error':failure['message']} if failure else {'state':'succeeded'})
+            changes = {'status':'failed' if failure else 'succeeded', 'result':result, 'model':value['model'],
+                       'error':failure['message'] if failure else '', 'recovery_required':False,
+                       **({'error_code':failure['code']} if failure else {})}
         except Exception as exc:
             from enterprise.task_credentials import task_error
             record = await asyncio.to_thread(self.journal.get, task_id)
@@ -135,4 +159,5 @@ class CanvasLLMTasks:
 
 
 def public_llm_task(record):
+    record = recognition_view(record)
     return {key:value for key, value in record.items() if key not in {'provider_receipts', 'llm_result'}}

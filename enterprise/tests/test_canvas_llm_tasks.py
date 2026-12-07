@@ -116,3 +116,47 @@ def test_shared_text_client():
     script=Path(__file__).with_suffix('.js')
     result=subprocess.run(['node',str(script)],capture_output=True,text=True,encoding='utf-8',timeout=15)
     assert result.returncode==0,result.stdout+result.stderr
+
+
+@pytest.mark.parametrize('text,code',[
+    ('[{"rotate_rect":[487,493,[286,26,0,0,90]}]','IMAGE_TEXT_INVALID_JSON'),
+    ('{"coordinate_system":"normalized_1000","lines":[[166,94,51,195,90]]}','IMAGE_TEXT_MISSING_TEXT'),
+])
+def test_received_but_unusable_ocr_is_failed_and_never_restored_as_success(context,text,code):
+    _,journal,_=context;calls=[];archives=[]
+    request=payload();request.model='qwen-vl-ocr-2025-11-20';request.image_text_recognition=True
+    async def generate(_):
+        calls.append('provider');await llm_submitting(request.model);await llm_response(200)
+        return {'text':text,'model':request.model,'raw_usage':{'total_tokens':122}}
+    def archive(value):archives.append(value);return '/output/ocr-original.txt'
+    tasks,runners=service(journal,generate,archive)
+    async def run():
+        accepted=await tasks.create(request,'alice');await asyncio.gather(*runners)
+        for _ in range(2):
+            record=await tasks.restore(accepted['task_id'])
+            assert record['status']=='failed' and record['error_code']==code and not record['recovery_required']
+            assert record['result']['text']==text
+        await tasks.create(request,'alice')
+        return accepted['task_id']
+    task_id=asyncio.run(run())
+    assert calls==['provider'] and archives==[text]
+    assert journal.get(task_id)['llm_result']['text']==text
+    catalog=GenerationTaskRepository(journal.root)
+    row=catalog.page('alice')['items'][0]
+    assert row['status']=='failed' and row['output_count']==0 and not row['can_query']
+    assert catalog.detail('alice',task_id)['attempts'][0]['status']=='failed'
+
+
+def test_explicit_old_ocr_view_keeps_the_original_body_and_ordinary_chat_unchanged(context):
+    _,journal,_=context
+    from enterprise.canvas_task_journal import create_task_receipt
+    from enterprise.canvas_llm_tasks import public_llm_task
+    raw='[{"rotate_rect":[487,493,[286,26,0,0,90]}]'
+    record={'id':'old-ocr','type':'llm','status':'succeeded','model':'qwen-vl-ocr-2025-11-20',
+            'result':{'text':raw},'image_text_recognition':True}
+    create_task_receipt(journal,record,'alice')
+    stored=journal.get('old-ocr')
+    assert public_llm_task(stored)['status']=='failed'
+    assert GenerationTaskRepository(journal.root).page('alice')['items'][0]['status']=='failed'
+    assert journal.get('old-ocr')==stored,'Viewing invalid OCR must preserve the received evidence'
+    assert public_llm_task({**stored,'image_text_recognition':False})['status']=='succeeded'

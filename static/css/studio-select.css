@@ -36,3 +36,5 @@ html:is(.studio-theme-dark,.theme-dark) .studio-select-menu button:disabled { co
 .studio-dropdown-panel :is(.model-picker-title,.resolution-picker-title) { font-size:14px; font-weight:600; }
 .studio-dropdown-panel :is(.model-picker-scope,.resolution-picker-scope,.size-picker-scope) button { font-size:12px; font-weight:500; }
 .studio-dropdown-panel :is(.size-picker-note,.resolution-auto-note) :is(strong,span) { font-size:12px; font-weight:400; }
+
+.studio-select-description{display:block;margin-top:3px;font-size:11px;font-weight:400;line-height:1.5;opacity:.65;white-space:normal}

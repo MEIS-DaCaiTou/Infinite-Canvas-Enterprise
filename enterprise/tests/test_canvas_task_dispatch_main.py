@@ -51,7 +51,7 @@ async def create(kind):
         payload=main.GenerateRequest(prompt='comfy-input',workflow_json='custom/test.json',workflow_values={'1.image':'/output/fixture.png'})
         payload._workflow_config={'fields':[{'node':'1','input':'image','label':'unsaved-preview-config'}]}
         return await main.create_canvas_comfy_task(payload,'alice')
-    if kind=='video':return await main.create_canvas_video_task(main.CanvasVideoRequest(prompt='video-input',provider_id='zhenzhen',model='fixture-video'),'alice')
+    if kind=='video':return await main.create_canvas_video_task(main.CanvasVideoRequest(prompt='video-input',provider_id='zhenzhen',model='MiniMax-H3'),'alice')
     return await main.create_canvas_llm_task(main.CanvasLLMTaskRequest(message='private-text-input',provider='zhenzhen',model='fixture-chat'),'alice')
 '''
 

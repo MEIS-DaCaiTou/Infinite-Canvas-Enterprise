@@ -53,7 +53,11 @@
         anchor.setAttribute('aria-expanded', 'true');
         panelState = {panel, anchor, onClose};
     }
-    window.StudioDropdowns = {openPanel, closePanel};
+    // A select menu lives in the top layer, but belongs to its original panel.
+    function contains(container, target) {
+        return container.contains(target) || Boolean(current && container.contains(current.select) && current.menu.contains(target));
+    }
+    window.StudioDropdowns = {openPanel, closePanel, contains};
     function choices() {
         return current ? [...current.menu.querySelectorAll('[role=option]:not(:disabled)')] : [];
     }
@@ -97,6 +101,7 @@
             button.disabled = option.disabled || Boolean(parent.disabled);
             const label = document.createElement('span'); label.textContent = option.textContent;
             label.title = option.textContent;
+            if(option.dataset.description){const description=document.createElement('small');description.className='studio-select-description';description.textContent=option.dataset.description;label.append(description);}
             const mark = document.createElement('span'); mark.className = 'studio-select-check';
             mark.setAttribute('aria-hidden', 'true'); mark.textContent = option.selected ? '✓' : '';
             button.append(label, mark); list.append(button); count++;
