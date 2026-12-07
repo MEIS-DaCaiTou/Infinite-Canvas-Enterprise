@@ -162,28 +162,7 @@ async function testWorkspaceScopeUiReadOnlyStateAndFetchGuard() {
     const exportRes = await windowObj.fetch('/api/canvas-workflows/export', { method: 'POST', body: '{}' });
     assert.equal(exportRes.status, 200);
 
-    // 只读态弹出节点参数学习卡，解锁编辑后自动关闭
-    const inspEl = ui.showReadOnlyNodeInspector({
-        nodeId: 'n_demo',
-        kindLabel: 'AI 图片生成',
-        title: '毛衣静物海报',
-        subtitle: '4096 × 4096',
-        params: [
-            { label: '生成引擎', value: 'API 生成' },
-            { label: '生图模型', value: 'seedream-5.0' },
-            { label: '画幅比例', value: '1:1' },
-        ],
-        prompts: [{ label: '生成提示词', text: '柔和自然光下的冬日毛衣叠放产品摄影' }],
-        refs: [{ url: '/assets/input/ref1.jpg', name: '参考图1', role: '参考图 1' }],
-        layers: [{ kind: 'image', name: '主图', size: '4096 × 4096' }],
-    });
-    assert.ok(inspEl);
-    assert.equal(inspEl.id, 'iceRoNodeInspector');
-    assert.ok(inspEl.innerHTML.includes('seedream-5.0'));
-    assert.ok(inspEl.innerHTML.includes('柔和自然光下的冬日毛衣叠放产品摄影'));
-    assert.ok(inspEl.innerHTML.includes('图层结构清单'));
-
-    // 显式解锁维护编辑后，参数学习卡自动关闭，且 PUT /api/canvases/pub_dept_1 自动携带 X-Enterprise-Edit-Unlock: 1
+    // 显式解锁维护编辑后，PUT /api/canvases/pub_dept_1 自动携带 X-Enterprise-Edit-Unlock: 1
     ui.applyCanvasAccessState(access, { readOnly: false, unlocked: true });
     assert.equal(ui.isCanvasReadOnly(), false);
     assert.equal(htmlEl.classList.contains('ice-canvas-readonly'), false);
@@ -197,25 +176,155 @@ async function testWorkspaceScopeUiReadOnlyStateAndFetchGuard() {
     assert.equal(lastCall.headers['X-Enterprise-Edit-Unlock'], '1');
 }
 
+function extractFunctionSource(source, signature) {
+    const start = source.indexOf(signature);
+    assert.ok(start >= 0, `未找到函数定义: ${signature}`);
+    const bodyStart = source.indexOf('{', start);
+    let depth = 0;
+    let inStr = '';
+    let escaped = false;
+    for (let i = bodyStart; i < source.length; i++) {
+        const ch = source[i];
+        if (inStr) {
+            if (escaped) { escaped = false; continue; }
+            if (ch === '\\') { escaped = true; continue; }
+            if (ch === inStr) inStr = '';
+            continue;
+        }
+        if (ch === '"' || ch === "'" || ch === '`') { inStr = ch; continue; }
+        if (ch === '{') depth++;
+        else if (ch === '}') {
+            depth--;
+            if (depth === 0) return source.slice(start, i + 1);
+        }
+    }
+    throw new Error(`函数括号未闭合: ${signature}`);
+}
+
+function testSmartReadOnlyProvenanceAndClassification() {
+    const smartSrc = fs.readFileSync(path.join(__dirname, '../../static/js/smart-canvas.js'), 'utf8').replace(/\r\n/g, '\n');
+    const snippets = [
+        extractFunctionSource(smartSrc, 'function smartNodeHasCreationProcess(node){'),
+        extractFunctionSource(smartSrc, 'function smartNodeProcessBadge(node){'),
+        extractFunctionSource(smartSrc, 'function smartReadOnlyReferenceImagesFor(node){'),
+        extractFunctionSource(smartSrc, 'function computeSmartSelectionLineage(selectedList){'),
+    ].join('\n\n');
+
+    const rawMaterialNode = {
+        id: 'n_raw',
+        type: 'smart-image',
+        images: [{ url: '/assets/raw_sweater.jpg', name: '毛衣原图.jpg' }],
+    };
+    const genMidNode = {
+        id: 'n_gen_mid',
+        type: 'smart-image',
+        runPrompt: '柔光棚拍冬日羊绒毛衣',
+        runSettings: { engine: 'api', apiKind: 'image', provider_id: 'p_jimeng', model: 'seedream-5.0' },
+        runInputRefs: [{ url: '/assets/raw_sweater.jpg', name: '毛衣原图.jpg' }],
+        images: [{ url: '/output/mid_result.jpg', name: '中间图.jpg' }],
+    };
+    const genVideoNode = {
+        id: 'n_video_final',
+        type: 'smart-image',
+        runPrompt: '镜头缓慢推近展示针织细节',
+        runSettings: { engine: 'api', apiKind: 'video', videoProvider: 'jimeng', videoModel: 'seedance-2.0' },
+        runInputRefs: [
+            { url: '/output/mid_result.jpg', name: '中间图.jpg', role: 'first_frame' },
+            { url: '/assets/audio_bgm.mp3', name: '配乐.mp3', kind: 'audio' },
+        ],
+        images: [{ url: '/output/final_video.mp4', name: '视频12.mp4', kind: 'video' }],
+    };
+    const siblingNode = {
+        id: 'n_sibling',
+        type: 'smart-image',
+        nodeEditSource: { nodeId: 'n_gen_mid', image: { url: '/output/mid_result.jpg' } },
+        images: [{ url: '/output/sibling_edit.jpg' }],
+    };
+
+    const ctx = vm.createContext({
+        window: { __iceCanvasReadOnly: true },
+        isSmartCanvasReadOnly: () => true,
+        smartGroupScopeId: () => '',
+        mediaKindForItem: (item) => String(item?.kind || '').toLowerCase() === 'video' ? 'video' : 'image',
+        imagesForNode: (node) => node?.images || [],
+        nodes: [rawMaterialNode, genMidNode, genVideoNode, siblingNode],
+        canvas: {
+            connections: [
+                { from: 'n_raw', to: 'n_gen_mid', kind: 'input' },
+                { from: 'n_gen_mid', to: 'n_video_final', kind: 'flow' },
+                { from: 'n_gen_mid', to: 'n_sibling', kind: 'flow' },
+            ],
+        },
+    });
+    vm.runInContext(snippets, ctx);
+
+    // 1. 纯上传参考图不应展开空的生成制作栏；AI 生成/局部编辑节点应展开
+    assert.equal(ctx.smartNodeHasCreationProcess(rawMaterialNode), false);
+    assert.equal(ctx.smartNodeHasCreationProcess(genMidNode), true);
+    assert.equal(ctx.smartNodeHasCreationProcess(genVideoNode), true);
+    assert.equal(ctx.smartNodeHasCreationProcess(siblingNode), true);
+    assert.equal(ctx.smartNodeProcessBadge(genMidNode), 'AI 图片生成');
+    assert.equal(ctx.smartNodeProcessBadge(genVideoNode), 'AI 视频生成');
+    assert.equal(ctx.smartNodeProcessBadge(siblingNode), '局部智能编辑');
+
+    // 2. 只读回顾参考图只包含当时实际提交的输入参考，绝不把自身成品图塞进输入参考里
+    const midRefs = Array.from(ctx.smartReadOnlyReferenceImagesFor(genMidNode)).map(r => r.url);
+    assert.deepEqual(midRefs, ['/assets/raw_sweater.jpg']);
+    assert.equal(midRefs.includes('/output/mid_result.jpg'), false);
+
+    const videoRefs = Array.from(ctx.smartReadOnlyReferenceImagesFor(genVideoNode)).map(r => r.url);
+    assert.deepEqual(videoRefs, ['/output/mid_result.jpg', '/assets/audio_bgm.mp3']);
+    assert.equal(videoRefs.includes('/output/final_video.mp4'), false);
+
+    // 3. 蓝色上游溯源链：点击 n_video_final 时沿上游完整回溯 n_raw -> n_gen_mid -> n_video_final，不误亮旁支 n_sibling
+    const lineageFinal = ctx.computeSmartSelectionLineage(['n_video_final']);
+    assert.equal(lineageFinal.active, true);
+    assert.equal(lineageFinal.upstreamEdgeKeys.has('n_gen_mid->n_video_final'), true);
+    assert.equal(lineageFinal.upstreamEdgeKeys.has('n_raw->n_gen_mid'), true);
+    assert.equal(lineageFinal.upstreamEdgeKeys.has('n_gen_mid->n_sibling'), false);
+    assert.equal(lineageFinal.upstreamNodeIds.has('n_gen_mid'), true);
+    assert.equal(lineageFinal.upstreamNodeIds.has('n_raw'), true);
+    assert.equal(lineageFinal.upstreamNodeIds.has('n_sibling'), false);
+
+    // 4. 点击纯上传参考素材 n_raw 时，下游引用连线高亮，便于一眼看到它被哪些节点使用
+    const lineageRaw = ctx.computeSmartSelectionLineage(['n_raw']);
+    assert.equal(lineageRaw.downstreamEdgeKeys.has('n_raw->n_gen_mid'), true);
+    assert.equal(lineageRaw.upstreamEdgeKeys.size, 0);
+}
+
 function testCanvasReadOnlyContracts() {
     const smartSrc = fs.readFileSync(path.join(__dirname, '../../static/js/smart-canvas.js'), 'utf8');
+    const smartHtml = fs.readFileSync(path.join(__dirname, '../../static/smart-canvas.html'), 'utf8');
     const classicSrc = fs.readFileSync(path.join(__dirname, '../../static/js/canvas.js'), 'utf8');
+    const classicCss = fs.readFileSync(path.join(__dirname, '../../static/css/canvas.css'), 'utf8');
     const shelfSrc = fs.readFileSync(path.join(__dirname, '../../static/js/canvas-asset-shelf.js'), 'utf8');
     const layerNodeSrc = fs.readFileSync(path.join(__dirname, '../../static/js/canvas-layer-node.js'), 'utf8');
     const layerSurfaceSrc = fs.readFileSync(path.join(__dirname, '../../static/js/canvas-layer-surface.js'), 'utf8');
     const cssSrc = fs.readFileSync(path.join(__dirname, '../../static/css/workspace-scope-ui.css'), 'utf8');
 
-    // 智能画布首帧同步、只读节点彻底禁止拖动、点击查看参数学习卡、隐藏 composer、节点悬浮栏参数/复制提示词与编辑/营销/图层入口锁
+    // 智能画布 HTML 结构：原生只读制作栏扩展槽位与锚定图层回放面板
+    for (const marker of ['id="composerReadOnlyMeta"', 'id="roCopyPromptBtn"', 'id="roForkBtn"', 'id="roLayerPanel"']) {
+        assert.ok(smartHtml.includes(marker), `smart-canvas.html 缺少只读回放容器: ${marker}`);
+    }
+
+    // 智能画布首帧同步、节点禁拖、原生 #composer 原地只读回放、蓝色上游溯源连线、图层画板回放与零写入并发保护
     const normalizedSmart = smartSrc.replace(/\r\n/g, '\n');
     for (const marker of [
         '_syncSmartCanvasReadOnlyState(data.enterprise_access);',
         "window.addEventListener('ice-canvas-readonly-change'",
-        'if(isSmartCanvasReadOnly()){\n        composer.classList.remove(\'open\');',
-        "key:'inspect'",
-        "key:'copy-prompt'",
+        "composer.classList.add('open', 'ice-ro-composer');",
+        'function smartNodeHasCreationProcess(node){',
+        'function smartReadOnlyReferenceImagesFor(node){',
+        'function renderSmartReadOnlyLayerPanel(node){',
+        'function highlightSmartReadOnlyLayer(nodeId, layerId){',
+        'function computeSmartSelectionLineage(selectedList){',
+        "isRoUpstream ? 'conn-ro-upstream' : ''",
+        'function persistActiveSmartSettings(){\n    if(typeof window !== \'undefined\' && window.__iceCanvasReadOnly) return;',
+        'function savePromptDraftForCurrent(){\n    if(typeof window !== \'undefined\' && window.__iceCanvasReadOnly) return;',
+        'function rememberRecentSmartSettings(source=settings, node=null){\n    if(typeof window !== \'undefined\' && window.__iceCanvasReadOnly) return;',
+        'const cleanedDetachedInputs = _isRoOpen ? false : cleanupDetachedRunInputRefs();',
+        'target.creationProcess = {',
         'if(isSmartCanvasReadOnly()){\n                if(e.detail >= 2) return;\n                e.preventDefault();\n                e.stopPropagation();\n                roLockedNodePress = {x:e.clientX, y:e.clientY, warned:false};',
-        'function buildSmartReadOnlyInspectorSpec(node){',
-        'syncSmartReadOnlyNodeInspector(selectedNode());',
         'if(isSmartCanvasReadOnly() && mode !== \'preview\') mode = \'preview\';',
         'if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }',
         'if(typeof window !== \'undefined\' && window.__iceCanvasReadOnly){notifySmartReadOnlyEdit();return false;}',
@@ -224,7 +333,7 @@ function testCanvasReadOnlyContracts() {
         'canvasNodeSmartEdit?.close?.(false);',
         'canvasLayerSeparation?.close?.();',
     ]) {
-        assert.ok(normalizedSmart.includes(marker), `smart-canvas.js 缺少只读保护片段: ${marker}`);
+        assert.ok(normalizedSmart.includes(marker), `smart-canvas.js 缺少只读保护/回放片段: ${marker}`);
     }
     const roGateIdx = normalizedSmart.indexOf("if(isSmartCanvasReadOnly()){\n        notifySmartReadOnlyEdit();\n        return;\n    }\n    if(action === 'smart-edit')");
     assert.ok(roGateIdx > 0, 'smart-canvas.js 的 smart-edit/marketing/layers 入口必须位于只读拦截之后');
@@ -240,14 +349,16 @@ function testCanvasReadOnlyContracts() {
     }
     assert.ok(layerSurfaceSrc.includes('root.ondblclick=event=>{if(this.o.canInteract?!this.o.canInteract():this.o.canEdit&&!this.o.canEdit())return;'), 'canvas-layer-surface.js 缺少双击文本只读保护');
 
-    // 普通画布首帧同步、只读节点锁定防拖动、点击查看参数学习卡、表单只读/禁用、连线删除按钮隐藏、防误触运行/划刀/灯箱重跑
+    // 普通画布首帧同步、节点禁拖、蓝色上游溯源连线、表单只读/禁用、并发零任务恢复保护
     const normalizedClassic = classicSrc.replace(/\r\n/g, '\n');
     for (const marker of [
         'if(typeof _syncClassicCanvasReadOnlyState === \'function\') _syncClassicCanvasReadOnlyState(data.enterprise_access);',
         'if(!(typeof window !== \'undefined\' && window.__iceCanvasReadOnly)) await touchCanvasOpened(canvas.id);',
         'roLockedClassicPress = {sx:e.clientX, sy:e.clientY, node, warned:false};',
-        'showClassicReadOnlyNodeInspector(node);',
-        'function buildClassicReadOnlyInspectorSpec(node){',
+        'function computeClassicSelectionLineage(){',
+        "link-ro-upstream",
+        'if(!(typeof window !== \'undefined\' && window.__iceCanvasReadOnly)) resumeCanvasImageTasks();',
+        'const retainedDraft = Boolean(typeof window !== \'undefined\' && window.__iceCanvasReadOnly) ? null : CanvasConflictDraft.read(canvas.id);',
         'if(isClassicCanvasReadOnly()){ dragNode = null; return; }',
         "el.querySelectorAll('textarea').forEach(ta => { ta.readOnly = true; });",
         "el.querySelectorAll('input, select').forEach(ctrl => { ctrl.disabled = true; });",
@@ -258,14 +369,19 @@ function testCanvasReadOnlyContracts() {
     ]) {
         assert.ok(normalizedClassic.includes(marker), `canvas.js 缺少只读保护片段: ${marker}`);
     }
+    assert.ok(classicCss.includes('.link.link-ro-upstream'), 'canvas.css 缺少普通画布蓝色上游连线样式');
 
     // 素材架阻止插入只读画布，保留收藏能力与 requestId HTTP 兼容修复
     const normalizedShelf = shelfSrc.replace(/\r\n/g, '\n');
     assert.ok(normalizedShelf.includes('CanvasTaskQuery.requestId'));
     assert.ok(normalizedShelf.includes("if(window.__iceCanvasReadOnly){notify('当前画布为只读预览，请点击左上角「一键做同款」后再插入素材',true)"));
 
-    // CSS 只读隐藏锁、锁定指针态与只读节点参数学习卡样式
-    assert.ok(cssSrc.includes('html.ice-canvas-readonly #composer'));
+    // CSS 只读保护与即梦风格原生制作栏/图层回放/蓝色溯源样式（不再一刀切隐藏 #composer）
+    assert.equal(cssSrc.includes('html.ice-canvas-readonly #composer,'), false, 'workspace-scope-ui.css 不应再全局隐藏只读态原生 #composer');
+    assert.ok(cssSrc.includes('.composer.ice-ro-composer'));
+    assert.ok(cssSrc.includes('.ro-layer-panel'));
+    assert.ok(cssSrc.includes('.conn-ro-upstream'));
+    assert.ok(cssSrc.includes('.layer-render-item.ice-ro-layer-highlight'));
     assert.ok(cssSrc.includes('html.ice-canvas-readonly #outputRerunBtn'));
     assert.ok(cssSrc.includes('html.ice-canvas-readonly #imageEditApplyBtn'));
     assert.ok(cssSrc.includes('html.ice-canvas-readonly .reference-shelf-insert'));
@@ -273,12 +389,12 @@ function testCanvasReadOnlyContracts() {
     assert.ok(cssSrc.includes('html.ice-canvas-readonly .canvas-layer-separation'));
     assert.ok(cssSrc.includes('html.ice-canvas-readonly .canvas-multi-size'));
     assert.ok(cssSrc.includes('html.ice-canvas-readonly .canvas-image-text'));
-    assert.ok(cssSrc.includes('.ice-ro-inspector'));
     assert.ok(cssSrc.includes('cursor: pointer !important;'));
 }
 
 async function main() {
     await testWorkspaceScopeUiReadOnlyStateAndFetchGuard();
+    testSmartReadOnlyProvenanceAndClassification();
     testCanvasReadOnlyContracts();
     console.log('canvas readonly mode: passed');
 }

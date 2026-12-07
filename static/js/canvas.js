@@ -1,6 +1,6 @@
 let canvasAssetShelf = null;
 function isClassicCanvasReadOnly(){
-    return Boolean(window.__iceCanvasReadOnly);
+    return Boolean(typeof window !== 'undefined' && window.__iceCanvasReadOnly);
 }
 function notifyClassicReadOnlyEdit(customText=''){
     window.WorkspaceScopeUI?.notifyReadOnlyEdit?.(customText);
@@ -2138,7 +2138,7 @@ async function openCanvas(id, skipConflictDraft=false){
         comfyTaskControls.load(canvas.id);
         startCanvasRemotePolling();
         setStatus('Ready');
-        const retainedDraft=CanvasConflictDraft.read(canvas.id);
+        const retainedDraft = Boolean(typeof window !== 'undefined' && window.__iceCanvasReadOnly) ? null : CanvasConflictDraft.read(canvas.id);
         if(retainedDraft && !skipConflictDraft) showCanvasConflict(retainedDraft);
     } catch(e) {
         setStatus(tr('canvas.openFailed'));
@@ -2180,7 +2180,7 @@ function applyRemoteCanvasData(remote){
         selected = new Set([...localSelectedIds].filter(id => nodes.some(node => node.id === id)));
         renderCanvasList();
         render();
-        resumeCanvasImageTasks();
+        if(!(typeof window !== 'undefined' && window.__iceCanvasReadOnly)) resumeCanvasImageTasks();
         comfyTaskControls.load(canvas.id);
         if(currentCanvasTitle) currentCanvasTitle.textContent = canvas.title || tr('canvas.untitled');
         if(currentCanvasTime) currentCanvasTime.textContent = formatCanvasTime(canvas.updated_at || canvas.created_at);
@@ -14605,135 +14605,38 @@ async function importWorkflowFile(file){
         showErrorModal(err.message || '导入工作流失败', '导入工作流');
     }
 }
-// ── 普通画布只读节点生成参数学习卡 ─────────────────────────────────────
-function buildClassicReadOnlyInspectorSpec(node){
-    if(!node) return null;
-    const typeLabels = {
-        prompt:'提示词节点', image:'图片素材节点', generator:'AI 生图节点', video:'AI 视频节点',
-        msgen:'ModelScope 生图', comfy:'ComfyUI 工作流', rh:'RunningHub 节点',
-        llm:'LLM 对话节点', ltxDirector:'LTX 导演节点', output:'输出结果节点',
-        loop:'循环节点', group:'图片分组', promptGroup:'提示词分组'
+// ── 普通画布只读节点锁定与上游溯源链路 ─────────────────────────────────
+function computeClassicSelectionLineage(){
+    const result = {
+        active: Boolean(typeof window !== 'undefined' && window.__iceCanvasReadOnly && selected.size > 0),
+        upstreamConnIds: new Set(),
+        downstreamConnIds: new Set(),
+        upstreamNodeIds: new Set()
     };
-    const ratioMap = {
-        square:'1:1', portrait:'2:3', landscape:'3:2', portrait43:'3:4', landscape43:'4:3',
-        story:'9:16', wide:'16:9', ultrawide:'21:9', ultratall:'9:21', auto:'自动'
-    };
-    const params = [];
-    const prompts = [];
-    const extraParams = [];
-    const refs = [];
-    const seenUrls = new Set();
-    const pushRef = (url, name, role) => {
-        const clean = String(url || '').trim();
-        if(!clean || seenUrls.has(clean)) return;
-        seenUrls.add(clean);
-        refs.push({
-            url: clean,
-            thumbUrl: typeof canvasDisplayMediaUrl === 'function' ? canvasDisplayMediaUrl(clean, name || '') : clean,
-            name: name || '参考图',
-            role: role || `参考图 ${refs.length + 1}`
-        });
-    };
-    const providerLabel = (pid) => {
-        const p = (apiProviders || []).find(item => item && item.id === pid);
-        return p?.name || pid || '';
-    };
-
-    const kindLabel = typeLabels[node.type] || '画布节点';
-    const title = node.title || node.name || kindLabel;
-    let subtitle = '';
-    let emptyPromptHint = '';
-
-    if(node.type === 'prompt'){
-        if(String(node.text || '').trim()) prompts.push({label:'提示词内容', text:String(node.text).trim()});
-        else emptyPromptHint = '该提示词节点当前无正文内容。';
-    } else if(node.type === 'image'){
-        if(node.name) params.push({label:'文件名', value:node.name});
-        if(node.mediaKind) params.push({label:'媒体类型', value:node.mediaKind});
-        if(node.url) pushRef(node.url, node.name || '图片', '节点素材');
-        emptyPromptHint = '该节点为参考素材节点，用于向下游生图/视频节点提供参考输入。';
-    } else if(node.type === 'output'){
-        const items = Array.isArray(node.images) ? node.images : [];
-        params.push({label:'输出结果数', value:`${items.length} 项`});
-        const latest = [...items].reverse().find(it => it && typeof it === 'object' && (it.run || it.meta)) || items[items.length - 1];
-        const run = latest?.run || latest?.meta?.run || null;
-        const meta = latest?.meta || latest || null;
-        if(run){
-            if(run.provider_id || run.apiProvider) params.push({label:'渠道', value:providerLabel(run.provider_id || run.apiProvider)});
-            if(run.model) params.push({label:'模型', value:run.model});
-            if(run.ratio) params.push({label:'比例', value:ratioMap[run.ratio] || run.ratio});
-            if(run.resolution) params.push({label:'分辨率', value:String(run.resolution).toUpperCase()});
-            if(run.size) params.push({label:'尺寸', value:run.size});
-            if(run.duration) params.push({label:'时长', value:`${run.duration} 秒`});
-            if(run.prompt) prompts.push({label:'实际生成提示词', text:String(run.prompt).trim()});
-            (Array.isArray(run.refs) ? run.refs : []).forEach((r, idx) => {
-                if(r?.url) pushRef(r.url, r.name || `输入图 ${idx + 1}`, r.role === 'first_frame' ? '首帧' : r.role === 'last_frame' ? '尾帧' : `参考图 ${idx + 1}`);
-            });
-        }
-        if(meta?.runMs) subtitle = `耗时 ${(Number(meta.runMs) / 1000).toFixed(1)}s`;
-        if(!prompts.length) emptyPromptHint = '双击输出结果中的任意图片可在灯箱中查看原图与对比输入图。';
-    } else {
-        if(node.apiProvider || node.provider_id) params.push({label:'渠道', value:providerLabel(node.apiProvider || node.provider_id)});
-        if(node.model) params.push({label:'模型', value:node.model});
-        if(node.videoChannel) params.push({label:'视频通道', value:node.videoChannel});
-        if(node.ratio) params.push({label:'画幅比例', value:ratioMap[node.ratio] || node.ratio});
-        if(node.resolution) params.push({label:'分辨率', value:String(node.resolution).toUpperCase()});
-        if(node.quality && node.quality !== 'auto') params.push({label:'画质', value:node.quality});
-        if(node.duration) params.push({label:'视频时长', value:`${node.duration} 秒`});
-        if(node.count && Number(node.count) > 1) params.push({label:'生成数量', value:`${node.count} 张`});
-        if(node.comfyWorkflow) params.push({label:'ComfyUI 工作流', value:node.comfyWorkflow});
-        if(node.comfyParams && typeof node.comfyParams === 'object'){
-            Object.entries(node.comfyParams).forEach(([k, v]) => {
-                if(v !== undefined && v !== null && String(v).trim() !== ''){
-                    extraParams.push({label:k, value:typeof v === 'object' ? JSON.stringify(v) : String(v)});
+    if(!result.active) return result;
+    const queue = [...selected];
+    const visited = new Set(queue);
+    while(queue.length){
+        const cur = queue.shift();
+        connections.forEach(c => {
+            if(!c || !c.from || !c.to) return;
+            if(c.to === cur){
+                result.upstreamConnIds.add(c.id);
+                if(!selected.has(c.from)) result.upstreamNodeIds.add(c.from);
+                if(!visited.has(c.from)){
+                    visited.add(c.from);
+                    queue.push(c.from);
                 }
-            });
-        }
-        if(node.rhConfigKey) params.push({label:'RunningHub 配置', value:node.rhConfigKey});
-        if(node.rhParams && typeof node.rhParams === 'object'){
-            Object.entries(node.rhParams).forEach(([k, v]) => {
-                if(v !== undefined && v !== null && String(v).trim() !== ''){
-                    extraParams.push({label:k, value:typeof v === 'object' ? JSON.stringify(v) : String(v)});
-                }
-            });
-        }
-        if(node.systemPrompt) prompts.push({label:'系统提示词', text:String(node.systemPrompt).trim()});
-        if(node.instruction) prompts.push({label:'执行指令', text:String(node.instruction).trim()});
-    }
-
-    // 汇总上游连入的提示词与参考图
-    if(typeof generatorSources === 'function' && node.type !== 'prompt'){
-        try {
-            const srcs = generatorSources(node) || [];
-            const upPrompt = srcs.map(s => s?.prompt).filter(Boolean).join('\n\n').trim();
-            if(upPrompt && !prompts.some(p => p.text === upPrompt)){
-                prompts.push({label:'上游输入提示词', text:upPrompt});
             }
-            srcs.flatMap(s => s?.refs || []).forEach((r, idx) => {
-                if(r?.url) pushRef(r.url, r.name || `上游参考图 ${idx + 1}`, '上游输入');
-            });
-        } catch(_) {}
+        });
     }
-
-    return {
-        nodeId: node.id,
-        kindLabel,
-        title,
-        subtitle,
-        params,
-        prompts,
-        refs,
-        extraParams,
-        emptyPromptHint,
-        onPreviewRef: (ref) => {
-            if(ref?.url && typeof openOutputLightbox === 'function') openOutputLightbox(ref.url, node);
+    connections.forEach(c => {
+        if(!c || !c.from || !c.to) return;
+        if(selected.has(c.from) && !result.upstreamConnIds.has(c.id)){
+            result.downstreamConnIds.add(c.id);
         }
-    };
-}
-function showClassicReadOnlyNodeInspector(node){
-    if(!isClassicCanvasReadOnly() || !window.WorkspaceScopeUI?.showReadOnlyNodeInspector) return;
-    const spec = buildClassicReadOnlyInspectorSpec(node);
-    if(spec) window.WorkspaceScopeUI.showReadOnlyNodeInspector(spec);
+    });
+    return result;
 }
 
 let roLockedClassicPress = null;
@@ -14759,7 +14662,6 @@ function startNodeDrag(e, node){
                 selected.clear();
                 selected.add(node.id);
                 refreshSelectionVisuals();
-                showClassicReadOnlyNodeInspector(node);
             }
         };
         return;
@@ -15235,8 +15137,18 @@ function renderLinks(){
         if(!canResolvePort(c.from) || !canResolvePort(c.to)) return;
         segments.push({c, a:portPoint(c.from, 'out'), b:portPoint(c.to, 'in')});
     });
-    segments.forEach(({c, a, b}) => {
-        const relClass = isConnectionSelected(c) ? ' link-active' : '';
+    const lineage = computeClassicSelectionLineage();
+    const ordered = segments.map(({c, a, b}) => {
+        const isUp = lineage.active && lineage.upstreamConnIds.has(c.id);
+        const isDown = lineage.active && !isUp && lineage.downstreamConnIds.has(c.id);
+        const isDim = lineage.active && !isUp && !isDown;
+        const priority = isUp ? 2 : isDown ? 1 : 0;
+        const relClass = lineage.active
+            ? (isUp ? ' link-ro-upstream' : isDown ? ' link-ro-downstream' : isDim ? ' link-ro-dim' : '')
+            : (isConnectionSelected(c) ? ' link-active' : '');
+        return {c, a, b, priority, relClass};
+    }).sort((x, y) => x.priority - y.priority);
+    ordered.forEach(({c, a, b, relClass}) => {
         linksEl.appendChild(pathEl(a.x, a.y, b.x, b.y, `link${relClass}`));
         if(!isClassicCanvasReadOnly()) linkControlsEl.appendChild(linkDeleteButton(c, a, b));
         linksEl.appendChild(linkHitEl(a.x, a.y, b.x, b.y, c.id));
@@ -15320,8 +15232,10 @@ function isConnectionSelected(connection){
     return selected.has(connection.from) || selected.has(connection.to);
 }
 function refreshSelectionVisuals(){
+    const lineage = computeClassicSelectionLineage();
     nodesEl.querySelectorAll('.node').forEach(el => {
         el.classList.toggle('selected', selected.has(el.dataset.id));
+        el.classList.toggle('ro-upstream-source', lineage.active && lineage.upstreamNodeIds.has(el.dataset.id));
     });
     syncCanvasSelectedImageResolution(nodesEl);
     renderLinks();
