@@ -1,5 +1,25 @@
 # 产品集成修复：供应商图像适配、个人模型与企业入口
 
+<a id="workspace-v5-cover-sync-and-v6-v22-20261208"></a>
+## 2026-12-08 三层空间 v5 封面共图授权回归窄范围修复与 v6 设计 v2.2 修订
+
+**状态：三层空间 v5 记为「部分可用」；v6 记为「未开始」。** 本轮仅在本地集成分支 `feat/integrate-workspace-v5-pr219`（基于 `46932ad`）针对 Codex 本机复验指出的两项具体问题做窄范围修复、复验并打包交回，未推送 GitHub、未合并 `main`、未改动 `VERSION`（`2026.11.3`）、未发布正式版、未触碰生产数据、未触发付费模型调用。
+
+1. **问题 1（公共画布正文图同时用作封面，清空封面误撤正文图访问权）**：
+   - **根因**：`e314524` 中 `enterprise/workspace_api.py` 的 `set_canvas_cover` 仅以 `{old_cover_url}` 与 `{cover_url}` 做差量回收，未聚合整张画布正文仍有效的媒体引用；当正文图片同时被设为 `enterprise_cover_url` 并公开后，公开克隆按集合去重仅授予 `ref_count=1`，随后清空或替换封面会将该图片误判为移除并把 `ref_count` 减至 `0`，导致同部门／全公司成员看到裂图。
+   - **窄范围修复**：在 `enterprise/workspace_api.py` 统一新增 `_extract_canvas_media_urls(doc)`（委托 `enterprise.interceptors._extract_local_resource_urls` 做查询串、URL 编码与 Comfy 文件字段规范化，并排除 `logs`、`active_tasks`、`pending_tasks` 瞬态键）；`clone_canvas_snapshot` 与 `set_canvas_cover` 统一使用整张画布有效引用集合，`set_canvas_cover` 在 `document_lock` 内计算修改封面**前后整张画布**的媒体集合并调用 `ws_scope.sync_resource_scope_diff`。
+   - **先红后绿验证**：在 `enterprise/tests/test_workspace_scope_v5.py` 新增 `test_public_canvas_cover_changes_sync_whole_canvas_media_grants`，改前在 Python `3.14.6` 下精确复现失败（`AssertionError: assert 0 == 1`，清空共图封面后 `ref_count` 被误减至 `0`）；改后全部场景通过——涵盖部门与公司公共画布共图清封面、query 变体共图、smart-group `runs` 产物共图、替换外部封面（正文→Z→重复 Z→W→回正文→外链）、叠加第二公共对象后重复清空幂等性、瞬态 `logs` 不误保旧封面、物理文件完好保留。
+2. **问题 2（v6 设计 v2.2：明确「画布已写入后」取消规则并持久化取消意图）**：
+   - 在架构设计文档（v2.2，§3.2、§3.2.1、§3.3 DDL、§5.3、§5.3.1、§6 E4）引入持久化不可逆提交屏障状态 **`finalizing`** 与独立取消意图列 **`cancel_requested_at` / `cancel_requested_by`**，并加表级 `CHECK (NOT (status IN ('finalizing', 'completed') AND cancel_requested_at IS NOT NULL))`；
+   - 写画布 JSON 前须在 `BEGIN IMMEDIATE` 原子完成 `committing → finalizing`（条件 `cancel_requested_at IS NULL`），并移除原 v2.1 中“写完画布后、提交 SQLite 前再响应取消”的矛盾检查点；
+   - 跨过 `finalizing` 屏障（含画布正在写盘与已写入、尚未标 `completed` 窗口）后，`DELETE` 取消一律返回 `409`（`ARCHIVE_IMPORT_FINALIZING_NON_CANCELLABLE` 或 `ARCHIVE_IMPORT_ALREADY_COMPLETED`），绝不先报告取消、重启后又完成；
+   - 崩溃重启扫描严禁把 `cancelling` 覆写为 `interrupted` 丢意图：`cancelling`（`cancel_requested_at IS NOT NULL`）直接清暂存并收敛为 `aborted`；仅 `finalizing`（`cancel_requested_at IS NULL`）且固定路径画布已原子落盘时走 Finalize-Only 收敛 `completed`（若崩溃在 `os.replace` 前则降级 `interrupted` 允许重试或取消）。
+3. **Python `3.14.6` 复验汇总**：
+   - `tools/check_development_runtime.py`：`Release-aligned development runtime: OK`；
+   - `tools/check_docs.py`：`ok: true`（0 错误）；
+   - v6 v2.2 `archive_import_sessions` DDL 内存 SQLite 校验：表级 `CHECK` 约束成功拦截携带 `cancel_requested_at` 的会话向 `finalizing` / `completed` 跃迁；
+   - 四批共 **348/348 项 Python `3.14.6` 测试全部通过（0 失败）**：运行时与文档 `22/22`、三层空间与角色隔离 `49/49`（含新增共图清封面综合测试）、安装升级与恢复 `175/175`、网关边界与 PR #219 兼容 `102/102`。
+
 <a id="workspace-v5-codex-review-fixes-20261207"></a>
 ## 2026-12-07 三层空间 v5 复核修复、正式安装升级接线、隔离浏览器验收与 v6 设计修订
 

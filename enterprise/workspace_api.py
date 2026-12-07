@@ -42,19 +42,30 @@ _TRANSIENT_NODE_KEYS = frozenset({
 })
 
 
+_CANVAS_NON_MEDIA_ROOT_KEYS = frozenset({
+    "logs",
+    "active_tasks",
+    "pending_tasks",
+})
+
+
 def _extract_media_urls_from_obj(value: Any, found: set[str] | None = None) -> set[str]:
-    found = found if found is not None else set()
-    if isinstance(value, str):
-        text = value.strip()
-        if text.startswith(("/assets/input/", "/assets/output/", "/assets/uploads/", "/assets/library/", "/output/")):
-            found.add(text.split("?", 1)[0].split("#", 1)[0])
-    elif isinstance(value, Mapping):
-        for child in value.values():
-            _extract_media_urls_from_obj(child, found)
-    elif isinstance(value, list):
-        for child in value:
-            _extract_media_urls_from_obj(child, found)
-    return found
+    """递归提取对象内全部受保护本地媒体 URL（统一规范化查询串、编码及 Comfy 文件引用）。"""
+    from enterprise.interceptors import _extract_local_resource_urls
+
+    return _extract_local_resource_urls(value, found)
+
+
+def _extract_canvas_media_urls(canvas_doc: Mapping[str, Any] | None) -> set[str]:
+    """提取整张画布当前全部有效的受保护本地媒体引用（含正文节点、运行产物与自定义封面，排除瞬态日志/任务键）。"""
+    if not isinstance(canvas_doc, Mapping):
+        return set()
+    effective_doc = {
+        key: val
+        for key, val in canvas_doc.items()
+        if key not in _CANVAS_NON_MEDIA_ROOT_KEYS
+    }
+    return _extract_media_urls_from_obj(effective_doc)
 
 
 def _strip_ephemeral_canvas_state(canvas_data: dict[str, Any]) -> dict[str, Any]:
@@ -519,7 +530,7 @@ def create_router() -> APIRouter:
                 source_canvas_id=cid,
             )
 
-            media_urls = _extract_media_urls_from_obj(cloned)
+            media_urls = _extract_canvas_media_urls(cloned)
             if media_urls:
                 if target_scope in {"department", "company"}:
                     ws_scope.sync_resource_scope_diff(set(), media_urls, target_scope, department_id=target_dept, granted_by=actor.user_id)
@@ -572,7 +583,7 @@ def create_router() -> APIRouter:
         body = await _json_body(request)
 
         def _run():
-            from enterprise.interceptors import can_access_resource
+            from enterprise.interceptors import can_access_resource, normalize_resource_url
 
             actor = ws_scope.resolve_actor_context(principal)
             meta = ws_scope.get_canvas_scope(cid)
@@ -585,15 +596,14 @@ def create_router() -> APIRouter:
             if cover_url:
                 if len(cover_url) > 500 or scope_filters._normalize_preview_media(cover_url) is None:
                     raise HTTPException(400, "封面地址格式无效")
-                if cover_url.startswith(("/assets/", "/output/")):
-                    if not can_access_resource(principal, cover_url):
-                        raise HTTPException(403, "无权限引用该封面资源")
+                norm_cover = normalize_resource_url(cover_url)
+                if norm_cover and not can_access_resource(principal, norm_cover):
+                    raise HTTPException(403, "无权限引用该封面资源")
 
             canvas_file = _canvas_dir() / f"{cid}.json"
             if not canvas_file.is_file():
                 raise HTTPException(404, "画布文件不存在")
 
-            old_cover_url = ""
             with document_lock(canvas_file):
                 try:
                     doc = read_json(canvas_file)
@@ -601,24 +611,25 @@ def create_router() -> APIRouter:
                     raise HTTPException(503, "画布暂不可读") from None
                 if not isinstance(doc, dict):
                     raise HTTPException(503, "画布格式无效")
-                old_cover_url = str(doc.get("enterprise_cover_url") or "").strip()
+                # 按整张画布有效媒体集合（正文 + 自定义封面）做前后差量同步，
+                # 确保正文图片与封面共图时，清空或替换封面不会误撤正文图片的访问授权。
+                old_media_urls = _extract_canvas_media_urls(doc)
                 if cover_url:
                     doc["enterprise_cover_url"] = cover_url
                 else:
                     doc.pop("enterprise_cover_url", None)
+                new_media_urls = _extract_canvas_media_urls(doc)
                 # 刻意保持 doc["updated_at"] 不变，避免正在编辑同一画布的窗口保存时触发 409 版本冲突
                 atomic_write_json(canvas_file, doc, create_parent=True)
 
-            if meta.scope in {"department", "company"}:
-                old_cover_set = {old_cover_url} if old_cover_url.startswith(("/assets/", "/output/")) else set()
-                new_cover_set = {cover_url} if cover_url.startswith(("/assets/", "/output/")) else set()
-                ws_scope.sync_resource_scope_diff(
-                    old_cover_set,
-                    new_cover_set,
-                    meta.scope,
-                    department_id=meta.department_id,
-                    granted_by=actor.user_id,
-                )
+                if meta.scope in {"department", "company"}:
+                    ws_scope.sync_resource_scope_diff(
+                        old_media_urls,
+                        new_media_urls,
+                        meta.scope,
+                        department_id=meta.department_id,
+                        granted_by=actor.user_id,
+                    )
 
             preview = scope_filters._extract_canvas_preview_from_doc(doc)
             ws_scope.audit_workspace_action(actor, "canvas_cover_updated", {

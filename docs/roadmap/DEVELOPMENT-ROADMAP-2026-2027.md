@@ -1,6 +1,10 @@
 # Infinite Canvas Enterprise 开发路线图（2026–2027）
 
-更新时间：2026-12-07
+更新时间：2026-12-08
+
+**2026-12-08 三层空间 v5 封面共图授权回归修复完成（仍记为「部分可用」），Schema v6 完成 v2.2 取消屏障与取消意图持久化修订（记为「未开始」）。**
+- **WS-v5（状态：部分可用；待 Codex 复核本轮窄范围交接包及后续正式合流发版）**：在 `46932ad` 基础上修复公共画布「正文图片同时用作封面，公开后再清空封面误撤正文图访问权」回归——`enterprise/workspace_api.py` 统一按整张画布有效本地媒体集合（排除瞬态 `logs`/`active_tasks`/`pending_tasks`）在 `document_lock` 内执行前后差量授权同步，并补测共图清封面、query 变体、smart-group 产物、替换封面与重复清空全场景；Python `3.14.6` 共 **348/348 项测试通过**。详见[本轮窄范围修复记录](../ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#workspace-v5-cover-sync-and-v6-v22-20261208)。
+- **MEDIA-CAS-v6（状态：未开始；修订版 v2.2 设计待 Codex 复核）**：补清「画布已写入后」的取消规则与取消意图保留——在写画布 JSON 前引入持久化不可逆提交屏障 `committing → finalizing`（条件 `cancel_requested_at IS NULL`）与表级 `CHECK` 互斥约束，进入 `finalizing` 及画布已写入后 `DELETE` 一律返回 `409`（杜绝先报告取消、重启后又完成），崩溃恢复保留 `cancel_requested_at` 不将 `cancelling` 覆写为 `interrupted` 丢意图，确保 `cancelling` 崩溃后确定性收敛为 `aborted`。其余既定方向（共享媒体模块、完整导出、站内引用、旧 ZIP 兼容、`8 GiB`/`12 GiB` 默认动态上限与 `4.83 GB` 大包实测、本批不增抢救性部分导出）保持不变。
 
 **2026-12-07 三层空间 v5 复核修复与 Python 3.14.6 复验完成（记为「部分可用」），Schema v6 媒体去重与大画布流式归档完成 v2.1 设计修订（记为「未开始」）。**
 - **WS-v5（状态：部分可用；待 Codex 复核交付包与正式合流发版）**：在集成分支 `feat/integrate-workspace-v5-pr219` 保留 Codex `e28c074` 全部营销、图层与视频能力的基础上，完成个人角色副本独立持久授权、公共角色差量幂等授权与物理留存分离、智能画布历史输入快照冻结与缺失回退推断标记、以及 `fresh_install`／`ops/update/mvp`／`install_upgrade`／`release_builder_v2`／`check_development_runtime` 统一对齐 Schema v5 注册表。项目固定 Python 3.14.6 复验 347 项测试、66 项独立前端单测及隔离浏览器五角色实测全部通过，原 PR #219 功能未受损。详细证据见[本轮集成记录](../ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#workspace-v5-codex-review-fixes-20261207)。

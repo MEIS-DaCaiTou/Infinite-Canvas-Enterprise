@@ -979,3 +979,306 @@ def test_public_character_save_and_revoke_uses_idempotent_diff_grants(env_v5):
     assert interceptors.can_access_resource(u_d, img_extra) is False
     assert interceptors.can_access_resource(u["b"], img_extra) is True
     assert b_copy["id"] in {row["id"] for row in chars.list(u["b"])}
+
+
+def test_public_canvas_cover_changes_sync_whole_canvas_media_grants(env_v5):
+    """复现并验证公共画布封面共图、替换封面与重复清空按整张画布有效引用差量同步授权。"""
+    data_root = env_v5["data_root"]
+    u = env_v5["users"]
+    canvases_dir = data_root / "canvases"
+
+    img_body_shared = "/assets/output/canvas_shared_body_cover.png"
+    img_body_run = "/assets/output/canvas_smart_run_cover.png"
+    img_ext_z = "/assets/output/canvas_ext_cover_z.png"
+    img_ext_w = "/assets/output/canvas_ext_cover_w.png"
+    img_comp_body = "/assets/output/canvas_company_body_cover.png"
+    img_comp_ext = "/assets/output/canvas_company_ext_cover.png"
+
+    edb.record_resource_owners("u_a", [img_body_shared, img_body_run], "test")
+    edb.record_resource_owners("u_mgr", [img_ext_z, img_ext_w], "test")
+    edb.record_resource_owners("u_sys", [img_comp_body, img_comp_ext], "test")
+
+    # 准备物理文件，验证授权回收绝不删除物理文件
+    phys_dir = edb.PATH_ROOTS.UPLOAD_ROOT / "assets" / "output"
+    phys_dir.mkdir(parents=True, exist_ok=True)
+    phys_shared = phys_dir / "canvas_shared_body_cover.png"
+    phys_ext_z = phys_dir / "canvas_ext_cover_z.png"
+    phys_shared.write_bytes(b"PNG-SHARED-BODY-COVER")
+    phys_ext_z.write_bytes(b"PNG-EXT-COVER-Z")
+
+    # 1. 作者 A 准备私有画布：正文节点同时包含普通图片与 smart-group runs 产物，且直接以正文图片作为自定义封面
+    (canvases_dir / "canvas_a_shared_cover.json").write_text(
+        json.dumps(
+            {
+                "id": "canvas_a_shared_cover",
+                "title": "正文图作封面画布",
+                "kind": "smart",
+                "project": "default",
+                "updated_at": 1796500001000,
+                "enterprise_cover_url": img_body_shared,
+                "nodes": [
+                    {"id": "n_img", "type": "image", "url": img_body_shared},
+                    {
+                        "id": "n_group",
+                        "type": "smart-group",
+                        "runs": [{"outputs": [{"url": img_body_run}]}],
+                    },
+                ],
+                # 瞬态日志中出现未在正文使用的图片路径，不应被当成有效引用
+                "logs": [{"msg": f"old log {img_ext_z}"}],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    ws_scope.set_canvas_scope("canvas_a_shared_cover", scope="personal", owner_user_id="u_a")
+
+    # 2. 系统管理员准备用于全公司公开的画布（正文图片同时用作封面）
+    (canvases_dir / "canvas_sys_company_src.json").write_text(
+        json.dumps(
+            {
+                "id": "canvas_sys_company_src",
+                "title": "公司共图封面画布",
+                "kind": "classic",
+                "project": "default",
+                "updated_at": 1796500002000,
+                "enterprise_cover_url": img_comp_body,
+                "nodes": [{"id": "n_c1", "type": "image", "url": img_comp_body}],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    ws_scope.set_canvas_scope("canvas_sys_company_src", scope="personal", owner_user_id="u_sys")
+
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def _auth(request: Request, call_next):
+        request.state.user = u.get(request.headers.get("x-test-user"))
+        return await call_next(request)
+
+    app.include_router(create_workspace_router(), prefix="/enterprise")
+
+    async def _flow():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            # ── 场景 A：部门公共画布「正文图同时用作封面」公开后再清空封面，不得误撤正文图访问权 ──
+            r_pub = await client.post(
+                "/enterprise/api/workspace/canvases/canvas_a_shared_cover/clone",
+                headers={"x-test-user": "a"},
+                json={"target_scope": "department", "target_department_id": "dept_design"},
+            )
+            assert r_pub.status_code == 200, r_pub.text
+            dept_cid = r_pub.json()["canvas"]["id"]
+
+            assert ws_scope.resource_public_ref_count(img_body_shared) == 1
+            assert ws_scope.resource_public_ref_count(img_body_run) == 1
+            assert interceptors.can_access_resource(u["b"], img_body_shared) is True
+            assert interceptors.can_access_resource(u["c"], img_body_shared) is False
+
+            # 清空封面：正文仍引用 img_body_shared，引用计数必须保持 1，成员 B 仍可读（不裂图）
+            r_clear1 = await client.post(
+                f"/enterprise/api/workspace/canvases/{dept_cid}/cover",
+                headers={"x-test-user": "mgr"},
+                json={"cover_url": ""},
+            )
+            assert r_clear1.status_code == 200, r_clear1.text
+            assert r_clear1.json()["has_custom_cover"] is False
+            assert ws_scope.resource_public_ref_count(img_body_shared) == 1
+            assert interceptors.can_access_resource(u["b"], img_body_shared) is True
+            assert interceptors.can_access_resource(u["c"], img_body_shared) is False
+
+            # ── 场景 B：重复清空封面保持幂等，不误减引用计数 ──
+            for _ in range(2):
+                r_clear_again = await client.post(
+                    f"/enterprise/api/workspace/canvases/{dept_cid}/cover",
+                    headers={"x-test-user": "mgr"},
+                    json={"cover_url": ""},
+                )
+                assert r_clear_again.status_code == 200
+            assert ws_scope.resource_public_ref_count(img_body_shared) == 1
+            assert interceptors.can_access_resource(u["b"], img_body_shared) is True
+
+            # ── 场景 C：将正文图（含 query 变体与 smart-group 产物图）重新设为封面再清空，不累加也不误撤 ──
+            r_set_query = await client.post(
+                f"/enterprise/api/workspace/canvases/{dept_cid}/cover",
+                headers={"x-test-user": "mgr"},
+                json={"cover_url": f"{img_body_shared}?v=2"},
+            )
+            assert r_set_query.status_code == 200
+            assert ws_scope.resource_public_ref_count(img_body_shared) == 1
+
+            r_set_run = await client.post(
+                f"/enterprise/api/workspace/canvases/{dept_cid}/cover",
+                headers={"x-test-user": "mgr"},
+                json={"cover_url": img_body_run},
+            )
+            assert r_set_run.status_code == 200
+            assert ws_scope.resource_public_ref_count(img_body_shared) == 1
+            assert ws_scope.resource_public_ref_count(img_body_run) == 1
+
+            r_clear_run = await client.post(
+                f"/enterprise/api/workspace/canvases/{dept_cid}/cover",
+                headers={"x-test-user": "mgr"},
+                json={"cover_url": ""},
+            )
+            assert r_clear_run.status_code == 200
+            assert ws_scope.resource_public_ref_count(img_body_run) == 1
+            assert interceptors.can_access_resource(u["b"], img_body_run) is True
+
+            # ── 场景 D：替换非正文外部封面（正文图 -> Z -> 重复 Z -> W -> 换回正文图 -> Z -> 重复清空） ──
+            r_set_z = await client.post(
+                f"/enterprise/api/workspace/canvases/{dept_cid}/cover",
+                headers={"x-test-user": "mgr"},
+                json={"cover_url": img_ext_z},
+            )
+            assert r_set_z.status_code == 200
+            assert ws_scope.resource_public_ref_count(img_body_shared) == 1
+            assert ws_scope.resource_public_ref_count(img_ext_z) == 1
+            assert interceptors.can_access_resource(u["b"], img_ext_z) is True
+            assert interceptors.can_access_resource(u["c"], img_ext_z) is False
+
+            # 重复设置同一外部封面不累加
+            r_set_z_dup = await client.post(
+                f"/enterprise/api/workspace/canvases/{dept_cid}/cover",
+                headers={"x-test-user": "mgr"},
+                json={"cover_url": img_ext_z},
+            )
+            assert r_set_z_dup.status_code == 200
+            assert ws_scope.resource_public_ref_count(img_ext_z) == 1
+
+            # 替换外部封面 Z -> 另一外部封面 W：Z 应回收，W 应授权，正文图保持 1
+            r_set_w = await client.post(
+                f"/enterprise/api/workspace/canvases/{dept_cid}/cover",
+                headers={"x-test-user": "mgr"},
+                json={"cover_url": img_ext_w},
+            )
+            assert r_set_w.status_code == 200
+            assert ws_scope.resource_public_ref_count(img_body_shared) == 1
+            assert ws_scope.resource_public_ref_count(img_ext_z) == 0
+            assert ws_scope.resource_public_ref_count(img_ext_w) == 1
+            assert interceptors.can_access_resource(u["b"], img_ext_z) is False
+            assert interceptors.can_access_resource(u["b"], img_ext_w) is True
+
+            # 将外部封面 W 换回正文图片：W 应回收，正文图保持 1（不累加）
+            r_back_body = await client.post(
+                f"/enterprise/api/workspace/canvases/{dept_cid}/cover",
+                headers={"x-test-user": "mgr"},
+                json={"cover_url": img_body_shared},
+            )
+            assert r_back_body.status_code == 200
+            assert ws_scope.resource_public_ref_count(img_body_shared) == 1
+            assert ws_scope.resource_public_ref_count(img_ext_w) == 0
+            assert interceptors.can_access_resource(u["b"], img_ext_w) is False
+            assert interceptors.can_access_resource(u["b"], img_body_shared) is True
+
+            # 重新设为外部封面 Z，并叠加另一公共对象对 Z 的独立引用（ref_count=2），随后重复清空两次：
+            # 第一次清空降为 1，第二次重复清空必须保持 1，不得误扣其他公共对象的引用计数
+            assert (
+                await client.post(
+                    f"/enterprise/api/workspace/canvases/{dept_cid}/cover",
+                    headers={"x-test-user": "mgr"},
+                    json={"cover_url": img_ext_z},
+                )
+            ).status_code == 200
+            ws_scope.sync_resource_scope_diff(set(), {img_ext_z}, "department", department_id="dept_design", granted_by="u_mgr")
+            assert ws_scope.resource_public_ref_count(img_ext_z) == 2
+
+            assert (
+                await client.post(
+                    f"/enterprise/api/workspace/canvases/{dept_cid}/cover",
+                    headers={"x-test-user": "mgr"},
+                    json={"cover_url": ""},
+                )
+            ).status_code == 200
+            assert ws_scope.resource_public_ref_count(img_ext_z) == 1
+            assert interceptors.can_access_resource(u["b"], img_ext_z) is True
+
+            assert (
+                await client.post(
+                    f"/enterprise/api/workspace/canvases/{dept_cid}/cover",
+                    headers={"x-test-user": "mgr"},
+                    json={"cover_url": ""},
+                )
+            ).status_code == 200
+            assert ws_scope.resource_public_ref_count(img_ext_z) == 1
+
+            # 另一公共对象也撤下后 Z 才归零，且物理文件完整保留
+            ws_scope.sync_resource_scope_diff({img_ext_z}, set(), "department", department_id="dept_design")
+            assert ws_scope.resource_public_ref_count(img_ext_z) == 0
+            assert interceptors.can_access_resource(u["b"], img_ext_z) is False
+            assert phys_shared.is_file() and phys_ext_z.is_file()
+
+            # 即使画布 JSON 中残留未剥离的瞬态 logs 引用了 img_ext_z，设为外部封面后再替换为外链封面，仍应正确回收 img_ext_z
+            dept_canvas_path = canvases_dir / f"{dept_cid}.json"
+            raw_dept_doc = json.loads(dept_canvas_path.read_text(encoding="utf-8"))
+            raw_dept_doc["logs"] = [{"msg": img_ext_z, "url": img_ext_z}]
+            dept_canvas_path.write_text(json.dumps(raw_dept_doc, ensure_ascii=False), encoding="utf-8")
+            assert (
+                await client.post(
+                    f"/enterprise/api/workspace/canvases/{dept_cid}/cover",
+                    headers={"x-test-user": "mgr"},
+                    json={"cover_url": img_ext_z},
+                )
+            ).status_code == 200
+            assert ws_scope.resource_public_ref_count(img_ext_z) == 1
+            assert (
+                await client.post(
+                    f"/enterprise/api/workspace/canvases/{dept_cid}/cover",
+                    headers={"x-test-user": "mgr"},
+                    json={"cover_url": "https://cdn.example.com/public-cover.png"},
+                )
+            ).status_code == 200
+            assert ws_scope.resource_public_ref_count(img_ext_z) == 0
+            assert interceptors.can_access_resource(u["b"], img_ext_z) is False
+            assert ws_scope.resource_public_ref_count(img_body_shared) == 1
+            assert interceptors.can_access_resource(u["b"], img_body_shared) is True
+
+            # ── 场景 E：全公司公共画布同样遵守整张画布有效引用差量授权 ──
+            r_pub_comp = await client.post(
+                "/enterprise/api/workspace/canvases/canvas_sys_company_src/clone",
+                headers={"x-test-user": "sys"},
+                json={"target_scope": "company"},
+            )
+            assert r_pub_comp.status_code == 200, r_pub_comp.text
+            comp_cid = r_pub_comp.json()["canvas"]["id"]
+            assert ws_scope.resource_public_ref_count(img_comp_body) == 1
+            assert interceptors.can_access_resource(u["b"], img_comp_body) is True
+            assert interceptors.can_access_resource(u["c"], img_comp_body) is True
+
+            # 清空与正文共图的公司画布封面 -> 不误撤，所有成员仍可读
+            r_comp_clear = await client.post(
+                f"/enterprise/api/workspace/canvases/{comp_cid}/cover",
+                headers={"x-test-user": "sys"},
+                json={"cover_url": ""},
+            )
+            assert r_comp_clear.status_code == 200
+            assert ws_scope.resource_public_ref_count(img_comp_body) == 1
+            assert interceptors.can_access_resource(u["b"], img_comp_body) is True
+            assert interceptors.can_access_resource(u["c"], img_comp_body) is True
+
+            # 替换为外部公司封面再重复清空 -> 外部封面收回，正文图继续保留
+            assert (
+                await client.post(
+                    f"/enterprise/api/workspace/canvases/{comp_cid}/cover",
+                    headers={"x-test-user": "sys"},
+                    json={"cover_url": img_comp_ext},
+                )
+            ).status_code == 200
+            assert ws_scope.resource_public_ref_count(img_comp_ext) == 1
+            assert interceptors.can_access_resource(u["c"], img_comp_ext) is True
+
+            for _ in range(2):
+                assert (
+                    await client.post(
+                        f"/enterprise/api/workspace/canvases/{comp_cid}/cover",
+                        headers={"x-test-user": "sys"},
+                        json={"cover_url": ""},
+                    )
+                ).status_code == 200
+            assert ws_scope.resource_public_ref_count(img_comp_ext) == 0
+            assert interceptors.can_access_resource(u["c"], img_comp_ext) is False
+            assert ws_scope.resource_public_ref_count(img_comp_body) == 1
+            assert interceptors.can_access_resource(u["c"], img_comp_body) is True
+
+    asyncio.run(_flow())

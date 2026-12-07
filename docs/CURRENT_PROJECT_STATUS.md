@@ -1,6 +1,22 @@
 # Infinite Canvas Enterprise 当前项目状态
 
-更新时间：2026-12-07
+更新时间：2026-12-08
+
+## 2026-12-08 三层空间 v5 封面共图授权回归修复与 v6 设计 v2.2 修订：v5 部分可用；v6 未开始
+
+承接 Codex 本机 Python `3.14.6` 复验反馈（原四项修复与 347 项检查、66 个 Node 脚本全部通过，但新发现一处公共画布「正文图片同时用作封面，公开后再清空封面误撤正文图访问权」回归，并要求补清 v6「画布已写入后」的取消规则与取消意图保留），本轮在集成分支 `feat/integrate-workspace-v5-pr219` 完成两项窄范围修订与 Python `3.14.6` 复验。在 Codex 终审与后续正式合流发版前，**v5 仍记为「部分可用」，v6 记为「未开始」**。
+
+1. **公共画布封面变更按整张画布有效引用差量同步（`enterprise/workspace_api.py`）**：
+   - 新增 `_extract_canvas_media_urls(doc)`（复用 `interceptors._extract_local_resource_urls` 规范化查询串、URL 编码与 Comfy 文件字段，同时排除瞬态 `logs`、`active_tasks`、`pending_tasks`），统一服务画布克隆与封面更新；
+   - `set_canvas_cover` 改为在 `document_lock` 内以修改封面**前／后整张画布的有效媒体集合**调用 `sync_resource_scope_diff`，杜绝正文图同时用作封面时清空或替换封面误减引用计数导致成员看到裂图，同时保证重复设同一封面不累加、重复清空不误扣其他公共对象引用、替换／清空外部非正文封面按预期收回访问权且绝不删物理文件；
+   - 新增 `test_public_canvas_cover_changes_sync_whole_canvas_media_grants`（先在修复前复现失败 `ref_count 0 != 1`，修复后覆盖部门与公司公共画布共图清封面、query 变体、smart-group 产物共图、替换外部封面、瞬态日志隔离与重复清空全绿）。
+2. **v6 设计文档修订至 v2.2（状态仍为「未开始」）**：
+   - 新增持久化不可逆提交屏障状态 **`finalizing`** 与独立取消意图字段 **`cancel_requested_at` / `cancel_requested_by`**，并加表级 `CHECK (NOT (status IN ('finalizing', 'completed') AND cancel_requested_at IS NOT NULL))`（已在 Python `3.14.6` 内存 SQLite 校验约束生效）；
+   - 写画布 JSON 前通过 `BEGIN IMMEDIATE` 原子抢占 `committing → finalizing`（条件 `cancel_requested_at IS NULL`）；一旦进入 `finalizing`（涵盖写盘中及画布已写入、尚未标 `completed` 窗口），移除写画布后取消检查点，`DELETE` 一律返回 `409`（`ARCHIVE_IMPORT_FINALIZING_NON_CANCELLABLE` 或 `ARCHIVE_IMPORT_ALREADY_COMPLETED`），绝不先报告取消、重启后又完成；
+   - 崩溃重启恢复严禁把 `cancelling` 盲目改写为 `interrupted` 丢意图：`cancelling`（`cancel_requested_at IS NOT NULL`）直接清理暂存并确定性收敛为 `aborted`，仅无取消意图的 `finalizing` 已落盘会话走 Finalize-Only 收尾。
+3. **Python `3.14.6` 复验结果**：`tools/check_development_runtime.py` 通过、`tools/check_docs.py` 0 错误、**348 项 Python 测试全通过（0 失败）**（含新增共图清封面测试）。详情见[集成修复记录](ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#workspace-v5-cover-sync-and-v6-v22-20261208)。
+
+本地开发（集成分支 `feat/integrate-workspace-v5-pr219`）：部分可用（v5 记为部分可用、v6 为未开始）；GitHub：本轮未推送、PR #219 仍未合并；正式版：仍为 `v2026.11.3`（`VERSION` 未改动）；生产：本轮未部署、生产数据未触碰。
 
 ## 2026-12-07 三层空间 v5 复核修复、Python 3.14.6 复验与 v6 设计修订：v5 部分可用；v6 未开始
 
