@@ -78,6 +78,23 @@
             .theme-dark .hbm-count { color: #94a3b8; }
             .theme-dark body.history-bulk-selecting [data-history-ts].hbm-selected,
             body.theme-dark.history-bulk-selecting [data-history-ts].hbm-selected { outline-color: #e2e8f0; }
+
+            /* 历史卡片一键归档入库悬浮按钮 */
+            [data-history-ts] { position: relative; }
+            .hbm-archive-chip {
+                position: absolute; top: 10px; right: 10px; z-index: 25;
+                display: inline-flex; align-items: center; gap: 4px;
+                height: 28px; padding: 0 10px; border-radius: 999px;
+                border: 1px solid rgba(255,255,255,.35);
+                background: rgba(15,23,42,.74); color: #fff;
+                font-size: 11px; font-weight: 700; cursor: pointer;
+                backdrop-filter: blur(8px);
+                opacity: 0; transition: opacity .16s ease, transform .16s ease;
+            }
+            [data-history-ts]:hover .hbm-archive-chip,
+            .hbm-archive-chip:focus-visible { opacity: 1; }
+            .hbm-archive-chip:hover { background: #111827; transform: translateY(-1px); }
+            body.history-bulk-selecting .hbm-archive-chip { display: none !important; }
         `;
         document.head.appendChild(style);
     }
@@ -238,6 +255,55 @@
 
         /* 语言切换时刷新文案 */
         window.addEventListener('studio-lang-change', refreshLabels);
+
+        /* 历史卡片一键「归档入库」悬浮按钮（延迟挂载于 mouseover，不干扰虚拟列表与批量选择契约） */
+        function extractCardMedia(card){
+            if(!card || typeof card.querySelector !== 'function') return null;
+            const media = card.querySelector('img, video');
+            if(!media) return null;
+            let raw = media.dataset?.originalSrc || media.dataset?.url || media.getAttribute('src') || '';
+            if(raw.includes('/api/media-preview')){
+                try {
+                    const parsed = new URL(raw, location.origin);
+                    raw = parsed.searchParams.get('url') || raw;
+                } catch(_) {}
+            }
+            if(!raw) return null;
+            const kind = media.tagName?.toLowerCase() === 'video' ? 'video' : 'image';
+            const name = (media.getAttribute('alt') || card.getAttribute('title') || '生成结果').trim().slice(0, 80) || '生成结果';
+            return { url: raw, name, kind };
+        }
+        if(typeof window.MutationObserver !== 'undefined' || typeof masonry.addEventListener === 'function'){
+            masonry.addEventListener('mouseover', (e) => {
+                if(selecting || !window.WorkspaceScopeUI) return;
+                const card = e.target?.closest?.('[data-history-ts]');
+                if(!card || !masonry.contains(card)) return;
+                if(card.querySelector?.('.hbm-archive-chip')) return;
+                const media = extractCardMedia(card);
+                if(!media) return;
+                const chip = document.createElement('button');
+                chip.type = 'button';
+                chip.className = 'hbm-archive-chip';
+                chip.title = '一键归档到个人 / 部门公共 / 公司公共素材库';
+                chip.textContent = '归档入库';
+                chip.addEventListener('click', (ev) => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    const cur = extractCardMedia(card) || media;
+                    window.WorkspaceScopeUI.openPromoteAssetDialog({
+                        url: cur.url,
+                        name: cur.name,
+                        kind: cur.kind,
+                        defaultScope: 'personal',
+                        onDone: () => {
+                            chip.textContent = '已入库';
+                            setTimeout(() => { chip.textContent = '归档入库'; }, 1800);
+                        },
+                    });
+                });
+                card.appendChild(chip);
+            });
+        }
 
         refreshLabels();
 

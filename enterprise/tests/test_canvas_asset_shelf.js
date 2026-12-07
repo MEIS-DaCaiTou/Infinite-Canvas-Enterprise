@@ -2,6 +2,12 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const {ReferenceShelf,mediaFromNodes,dropIntent,previewUrl}=require('../../static/js/canvas-asset-shelf.js');
+// 使用与局域网 HTTP 页面一致的加密接口（仅有 getRandomValues、无原生 randomUUID）校验共享请求 ID 生成。
+const idContext=vm.createContext({window:{},Uint8Array,crypto:{getRandomValues:bytes=>require('node:crypto').webcrypto.getRandomValues(bytes)}});
+vm.runInContext(fs.readFileSync(path.join(__dirname,'../../static/js/canvas-task-query.js'),'utf8'),idContext);
+global.CanvasTaskQuery=idContext.window.CanvasTaskQuery;
+assert.equal(typeof idContext.crypto.randomUUID,'undefined');
+assert.match(global.CanvasTaskQuery.requestId(),/^[0-9a-f]{32}$/);
 function previewRegressions(){
     const previousLocation=global.location,previousPreview=global.canvasMediaPreviewUrl,calls=[];
     try{

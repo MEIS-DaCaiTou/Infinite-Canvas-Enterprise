@@ -7,6 +7,11 @@
         leaving = true;
         try {
             options.cancelDebounce();
+            // 只读预览画布不执行离开前保存，直接安全返回目录页
+            if(root.__iceCanvasReadOnly){
+                options.navigate();
+                return true;
+            }
             while(options.isSaving()) await new Promise(resolve => setTimeout(resolve, 20));
             if(await options.save() !== true || options.hasPending()){
                 options.failed();

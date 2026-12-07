@@ -356,6 +356,7 @@
         <button class="tab-btn" data-admin-group="resources" onclick="switchTab('projects', this)" data-i18n="admin.ui.项目归属">项目归属</button>
         <button class="tab-btn" data-admin-group="resources" onclick="switchTab('canvases', this)" data-i18n="admin.ui.画布归属">画布归属</button>
         <button class="tab-btn" data-admin-group="resources" onclick="switchTab('conversations', this)" data-i18n="admin.ui.对话归属">对话归属</button>
+        <button class="tab-btn" data-admin-group="resources" onclick="switchTab('governance', this)">资产认领与交接</button>
         <button class="tab-btn" data-admin-group="credentials" id="departmentCredentialsTab" onclick="switchTab('credentials', this)" hidden data-i18n="admin.ui.渠道密钥">渠道密钥</button>
         <button class="tab-btn" data-admin-group="system" onclick="switchTab('features', this)" data-i18n="admin.ui.权限开关">权限开关</button>
         <button class="tab-btn" data-admin-group="system" id="updateCenterTab" onclick="switchTab('updates', this)" data-i18n="admin.ui.更新中心">更新中心</button>
@@ -464,6 +465,50 @@
       <div id="conversationPaginationBottom" class="pagination-bar pagination-bottom"></div>
     </div>
     </div><!-- /tab-conversations -->
+
+    <!-- Tab：资产认领与离职交接 -->
+    <div class="tab-panel" id="tab-governance">
+      <div class="block" style="margin-bottom:16px;">
+        <div class="block-head">
+          <span class="block-title">离职 / 停用成员个人资产批量交接</span>
+          <span id="govHandoverStatus" style="color:var(--faint);font-size:11.5px;font-weight:700;">仅交接个人空间资产，已归档至部门公共空间的内容永久保留在原部门</span>
+        </div>
+        <div style="padding:16px 20px;display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;">
+          <label style="display:flex;flex-direction:column;gap:6px;min-width:220px;">
+            <span style="font-size:11.5px;font-weight:800;color:var(--muted);">源成员（建议选择已停用成员）</span>
+            <select id="govHandoverFrom" class="select-user" style="max-width:none;width:100%;"></select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:6px;min-width:220px;">
+            <span style="font-size:11.5px;font-weight:800;color:var(--muted);">接任成员（启用中）</span>
+            <select id="govHandoverTo" class="select-user" style="max-width:none;width:100%;"></select>
+          </label>
+          <button type="button" class="action-btn primary" id="govHandoverBtn" onclick="runUserHandover()">执行批量交接</button>
+          <button type="button" class="row-btn" onclick="loadAssetGovernance()">刷新清单</button>
+        </div>
+      </div>
+
+      <div class="block">
+        <div class="block-head">
+          <span class="block-title">历史未归属对象认领（项目 / 画布 / 素材库与素材项）</span>
+          <span id="govUnownedCount" style="color:var(--faint);font-size:11.5px;font-weight:700;">加载中…</span>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>类型</th>
+              <th>名称</th>
+              <th>对象 ID</th>
+              <th>目标空间</th>
+              <th>分配归属</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="govUnownedTable">
+            <tr><td colspan="6" style="text-align:center;color:var(--faint);padding:40px 0;font-weight:700;">加载中…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div><!-- /tab-governance -->
 
     <!-- Tab：权限开关 -->
     <div class="tab-panel" id="tab-features">
@@ -1430,6 +1475,9 @@
     } else if (name === 'conversations') {
       primaryBtn.style.display = 'none';
       loadConversations();
+    } else if (name === 'governance') {
+      primaryBtn.style.display = 'none';
+      loadAssetGovernance();
     } else if (name === 'features') {
       primaryBtn.style.display = 'none';
       loadFeatureFlags();
@@ -1445,6 +1493,148 @@
     } else if (name === 'comfy-queue') {
       primaryBtn.style.display = 'none';
       AdminComfyQueue.load();
+    }
+  }
+
+  // ── 资产认领与离职交接治理（Schema v5）
+  let _govDepts = [];
+  async function loadAssetGovernance() {
+    const tbody = document.getElementById('govUnownedTable');
+    const countEl = document.getElementById('govUnownedCount');
+    const fromSel = document.getElementById('govHandoverFrom');
+    const toSel = document.getElementById('govHandoverTo');
+    if (tbody) tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--faint);padding:32px 0;font-weight:700;">加载中…</td></tr>';
+    try {
+      const [unowned, users, wsCtx] = await Promise.all([
+        apiFetch('/enterprise/api/workspace/admin/unowned'),
+        _users.length ? Promise.resolve(_users) : apiFetch('/enterprise/api/users'),
+        apiFetch('/enterprise/api/workspace/context').catch(() => ({ departments: [] })),
+      ]);
+      if (!_users.length && Array.isArray(users)) _users = users;
+      _govDepts = Array.isArray(wsCtx?.departments) ? wsCtx.departments : [];
+
+      const activeUsers = _users.filter(u => boolFlag(u.is_active));
+      const inactiveUsers = _users.filter(u => !boolFlag(u.is_active));
+      if (fromSel) {
+        const sortedFrom = [...inactiveUsers, ...activeUsers];
+        fromSel.innerHTML = '<option value="">请选择源成员…</option>' + sortedFrom.map(u => {
+          const tag = boolFlag(u.is_active) ? '' : '（已停用）';
+          const label = `${u.display_name || u.username} (@${u.username})${tag}`;
+          return `<option value="${escapeHtml(u.id)}">${escapeHtml(label)}</option>`;
+        }).join('');
+      }
+      if (toSel) {
+        toSel.innerHTML = '<option value="">请选择接任成员…</option>' + activeUsers.map(u => {
+          const label = `${u.display_name || u.username} (@${u.username})`;
+          return `<option value="${escapeHtml(u.id)}">${escapeHtml(label)}</option>`;
+        }).join('');
+      }
+
+      const rows = [
+        ...(unowned.unowned_projects || []).map(p => ({ domain: 'project', label: '项目', id: p.id, name: p.name || p.id })),
+        ...(unowned.unowned_canvases || []).map(c => ({ domain: 'canvas', label: c.kind === 'smart' ? '智能画布' : '普通画布', id: c.id, name: c.title || c.id })),
+        ...(unowned.unowned_assets || []).map(a => ({
+          domain: a.object_type === 'library' ? 'asset_library' : 'asset_item',
+          label: a.object_type === 'library' ? '资产库' : '素材项',
+          id: a.id,
+          name: a.name || a.id,
+        })),
+      ];
+      if (countEl) countEl.textContent = `待认领 ${rows.length} 项 · 已停用成员 ${inactiveUsers.length} 人`;
+      if (!tbody) return;
+      if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--faint);padding:36px 0;font-weight:700;">当前无历史未归属对象，所有项目、画布与素材均已清晰归属。</td></tr>';
+        return;
+      }
+      const userOptions = activeUsers.map(u => `<option value="${escapeHtml(u.id)}">${escapeHtml(u.display_name || u.username)}</option>`).join('');
+      const deptOptions = _govDepts.map(d => `<option value="${escapeHtml(d.id)}">${escapeHtml(d.name)}</option>`).join('');
+      tbody.innerHTML = rows.map((row, idx) => `
+        <tr data-gov-idx="${idx}" data-domain="${escapeHtml(row.domain)}" data-obj-id="${escapeHtml(row.id)}">
+          <td><strong>${escapeHtml(row.label)}</strong></td>
+          <td>${escapeHtml(row.name)}</td>
+          <td style="font-family:monospace;font-size:11.5px;color:var(--muted);">${escapeHtml(row.id)}</td>
+          <td>
+            <select class="select-user" data-role="scope" onchange="syncGovRowTarget(this)">
+              <option value="personal">个人空间</option>
+              ${_govDepts.length ? '<option value="department">部门公共</option>' : ''}
+              <option value="company">公司公共</option>
+            </select>
+          </td>
+          <td>
+            <select class="select-user" data-role="user">${userOptions || '<option value="">无可用成员</option>'}</select>
+            <select class="select-user" data-role="dept" style="display:none;">${deptOptions || '<option value="">无可用部门</option>'}</select>
+            <span data-role="company-hint" style="display:none;font-size:12px;color:var(--muted);">全公司公共只读</span>
+          </td>
+          <td><button type="button" class="row-btn" onclick="assignUnownedRow(this)">认领归属</button></td>
+        </tr>
+      `).join('');
+    } catch (e) {
+      if (countEl) countEl.textContent = '加载失败';
+      if (tbody) tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--danger);padding:32px 0;font-weight:700;">${escapeHtml(e.message || '加载失败')}</td></tr>`;
+      showToast('加载资产治理列表失败: ' + e.message, 'error');
+    }
+  }
+
+  function syncGovRowTarget(scopeSel) {
+    const tr = scopeSel.closest('tr');
+    if (!tr) return;
+    const sc = scopeSel.value;
+    tr.querySelector('[data-role="user"]').style.display = sc === 'personal' ? '' : 'none';
+    tr.querySelector('[data-role="dept"]').style.display = sc === 'department' ? '' : 'none';
+    tr.querySelector('[data-role="company-hint"]').style.display = sc === 'company' ? '' : 'none';
+  }
+
+  async function assignUnownedRow(btn) {
+    const tr = btn.closest('tr');
+    if (!tr) return;
+    const domain = tr.dataset.domain;
+    const objectId = tr.dataset.objId;
+    const scope = tr.querySelector('[data-role="scope"]').value;
+    const userId = tr.querySelector('[data-role="user"]')?.value || '';
+    const deptId = tr.querySelector('[data-role="dept"]')?.value || '';
+    btn.disabled = true;
+    try {
+      await apiFetch('/enterprise/api/workspace/admin/assign-owner', {
+        method: 'POST',
+        body: JSON.stringify({
+          domain,
+          object_id: objectId,
+          target_scope: scope,
+          target_user_id: scope === 'personal' ? userId : '',
+          target_department_id: scope === 'department' ? deptId : '',
+        }),
+      });
+      showToast('已更新对象空间归属', 'ok');
+      await loadAssetGovernance();
+    } catch (e) {
+      showToast('认领归属失败: ' + e.message, 'error');
+      btn.disabled = false;
+    }
+  }
+
+  async function runUserHandover() {
+    const fromId = document.getElementById('govHandoverFrom')?.value || '';
+    const toId = document.getElementById('govHandoverTo')?.value || '';
+    if (!fromId || !toId) { showToast('请选择源成员和接任成员', 'error'); return; }
+    if (fromId === toId) { showToast('源成员与接任成员不能相同', 'error'); return; }
+    if (!window.confirm('确认将该成员的个人项目、画布、素材、提示词与角色资产批量交接给接任成员？已归档至部门公共空间的内容将保留在原部门。')) return;
+    const btn = document.getElementById('govHandoverBtn');
+    const statusEl = document.getElementById('govHandoverStatus');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await apiFetch('/enterprise/api/workspace/admin/handover-user', {
+        method: 'POST',
+        body: JSON.stringify({ from_user_id: fromId, to_user_id: toId }),
+      });
+      const s = res.summary || {};
+      const msg = `交接完成：项目 ${s.projects || 0}、画布 ${s.canvases || 0}、素材对象 ${s.assets || 0}、提示词 ${s.prompts || 0}、角色 ${s.characters || 0}、资源引用 ${s.resources || 0}`;
+      if (statusEl) statusEl.textContent = msg;
+      showToast(msg, 'ok');
+      await loadAssetGovernance();
+    } catch (e) {
+      showToast('批量交接失败: ' + e.message, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 

@@ -2,6 +2,40 @@ let canvasAssetShelf = null;
 const params = new URLSearchParams(location.search);
 const canvasId = params.get('id') || '';
 const sourceProjectId = params.get('project') || '';
+function isSmartCanvasReadOnly(){
+    return Boolean(window.__iceCanvasReadOnly);
+}
+function notifySmartReadOnlyEdit(){
+    window.WorkspaceScopeUI?.notifyReadOnlyEdit?.();
+}
+function _syncSmartCanvasReadOnlyState(access){
+    if(!access || typeof access !== 'object') return;
+    if(window.__iceCanvasEditUnlocked) return;
+    if(window.WorkspaceScopeUI?.applyCanvasAccessState){
+        window.WorkspaceScopeUI.applyCanvasAccessState(access, {
+            readOnly: Boolean(access.default_read_only),
+            unlocked: false
+        });
+    } else {
+        const flag = Boolean(access.default_read_only);
+        window.__iceCanvasAccess = access;
+        window.__iceCanvasReadOnly = flag;
+        document.documentElement?.classList?.toggle('ice-canvas-readonly', flag);
+        document.body?.classList?.toggle('ice-canvas-readonly', flag);
+    }
+}
+window.addEventListener('ice-canvas-readonly-change', () => {
+    try {
+        if(isSmartCanvasReadOnly()){
+            if(typeof closeCreateMenu === 'function') closeCreateMenu();
+            if(typeof closePromptPresetPanel === 'function') closePromptPresetPanel();
+            if(typeof closePromptTemplatePanel === 'function') closePromptTemplatePanel();
+            clearTimeout(saveTimer); saveTimer = null;
+        }
+        if(typeof updateComposer === 'function') updateComposer();
+        if(typeof render === 'function' && canvas) render();
+    } catch(_) {}
+});
 const CANVAS_LIST_PROJECT_KEY = 'canvasListCurrentProjectId';
 const shell = document.getElementById('shell');
 const world = document.getElementById('world');
@@ -834,7 +868,7 @@ function serializableSmartNode(node){
 function selectedSmartWorkflowPayload(){
     const ids = selectedNodeIds();
     const idSet = new Set(ids);
-    const selectedNodes = nodes.filter(node => idSet.has(node.id)).map(serializableSmartNode);
+    const selectedNodes = nodes.filter(node => idSet.has(node.id)).map(node => ({ ...serializableSmartNode(node), _canvas_kind: 'smart' }));
     const selectedSet = new Set(selectedNodes.map(node => node.id));
     const selectedConnections = (canvas?.connections || [])
         .filter(conn => selectedSet.has(conn.from) && selectedSet.has(conn.to))
@@ -843,6 +877,7 @@ function selectedSmartWorkflowPayload(){
         format:'infinite-smart-canvas-workflow',
         version:1,
         canvas_type:'smart',
+        canvas_kind:'smart',
         exported_at:Date.now(),
         nodes:selectedNodes,
         connections:selectedConnections
@@ -928,6 +963,7 @@ function insertSmartWorkflowIntoCanvas(imported){
     const idMap = new Map();
     const newNodes = srcNodes.map(source => {
         const copy = serializableSmartNode(source);
+        delete copy._canvas_kind;
         const oldId = copy.id || uid(copy.type || 'smart');
         copy.id = uid(copy.type || 'smart');
         copy.x = Number(copy.x || 0) + dx;
@@ -949,7 +985,95 @@ function insertSmartWorkflowIntoCanvas(imported){
     scheduleSave();
     toast(`已导入 ${newNodes.length} 个节点`);
 }
+function smartWorkflowItemCanvasKind(item){
+    const explicit = String(item?.canvas_kind || item?.canvasKind || '').toLowerCase();
+    if(explicit === 'smart' || explicit === 'classic') return explicit;
+    const urlName = String(item?.url || '').split('/').pop()?.split('?')[0] || '';
+    const name = String(item?.name || '');
+    if(/^smart[-_]/i.test(urlName) || /smart[-_]canvas/i.test(urlName) || name.includes('[智能画布]')) return 'smart';
+    return 'classic';
+}
+function isClassicOnlyWorkflowData(data){
+    if(!data || typeof data !== 'object') return false;
+    if(String(data.canvas_type || data.canvas_kind || '').toLowerCase() === 'classic') return true;
+    const list = Array.isArray(data.nodes) ? data.nodes : (Array.isArray(data.workflow?.nodes) ? data.workflow.nodes : []);
+    const classicTypes = new Set(['comfy','rh','ltxDirector','generator','output','promptGroup']);
+    return list.some(n => n && (n._canvas_kind === 'classic' || classicTypes.has(String(n.type || ''))));
+}
+async function exportSelectedSmartWorkflowToLibrary(){
+    if(!canvas) return;
+    const payload = selectedSmartWorkflowPayload();
+    if(!payload.nodes.length){
+        updateSmartWorkflowTransferMeta();
+        toast('未选择节点，请先选中要导出的组件');
+        return;
+    }
+    const btn = document.getElementById('smartWorkflowExportLibBtn');
+    try {
+        if(btn) btn.disabled = true;
+        if(smartWorkflowExportMeta){
+            smartWorkflowExportMeta.classList.add('busy');
+            smartWorkflowExportMeta.textContent = '正在导出到资产库...';
+        }
+        if(!assetLibrary?.libraries?.length) await loadAssetLibrary();
+        const writableLib = (assetLibraries() || []).find(l => l.id === activeAssetLibraryId && l.can_append_archive !== false)
+            || (assetLibraries() || []).find(l => l.can_append_archive !== false && (l.enterprise_scope || 'personal') === 'personal')
+            || (assetLibraries() || [])[0];
+        const wfCat = (writableLib?.categories || []).find(c => String(c.type || '').toLowerCase() === 'workflow');
+        const rawName = smartWorkflowFilename('zip');
+        const filename = rawName.startsWith('smart-') ? rawName : `smart-${rawName}`;
+        const displayName = `[智能画布] ${filename.replace(/^smart-/i, '').replace(/\.zip$/i, '')}`;
+        const res = await fetch('/api/canvas-workflows/export-to-library', {
+            method:'POST',
+            headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({
+                ...payload,
+                include_resources:true,
+                filename,
+                name:displayName,
+                canvas_kind:'smart',
+                library_id:writableLib?.id || 'default',
+                category_id:wfCat?.id || ''
+            })
+        });
+        if(!res.ok) throw new Error(await responseErrorMessage(res, '导出到资产库失败'));
+        await loadAssetLibrary();
+        if(smartWorkflowExportMeta){
+            smartWorkflowExportMeta.classList.remove('busy');
+            smartWorkflowExportMeta.classList.add('success');
+            smartWorkflowExportMeta.textContent = `已导出到资产库：${displayName}`;
+        }
+        toast(`已导出智能画布模板到资产库：${displayName}`);
+        setTimeout(() => {
+            if(smartWorkflowTransferModal?.classList.contains('open')) updateSmartWorkflowTransferMeta();
+        }, 1800);
+    } catch(err) {
+        smartWorkflowExportMeta?.classList.remove('busy', 'success');
+        toast(err.message || '导出到资产库失败');
+    } finally {
+        if(btn) btn.disabled = false;
+    }
+}
+window.exportSelectedSmartWorkflowToLibrary = exportSelectedSmartWorkflowToLibrary;
+async function importSmartWorkflowAssetUrl(url, name='workflow', item=null){
+    if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
+    if(!canvas || !url) return;
+    if(item && smartWorkflowItemCanvasKind(item) === 'classic'){
+        toast('该模板属于「普通画布模板」，请在普通画布中导入使用');
+        return;
+    }
+    try {
+        const res = await fetch(url, {cache:'no-store'});
+        if(!res.ok) throw new Error('读取工作流资产失败');
+        const blob = await res.blob();
+        const fileName = name && /\.(json|zip)$/i.test(name) ? name : (url.split('/').pop()?.split('?')[0] || `${name || 'workflow'}.zip`);
+        await importSmartWorkflowFile(new File([blob], fileName, {type:blob.type || 'application/octet-stream'}));
+    } catch(err) {
+        toast(err.message || '导入工作流资产失败');
+    }
+}
 async function importSmartWorkflowFile(file){
+    if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
     if(!canvas || !file) return;
     try {
         if(smartWorkflowTransferSub) smartWorkflowTransferSub.textContent = '正在导入工作流...';
@@ -958,6 +1082,9 @@ async function importSmartWorkflowFile(file){
         const res = await fetch('/api/canvas-workflows/import', {method:'POST', body:form});
         if(!res.ok) throw new Error(await responseErrorMessage(res, '导入工作流失败'));
         const data = await res.json();
+        if(isClassicOnlyWorkflowData(data)){
+            throw new Error('该模板属于「普通画布模板」，请在普通画布中导入使用');
+        }
         insertSmartWorkflowIntoCanvas(normalizeImportedSmartWorkflow(data));
         closeSmartWorkflowTransferModal();
     } catch(err) {
@@ -1207,6 +1334,11 @@ function canvasListUrlForProject(projectId){
     return `/static/canvas-list.html?project=${encodeURIComponent(pid)}`;
 }
 async function backToCanvasList(){
+    if(window.__iceCanvasReadOnly){
+        clearTimeout(saveTimer); saveTimer = null;
+        window.location.href = canvasListUrlForProject(canvas?.project || sourceProjectId || 'default');
+        return;
+    }
     savePromptDraftForCurrent();
     if(!canvas){
         window.location.href = canvasListUrlForProject(sourceProjectId || 'default');
@@ -2094,6 +2226,7 @@ function arrangeSmartIdsByConnections(ids){
     return true;
 }
 function arrangeSelectedSmartNodes(){
+    if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
     if(!canvas) return;
     const explicit = selectedNodeIds().filter(id => nodes.some(n => n.id === id));
     if(!explicit.length) return;
@@ -4304,7 +4437,7 @@ function savePromptTemplateOverrides(){
 }
 async function loadPromptTemplates(){
     try {
-        const data = await fetch('/api/prompt-libraries').then(r => r.ok ? r.json() : {library:{libraries:[]}});
+        const data = await fetch('/api/prompt-libraries?include_public=1').then(r => r.ok ? r.json() : {library:{libraries:[]}});
         promptLibraries = Array.isArray(data.library?.libraries) ? data.library.libraries : [];
         if(!promptLibraries.length) {
             const fallback = await fetch('/api/smart-canvas/prompt-templates').then(r => r.ok ? r.json() : {templates:[]});
@@ -5043,8 +5176,8 @@ function setActiveAssetTabCategory(categoryId=''){
 async function loadAssetLibrary(){
     try {
         const [data, localData] = await Promise.all([
-            fetch('/api/asset-library').then(r => r.json()),
-            fetch('/api/local-assets').then(r => r.ok ? r.json() : {items:[], tree:null}).catch(() => ({items:[], tree:null}))
+            fetch('/api/asset-library?include_public=1').then(r => r.json()),
+            fetch('/api/local-assets?include_public=1').then(r => r.ok ? r.json() : {items:[], tree:null}).catch(() => ({items:[], tree:null}))
         ]);
         localAssetLibrary = {items:Array.isArray(localData.items) ? localData.items : [], tree:localData.tree || null};
         setAssetLibraryFromResponse(data, {render:false});
@@ -5458,6 +5591,10 @@ function assetNodeImageFromItem(item, fallbackName='asset'){
     };
     copyMediaSizeFields(item, image);
     if(item?.asset_uris && typeof item.asset_uris === 'object') image.asset_uris = {...item.asset_uris};
+    else if(item?.registrations && typeof item.registrations === 'object'){
+        const uris = assetRegisteredUris(item);
+        if(Object.keys(uris).length) image.asset_uris = uris;
+    }
     return image;
 }
 function assetThumbHtml(item){
@@ -5471,10 +5608,30 @@ function assetThumbHtml(item){
         return `<div class="asset-thumb-wrap media-thumb audio-thumb asset-thumb"><i data-lucide="file-audio"></i><span>${escapeHtml(item.name || 'Audio')}</span></div>`;
     }
     if(kind === 'workflow'){
-        return `<div class="asset-thumb-wrap media-thumb workflow-thumb asset-thumb"><i data-lucide="workflow"></i><span>${escapeHtml(item.name || 'Workflow')}</span></div>`;
+        const wk = smartWorkflowItemCanvasKind(item);
+        return `<div class="asset-thumb-wrap media-thumb workflow-thumb asset-thumb"><i data-lucide="workflow"></i><span>${escapeHtml(item.name || 'Workflow')}</span><small style="font-size:10px;opacity:.75">${wk === 'smart' ? '智能画布' : '普通画布'}</small></div>`;
     }
     // 网格缩略图用较小尺寸 + 懒加载/异步解码：素材多时滚动不再一次性加载解码全部图片。
     return smartPreviewImgHtml({...item, url:thumb}, 256, 'class="asset-thumb" loading="lazy" decoding="async" alt=""');
+}
+function renderGroupedLibraryOptions(libs, activeId){
+    const groups = [
+        { key:'personal', label:'我的资产库', items:[] },
+        { key:'department', label:'部门公共（可追加归档）', items:[] },
+        { key:'company', label:'公司公共（只读复用）', items:[] },
+        { key:'local', label:'本地素材', items:[] },
+    ];
+    (libs || []).forEach(lib => {
+        if(lib.source === 'local' || lib.id === LOCAL_ASSET_LIBRARY_ID) groups[3].items.push(lib);
+        else if(lib.enterprise_scope === 'department') groups[1].items.push(lib);
+        else if(lib.enterprise_scope === 'company') groups[2].items.push(lib);
+        else groups[0].items.push(lib);
+    });
+    const activeGroups = groups.filter(g => g.items.length);
+    if(activeGroups.length <= 1){
+        return (libs || []).map(lib => `<option value="${escapeHtml(lib.id)}" ${lib.id === activeId ? 'selected' : ''}>${escapeHtml(lib.name || '资产库')}</option>`).join('');
+    }
+    return activeGroups.map(g => `<optgroup label="${escapeHtml(g.label)}">${g.items.map(lib => `<option value="${escapeHtml(lib.id)}" ${lib.id === activeId ? 'selected' : ''}>${escapeHtml(lib.name || '资产库')}</option>`).join('')}</optgroup>`).join('');
 }
 function renderAssetLibrary(){
     if(!assetPanel || !assetGrid || !assetCategorySelect) return;
@@ -5482,13 +5639,16 @@ function renderAssetLibrary(){
     const libs = currentAssetSourceLibraries();
     if(!activeAssetLibraryId || !libs.some(lib => lib.id === activeAssetLibraryId)) activeAssetLibraryId = assetLibrary.active_library_id || assetLibraries()[0]?.id || LOCAL_ASSET_LIBRARY_ID;
     if(assetLibrarySelect){
-        assetLibrarySelect.innerHTML = libs.map(lib => `<option value="${escapeHtml(lib.id)}" ${lib.id === activeAssetLibraryId ? 'selected' : ''}>${escapeHtml(lib.name || '资产库')}</option>`).join('');
+        assetLibrarySelect.innerHTML = renderGroupedLibraryOptions(libs, activeAssetLibraryId);
     }
     const imageMode = assetTab === 'image';
     const workflowMode = assetTab === 'workflow';
     assetImageControls.style.display = (imageMode || workflowMode) ? 'block' : 'none';
     const localMode = assetLibraryIsLocal();
-    assetDropZone.style.display = imageMode ? 'flex' : 'none';
+    const curLib = activeAssetLibrary();
+    const canManageStruct = localMode ? true : (curLib?.can_manage_structure !== false);
+    const canAppendArchive = localMode ? true : (curLib?.can_append_archive !== false);
+    assetDropZone.style.display = (imageMode && canAppendArchive) ? 'flex' : 'none';
     assetGrid.style.display = (imageMode || workflowMode) ? 'grid' : 'none';
     workflowEmpty.style.display = 'none';
     if(!imageMode && !workflowMode){ refreshIcons(); return; }
@@ -5509,22 +5669,29 @@ function renderAssetLibrary(){
     const cat = workflowMode ? activeWorkflowAssetCategory() : activeAssetCategory();
     const smartClass = imageMode ? parseAssetSmartClassId(activeAssetCategoryId) : null;
     const items = smartClass ? itemsForAssetSmartClass(activeAssetCategoryId) : (cat?.items || []);
-    if(assetAddCategoryBtn) assetAddCategoryBtn.disabled = Boolean(smartClass);
-    if(assetRenameCategoryBtn) assetRenameCategoryBtn.disabled = !cat || Boolean(smartClass) || (localMode && (cat.id === '__root__' || !cat.id));
-    assetGrid.innerHTML = items.length ? items.map(item => `
-        <div class="asset-item ${workflowMode ? 'workflow-asset-item' : ''}" draggable="${workflowMode ? 'false' : 'true'}" data-asset-id="${escapeHtml(item.id)}" data-url="${escapeHtml(item.url)}" data-name="${escapeHtml(item.name || 'asset')}" data-kind="${escapeHtml(assetMediaKind(item))}">
+    if(assetAddCategoryBtn) assetAddCategoryBtn.disabled = Boolean(smartClass) || !canManageStruct;
+    if(assetRenameCategoryBtn) assetRenameCategoryBtn.disabled = !cat || Boolean(smartClass) || !canManageStruct || (localMode && (cat.id === '__root__' || !cat.id));
+    assetGrid.innerHTML = items.length ? items.map(item => {
+        const canEditIt = item.can_edit !== false && canAppendArchive;
+        const canDelIt = item.can_delete !== false && canAppendArchive;
+        const wfKind = workflowMode ? smartWorkflowItemCanvasKind(item) : '';
+        return `
+        <div class="asset-item ${workflowMode ? 'workflow-asset-item' : ''}" draggable="true" data-asset-id="${escapeHtml(item.id)}" data-url="${escapeHtml(item.url)}" data-name="${escapeHtml(item.name || 'asset')}" data-kind="${escapeHtml(assetMediaKind(item))}" data-canvas-kind="${escapeHtml(wfKind)}">
             ${assetThumbHtml(item)}
             <div class="asset-meta">
-                <span class="asset-name" ${localMode ? `data-rename-local-asset="${escapeHtml(item.id)}"` : ''} title="${escapeHtml(item.name || '')}">${escapeHtml(item.name || 'asset')}</span>
+                <span class="asset-name" ${localMode && canEditIt ? `data-rename-local-asset="${escapeHtml(item.id)}"` : ''} title="${escapeHtml(item.name || '')}">${escapeHtml(item.name || 'asset')}</span>
                 ${workflowMode
-                    ? `<button class="asset-mini-btn" type="button" data-rename-workflow-asset="${escapeHtml(item.id)}" title="${escapeHtml(tr('smart.assetRename'))}"><i data-lucide="pencil"></i></button>
-                       <button class="asset-mini-btn" type="button" data-delete-workflow-asset="${escapeHtml(item.id)}" title="${escapeHtml(tr('common.delete'))}"><i data-lucide="trash-2"></i></button>`
-                    : localMode ? `<button class="asset-mini-btn" type="button" data-rename-local-asset="${escapeHtml(item.id)}" title="${escapeHtml(tr('smart.assetRename'))}"><i data-lucide="pencil"></i></button>
-                       <button class="asset-mini-btn" type="button" data-delete-local-asset="${escapeHtml(item.id)}" title="${escapeHtml(tr('common.delete'))}"><i data-lucide="trash-2"></i></button>` : `<button class="asset-mini-btn" type="button" data-rename-asset="${escapeHtml(item.id)}" title="${escapeHtml(tr('smart.assetRename'))}"><i data-lucide="pencil"></i></button>
-                       <button class="asset-mini-btn" type="button" data-delete-asset="${escapeHtml(item.id)}" title="${escapeHtml(tr('common.delete'))}"><i data-lucide="trash-2"></i></button>`}
+                    ? `${canEditIt ? `<button class="asset-mini-btn" type="button" data-rename-workflow-asset="${escapeHtml(item.id)}" title="${escapeHtml(tr('smart.assetRename'))}"><i data-lucide="pencil"></i></button>` : ''}
+                       ${canDelIt ? `<button class="asset-mini-btn" type="button" data-delete-workflow-asset="${escapeHtml(item.id)}" title="${escapeHtml(tr('common.delete'))}"><i data-lucide="trash-2"></i></button>` : ''}`
+                    : localMode
+                        ? `${canEditIt ? `<button class="asset-mini-btn" type="button" data-rename-local-asset="${escapeHtml(item.id)}" title="${escapeHtml(tr('smart.assetRename'))}"><i data-lucide="pencil"></i></button>` : ''}
+                           ${canDelIt ? `<button class="asset-mini-btn" type="button" data-delete-local-asset="${escapeHtml(item.id)}" title="${escapeHtml(tr('common.delete'))}"><i data-lucide="trash-2"></i></button>` : ''}`
+                        : `${canEditIt ? `<button class="asset-mini-btn" type="button" data-rename-asset="${escapeHtml(item.id)}" title="${escapeHtml(tr('smart.assetRename'))}"><i data-lucide="pencil"></i></button>` : ''}
+                           ${canDelIt ? `<button class="asset-mini-btn" type="button" data-delete-asset="${escapeHtml(item.id)}" title="${escapeHtml(tr('common.delete'))}"><i data-lucide="trash-2"></i></button>` : ''}`}
             </div>
         </div>
-    `).join('') : `<div class="asset-empty">${escapeHtml(localMode ? '暂无本地素材，拖入图片即可保存' : (smartClass ? '这个智能分类下暂无素材' : (workflowMode ? '暂无工作流资产' : tr('smart.assetEmpty'))))}</div>`;
+    `;
+    }).join('') : `<div class="asset-empty">${escapeHtml(localMode ? '暂无本地素材，拖入图片即可保存' : (smartClass ? '这个智能分类下暂无素材' : (workflowMode ? '暂无工作流资产' : tr('smart.assetEmpty'))))}</div>`;
     if(workflowMode) bindWorkflowAssetItemEvents();
     else bindAssetItemEvents();
     bindSmartPreviewImageFallbacks(assetGrid);
@@ -5758,6 +5925,24 @@ function bindAssetItemEvents(){
     });
 }
 function bindWorkflowAssetItemEvents(){
+    assetGrid.querySelectorAll('.workflow-asset-item').forEach(el => {
+        el.addEventListener('dblclick', () => {
+            if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
+            const item = (activeWorkflowAssetCategory()?.items || []).find(x => x.id === el.dataset.assetId);
+            importSmartWorkflowAssetUrl(el.dataset.url || '', el.dataset.name || 'workflow', item || null);
+        });
+        el.addEventListener('dragstart', e => {
+            e.dataTransfer.effectAllowed = 'copy';
+            e.dataTransfer.setData('application/x-smart-asset', JSON.stringify({
+                id: el.dataset.assetId || '',
+                url: el.dataset.url || '',
+                name: el.dataset.name || 'workflow',
+                kind: 'workflow',
+                canvas_kind: el.dataset.canvasKind || 'classic',
+            }));
+            e.dataTransfer.setData('text/plain', el.dataset.url || '');
+        });
+    });
     assetGrid.querySelectorAll('[data-rename-workflow-asset]').forEach(btn => {
         btn.onclick = async e => {
             e.preventDefault();
@@ -5948,6 +6133,7 @@ async function loadCanvas(skipRetainedDraft=false){
         if(!res.ok) throw new Error('画布读取失败，本页草稿仍保留');
         const data = await res.json();
         canvas = data.canvas;
+        _syncSmartCanvasReadOnlyState(data.enterprise_access);
         smartSaveConflict = false;
         canvas.logs = normalizeSmartGenerationLogs(canvas.logs);
         rememberCanvasListProject(canvas.project || 'default');
@@ -5988,10 +6174,12 @@ async function loadCanvas(skipRetainedDraft=false){
         render();
         focusTaskSource();
         smartSavedContent = JSON.stringify(smartCanvasSaveContent());
-        resumeSmartLLMTasks();
-        if(cleanedDetachedInputs || cleanedCompletedState || recoveredLoopOutputs || hiddenCompletedTimers) scheduleSave();
-        resumeSmartPendingTasks();
-        resumeJimengPendingNodes();
+        if(!isSmartCanvasReadOnly()){
+            resumeSmartLLMTasks();
+            if(cleanedDetachedInputs || cleanedCompletedState || recoveredLoopOutputs || hiddenCompletedTimers) scheduleSave();
+            resumeSmartPendingTasks();
+            resumeJimengPendingNodes();
+        }
         startCanvasMetaPoll();
         const retained = skipRetainedDraft ? null : CanvasConflictDraft.read(canvasId);
         if(retained) showSmartCanvasConflict(retained);
@@ -5999,6 +6187,10 @@ async function loadCanvas(skipRetainedDraft=false){
     } catch(e) { toast(e.message || tr('smart.toastCanvasFail')); return false; }
 }
 function scheduleSave(){
+    if(isSmartCanvasReadOnly()){
+        clearTimeout(saveTimer); saveTimer = null;
+        return;
+    }
     smartSaveRevision++;
     clearTimeout(saveTimer);
     if(smartSaveConflict){ retainSmartCanvasConflict(); return; }
@@ -6007,6 +6199,7 @@ function scheduleSave(){
 
 async function saveCanvas(){
     if(!canvasId || !canvas) return false;
+    if(window.__iceCanvasReadOnly) return true;
     if(smartSaveConflict){ retainSmartCanvasConflict(); showSmartCanvasConflict(); return false; }
     if(smartSavePromise){ smartSaveAgain = true; return smartSavePromise; }
     smartSavePromise = saveSmartCanvasOnce();
@@ -6137,6 +6330,7 @@ function copySelectedNodes(){
     toast(`已复制 ${copiedNodes.length} 个节点`);
 }
 function pasteNodes(){
+    if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
     if(!canvas || !nodeClipboard?.nodes?.length || isEditableTarget(document.activeElement)) return;
     lastNodePasteAt = Date.now();
     pushUndo();
@@ -6186,6 +6380,7 @@ function readAssetInbox(){
     } catch(e){ return null; }
 }
 function pasteAssetsFromInbox(){
+    if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return false; }
     const items = readAssetInbox();
     if(!items) return false;
     const center = lastMouseWorld || viewportCenter();
@@ -7123,7 +7318,10 @@ function promptNodeBodyHtml(node){
     node.llmSystemEnabled = node.llmSystemEnabled === true;
     node.promptSplitEnabled = node.promptSplitEnabled === true;
     node.promptSeparator = promptNodeSeparator(node);
-    const readonly = node.llmEnabled ? 'readonly' : '';
+    const canvasReadOnly = isSmartCanvasReadOnly();
+    const readonly = (node.llmEnabled || canvasReadOnly) ? 'readonly' : '';
+    const roControlAttr = canvasReadOnly ? 'readonly' : '';
+    const roDisabledAttr = canvasReadOnly ? 'disabled' : '';
     const systemPrompt = (node.llmSystemPrompt || '').trim();
     const inputThumbs = smartNodeInputThumbsHtml(promptNodeInputImages(node));
     const templateActive = activePromptTemplateNodeId() === node.id;
@@ -7136,10 +7334,10 @@ function promptNodeBodyHtml(node){
     </div>` : '';
     const llmParams = node.llmEnabled ? `
         <div class="prompt-node-llm">
-            <select class="prompt-node-control prompt-llm-provider">${chatProviderOptions(node.llmProvider)}</select>
-            <select class="prompt-node-control prompt-llm-model">${chatModelOptions(node.llmModel, node.llmProvider)}</select>
+            <select class="prompt-node-control prompt-llm-provider" ${roDisabledAttr}>${chatProviderOptions(node.llmProvider)}</select>
+            <select class="prompt-node-control prompt-llm-model" ${roDisabledAttr}>${chatModelOptions(node.llmModel, node.llmProvider)}</select>
             <div class="prompt-llm-instruction-wrap">
-                <textarea class="prompt-node-control prompt-llm-instruction" placeholder="${escapeHtml(tr('smart.promptLlmInstructionPlaceholder'))}" style="height:${promptLlmInstructionHeight(node)}px">${escapeHtml(node.llmInstruction || '')}</textarea>
+                <textarea class="prompt-node-control prompt-llm-instruction" ${roControlAttr} placeholder="${escapeHtml(tr('smart.promptLlmInstructionPlaceholder'))}" style="height:${promptLlmInstructionHeight(node)}px">${escapeHtml(node.llmInstruction || '')}</textarea>
                 <div class="prompt-llm-instruction-resize prompt-node-control" data-llm-instruction-resize="1" title="拖动调整高度"><span></span></div>
             </div>
             ${upstreamPromptHtml}
@@ -7147,7 +7345,7 @@ function promptNodeBodyHtml(node){
                 <button title="${escapeAttr(CanvasLLMTasks.hint(node.llmTask))}" class="prompt-node-run prompt-node-control" type="button" ${node.running ? 'disabled' : ''}><i data-lucide="${node.running ? 'loader-2' : 'play'}"></i><span>${node.running ? escapeHtml(tr('common.running')) : escapeHtml(CanvasLLMTasks.label(node.llmTask,tr('common.run')))}</span></button>
                 <button class="prompt-node-pill prompt-node-control prompt-system-toggle ${node.llmSystemEnabled ? 'active' : ''}" type="button"><i data-lucide="${node.llmSystemEnabled ? 'toggle-right' : 'toggle-left'}"></i><span>${escapeHtml(node.llmSystemEnabled ? tr('smart.promptLlmDisableSystem') : tr('smart.promptLlmEnableSystem'))}</span></button>
             </div>
-            ${node.llmSystemEnabled ? `<textarea class="prompt-node-control prompt-llm-system" placeholder="${escapeHtml(tr('smart.promptLlmSystemPlaceholder'))}">${escapeHtml(systemPrompt || 'You are a helpful prompt assistant.')}</textarea>` : ''}
+            ${node.llmSystemEnabled ? `<textarea class="prompt-node-control prompt-llm-system" ${roControlAttr} placeholder="${escapeHtml(tr('smart.promptLlmSystemPlaceholder'))}">${escapeHtml(systemPrompt || 'You are a helpful prompt assistant.')}</textarea>` : ''}
         </div>` : '';
     return `<div class="prompt-node-card">
         <textarea class="prompt-node-text prompt-node-control" ${readonly} placeholder="${escapeHtml(tr('smart.promptPlaceholderNode'))}">${escapeHtml(node.text || '')}</textarea>
@@ -7157,7 +7355,7 @@ function promptNodeBodyHtml(node){
             <button class="prompt-node-pill prompt-llm-toggle ${node.llmEnabled ? 'active' : ''}" type="button"><i data-lucide="sparkles"></i><span>LLM</span></button>
         </div>
         ${node.promptSplitEnabled ? `<div class="prompt-node-split-row">
-            <label class="prompt-node-split-control prompt-node-control"><span>分隔符</span><input class="prompt-node-separator" type="text" value="${escapeHtml(node.promptSeparator)}" maxlength="8" placeholder=";"></label>
+            <label class="prompt-node-split-control prompt-node-control"><span>分隔符</span><input class="prompt-node-separator" type="text" ${roControlAttr} value="${escapeHtml(node.promptSeparator)}" maxlength="8" placeholder=";"></label>
             <span class="prompt-node-split-count">${promptItems.length || 0} 段</span>
         </div>
         <div class="prompt-node-segments" style="height:${promptSplitPreviewH}px">${promptItems.length ? promptItems.map((item, index) => `<div class="prompt-node-segment"><span>${index + 1}</span><p>${escapeHtml(item)}</p></div>`).join('') : ''}</div>
@@ -7432,6 +7630,18 @@ function smartNodeToolbarHtml(node){
     const item = imageForDisplay(images[smartNodeToolbarImageIndex(node)] || images.find(img => img?.url));
     if(!item?.url) return '';
     const kind = mediaKindForItem(item);
+    if(isSmartCanvasReadOnly()){
+        const promptText = String(node.runPrompt || node.runModelPrompt || node.promptDraftText || '').trim();
+        const roActions = [
+            {key:'preview', icon:'eye', label:'预览', enabled:kind === 'image' || kind === 'video'},
+            ...(promptText ? [{key:'copy-prompt', icon:'copy', label:'复制提示词', enabled:true}] : []),
+            {key:'download', icon:'download', label:'下载', enabled:true}
+        ];
+        return `<div class="smart-node-floating-menu" data-smart-node-menu="1">${roActions.map(action => `
+            <button type="button" data-smart-node-action="${escapeAttr(action.key)}" data-node-id="${escapeAttr(node.id)}" ${action.enabled ? '' : 'disabled'} title="${escapeAttr(action.label)}">
+                <i data-lucide="${escapeAttr(action.icon)}"></i><span>${escapeHtml(action.label)}</span>
+            </button>`).join('')}</div>`;
+    }
     const canEditImage = kind === 'image';
     const imageCount = images.filter(img => mediaKindForItem(imageForDisplay(img)) === 'image' && imageForDisplay(img)?.url).length;
     const gridLabel = imageCount > 1 ? '宫格拼接' : '宫格切分';
@@ -7474,20 +7684,30 @@ function runSmartNodeToolbarAction(nodeId, action){
     selectedId = nodeId;
     selectedIds = [];
     selectedImage = {nodeId, index};
+    if(action === 'copy-prompt'){
+        const promptText = String(node.runPrompt || node.runModelPrompt || node.promptDraftText || '').trim();
+        if(!promptText){ toast('当前节点暂无提示词'); return; }
+        copyTextToClipboard(promptText).then(ok => toast(ok ? '已复制提示词' : '复制失败'));
+        return;
+    }
     if(action === 'download'){
         downloadPreviewFile(node.images?.[index] || item);
+        return;
+    }
+    if(action === 'preview'){
+        openImagePreview(nodeId, index);
+        return;
+    }
+    if(isSmartCanvasReadOnly()){
+        notifySmartReadOnlyEdit();
         return;
     }
     if(action === 'canvas'){
         duplicateSmartNodeMediaToCanvas(node, index);
         return;
     }
-    if(kind !== 'image' && action !== 'preview'){
+    if(kind !== 'image'){
         toast('当前素材不支持该操作');
-        return;
-    }
-    if(action === 'preview'){
-        openImagePreview(nodeId, index);
         return;
     }
     const modeMap = {crop:'crop', outpaint:'outpaint', mask:'mask', brush:'brush', grid:'grid'};
@@ -7503,13 +7723,18 @@ function smartGroupToolbarHtml(node){
     if(!isSmartGroupNode(node)) return '';
     const hasContent = (node.images || []).some(img => img?.url) || smartGroupMembers(node).length > 0;
     const imageCount = (node.images || []).filter(img => img?.url).length;
-    const actions = [
-        {key:'arrange', icon:'layout-grid', label:'整理排列', enabled:hasContent},
-        {key:'preview', icon:'eye', label:'预览', enabled:imageCount > 0},
-        {key:'grid', icon:'grid-3x3', label:'宫格拼接', enabled:imageCount > 1},
-        {key:'download', icon:'archive', label:'批量下载', enabled:imageCount > 0},
-        {key:'ungroup', icon:'ungroup', label:'解散分组', enabled:true}
-    ];
+    const actions = isSmartCanvasReadOnly()
+        ? [
+            {key:'preview', icon:'eye', label:'预览', enabled:imageCount > 0},
+            {key:'download', icon:'archive', label:'批量下载', enabled:imageCount > 0}
+        ]
+        : [
+            {key:'arrange', icon:'layout-grid', label:'整理排列', enabled:hasContent},
+            {key:'preview', icon:'eye', label:'预览', enabled:imageCount > 0},
+            {key:'grid', icon:'grid-3x3', label:'宫格拼接', enabled:imageCount > 1},
+            {key:'download', icon:'archive', label:'批量下载', enabled:imageCount > 0},
+            {key:'ungroup', icon:'ungroup', label:'解散分组', enabled:true}
+        ];
     return `<div class="smart-node-floating-menu" data-smart-group-menu="1">${actions.map(action => `
         <button type="button" data-smart-group-action="${escapeAttr(action.key)}" data-node-id="${escapeAttr(node.id)}" ${action.enabled ? '' : 'disabled'} title="${escapeAttr(action.label)}">
             <i data-lucide="${escapeAttr(action.icon)}"></i><span>${escapeHtml(action.label)}</span>
@@ -7521,6 +7746,10 @@ function runSmartGroupToolbarAction(nodeId, action){
     selectedId = nodeId;
     selectedIds = [];
     selectedImage = {nodeId:'', index:-1};
+    if(isSmartCanvasReadOnly() && !['preview', 'download'].includes(action)){
+        notifySmartReadOnlyEdit();
+        return;
+    }
     if(action === 'arrange'){
         if(arrangeSmartGroupMembers(group)){ render(); scheduleSave(); toast('已整理分组'); }
         else toast('分组内没有可整理的节点');
@@ -7634,8 +7863,10 @@ function render(){
         const isGroup = isImageNode && imgs.length > 1;
         const isPending = ((node.pending || isQueued || isJimengPending) && imgs.length === 0);
         const body = nodeBodyHtml(node, layout) + smartImageTaskStatusHtml(node);
-        const deleteBtn = isGroup ? '' : `<button class="mini-x node-delete" type="button" title="${escapeHtml(tr('smart.deleteNode'))}"><i data-lucide="trash-2"></i></button>`;
-        const hint = isSmartGroup ? '双击添加 · 拖入归组 · 选中后生成' : isPending ? escapeHtml(tr('smart.hintPending')) : (imgs.length > 1 ? escapeHtml(tr('smart.hintMulti')) : imgs.length ? escapeHtml(tr('smart.hintSingle')) : escapeHtml(tr('smart.hintEmpty')));
+        const deleteBtn = (isGroup || isSmartCanvasReadOnly()) ? '' : `<button class="mini-x node-delete" type="button" title="${escapeHtml(tr('smart.deleteNode'))}"><i data-lucide="trash-2"></i></button>`;
+        const hint = isSmartCanvasReadOnly()
+            ? (imgs.length ? '只读预览 · 双击查看大图' : '只读预览模式')
+            : (isSmartGroup ? '双击添加 · 拖入归组 · 选中后生成' : isPending ? escapeHtml(tr('smart.hintPending')) : (imgs.length > 1 ? escapeHtml(tr('smart.hintMulti')) : imgs.length ? escapeHtml(tr('smart.hintSingle')) : escapeHtml(tr('smart.hintEmpty'))));
         const html = `<div class="image-node ${isEmpty ? 'empty-node' : ''} ${isGroup ? 'group-node' : ''} ${isHistory ? 'history-group-node' : ''} ${isPrompt ? 'prompt-smart-node' : ''} ${isLoop ? 'loop-smart-node' : ''} ${isSmartGroup ? 'smart-group-node' : ''} ${isCompactMember ? 'smart-group-member-node' : ''} ${isNodeSelected(node.id) ? 'selected' : ''} ${(dragState?.groupIds?.includes(node.id) || dragState?.id === node.id) ? 'dragging' : ''} ${node.running ? 'node-running' : ''} ${isPending ? 'node-pending' : ''}" data-id="${escapeHtml(node.id)}" style="left:${node.x || 0}px;top:${node.y || 0}px;width:${layout.width}px;height:${layout.height}px">
             <div class="node-head"><div class="node-title">${title}</div><div class="node-actions">${deleteBtn}</div></div>
             ${!isEmpty && !isGroup ? `<div class="floating-node-actions"><button class="mini-x node-delete" type="button" title="${escapeHtml(tr('smart.deleteNode'))}"><i data-lucide="trash-2"></i></button></div>` : ''}
@@ -7801,12 +8032,14 @@ function bindConnectionEvents(){
         if(el.classList.contains('conn-hit')){
             el.addEventListener('dblclick', e => {
                 e.preventDefault(); e.stopPropagation();
+                if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
                 disconnectConnections(el.dataset.connIndex);
             });
             return;
         }
         el.addEventListener('click', e => {
             e.preventDefault(); e.stopPropagation();
+            if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
             disconnectConnections(el.dataset.connIndex);
         });
     });
@@ -7841,6 +8074,7 @@ function bindPromptNodeControls(el, node){
     if(textEl) {
         bindScrollableText(textEl);
         textEl.oninput = e => {
+            if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
             const prevExtra = promptNodeSplitExtraHeight(node);
             node.text = e.target.value;
             refreshPromptNodeSegmentsUi(el, node);
@@ -7854,6 +8088,7 @@ function bindPromptNodeControls(el, node){
     const separatorEl = el.querySelector('.prompt-node-separator');
     if(separatorEl) {
         separatorEl.oninput = e => {
+            if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
             const prevExtra = promptNodeSplitExtraHeight(node);
             node.promptSeparator = e.target.value || ';';
             refreshPromptNodeSegmentsUi(el, node);
@@ -7866,6 +8101,7 @@ function bindPromptNodeControls(el, node){
     if(splitToggle) splitToggle.onclick = e => {
         e.preventDefault();
         e.stopPropagation();
+        if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
         const prevExtra = promptNodeSplitExtraHeight(node);
         node.promptSplitEnabled = node.promptSplitEnabled !== true;
         if(node.promptSplitEnabled){
@@ -7879,11 +8115,13 @@ function bindPromptNodeControls(el, node){
     if(presetEdit) presetEdit.onclick = e => {
         e.preventDefault();
         e.stopPropagation();
+        if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
         editPromptPresetForNode(node);
     };
     const toggle = el.querySelector('.prompt-llm-toggle');
     if(toggle) toggle.onclick = e => {
         e.preventDefault(); e.stopPropagation();
+        if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
         node.llmEnabled = !node.llmEnabled;
         if(node.llmEnabled){
             node.llmProvider = resolveChatProviderId(node.llmProvider || '');
@@ -7900,17 +8138,23 @@ function bindPromptNodeControls(el, node){
     const providerEl = el.querySelector('.prompt-llm-provider');
     if(providerEl) providerEl.onchange = e => {
         e.stopPropagation();
+        if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
         node.llmProvider = resolveChatProviderId(e.target.value);
         node.llmModel = resolveChatModel('', node.llmProvider);
         render();
         scheduleSave();
     };
     const modelEl = el.querySelector('.prompt-llm-model');
-    if(modelEl) modelEl.onchange = e => { e.stopPropagation(); node.llmModel = e.target.value; scheduleSave(); };
+    if(modelEl) modelEl.onchange = e => {
+        e.stopPropagation();
+        if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
+        node.llmModel = e.target.value; scheduleSave();
+    };
     const systemToggleEl = el.querySelector('.prompt-system-toggle');
     if(systemToggleEl) systemToggleEl.onclick = e => {
         e.preventDefault();
         e.stopPropagation();
+        if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
         const prevHeight = Number(node.h) || 0;
         node.llmSystemEnabled = !node.llmSystemEnabled;
         if(node.llmSystemEnabled) node.h = Math.max(prevHeight, promptNodeExpandedHeight(node));
@@ -7919,13 +8163,14 @@ function bindPromptNodeControls(el, node){
         scheduleSave();
     };
     const systemEl = el.querySelector('.prompt-llm-system');
-    if(systemEl) { bindScrollableText(systemEl); systemEl.oninput = e => { node.llmSystemPrompt = e.target.value; scheduleSave(); }; }
+    if(systemEl) { bindScrollableText(systemEl); systemEl.oninput = e => { if(isSmartCanvasReadOnly()) return; node.llmSystemPrompt = e.target.value; scheduleSave(); }; }
     const instructionEl = el.querySelector('.prompt-llm-instruction');
-    if(instructionEl) { bindScrollableText(instructionEl); instructionEl.oninput = e => { node.llmInstruction = e.target.value; scheduleSave(); }; }
+    if(instructionEl) { bindScrollableText(instructionEl); instructionEl.oninput = e => { if(isSmartCanvasReadOnly()) return; node.llmInstruction = e.target.value; scheduleSave(); }; }
     const instructionResizeEl = el.querySelector('[data-llm-instruction-resize]');
     if(instructionResizeEl) instructionResizeEl.addEventListener('mousedown', e => {
         if(e.button !== 0) return;
         e.preventDefault(); e.stopPropagation();
+        if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
         llmInstructionResizeState = {id:node.id, startY:e.clientY, startH:promptLlmInstructionHeight(node), startNodeH:promptNodeLayoutSize(node).height};
         // 拖动期间屏蔽文本框的指针/选区，否则上拉时光标滑到上方输入框会被它抢走（选中文字/失焦）。
         document.body.classList.add('smart-node-resize', 'smart-llm-instr-resize');
@@ -7936,19 +8181,29 @@ function bindPromptNodeControls(el, node){
         if(e.button !== 0) return;
         e.preventDefault();
         e.stopPropagation();
+        if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
         promptSplitResizeState = {id:node.id, startY:e.clientY, startH:promptNodeSplitPreviewHeight(node), startNodeH:promptNodeLayoutSize(node).height};
         document.body.classList.add('smart-node-resize', 'smart-prompt-split-resize');
         capturePendingUndo();
     });
     const runEl = el.querySelector('.prompt-node-run');
-    if(runEl) runEl.onclick = e => { e.preventDefault(); e.stopPropagation(); runPromptLLMNode(node.id); };
+    if(runEl) runEl.onclick = e => { e.preventDefault(); e.stopPropagation(); if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; } runPromptLLMNode(node.id); };
 }
 function bindLoopNodeControls(el, node){
+    const ro = isSmartCanvasReadOnly();
     el.querySelectorAll('.loop-smart-control').forEach(control => {
         control.addEventListener('mousedown', e => e.stopPropagation());
         control.addEventListener('click', e => e.stopPropagation());
         control.addEventListener('dblclick', e => e.stopPropagation());
+        if(ro){
+            if(control.tagName === 'INPUT' || control.tagName === 'SELECT') control.disabled = true;
+            if(control.isContentEditable) control.setAttribute('contenteditable', 'false');
+        }
     });
+    if(ro){
+        el.querySelectorAll('.loop-smart-text').forEach(bindScrollableText);
+        return;
+    }
     const loopNumberBounds = key => {
         if(key === 'loopStart') return {min:1, max:9999};
         if(key === 'imageBatchSize') return {min:1, max:100};
@@ -8252,6 +8507,10 @@ function bindNodeEvents(){
             el.ondblclick = e => {
                 e.preventDefault();
                 e.stopPropagation();
+                if(isSmartCanvasReadOnly()){
+                    runSmartGroupToolbarAction(id, 'preview');
+                    return;
+                }
                 selectedId = id;
                 selectedIds = [];
                 selectedImage = {nodeId:'', index:-1};
@@ -8260,7 +8519,7 @@ function bindNodeEvents(){
         }
         el.onclick = e => {
             e.stopPropagation();
-            if(Date.now() < suppressNodeClickUntil) return;
+            if(didPan || Date.now() < suppressNodeClickUntil) return;
             const node = nodes.find(n => n.id === id);
             hideRunTimerForNode(node);
             const alreadySelected = selectedId === id && selectedIds.length === 0 && selectedImage.nodeId === '';
@@ -8284,6 +8543,7 @@ function bindNodeEvents(){
         }, true);
         nodeDrop?.addEventListener('click', e => {
             e.preventDefault(); e.stopPropagation();
+            if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
             hideRunTimerForNode(nodes.find(n => n.id === id));
             selectedId = id;
             selectedIds = [];
@@ -8297,6 +8557,7 @@ function bindNodeEvents(){
         el.querySelectorAll('.node-delete').forEach(btn => {
             btn.addEventListener('click', e => {
                 e.preventDefault(); e.stopPropagation();
+                if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
                 deleteNodeFromButton(id);
             });
         });
@@ -8341,6 +8602,7 @@ function bindNodeEvents(){
         el.querySelectorAll('.image-delete').forEach(btn => {
             btn.addEventListener('click', e => {
                 e.preventDefault(); e.stopPropagation();
+                if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
                 deleteImage(id, Number(btn.dataset.imageIndex));
             });
         });
@@ -8362,6 +8624,7 @@ function bindNodeEvents(){
                 e.preventDefault();
                 e.stopPropagation();
                 e.stopImmediatePropagation();
+                if(isSmartCanvasReadOnly()) return;
                 clearImageClickTimer();
                 suppressImageClickUntil = Date.now() + 260;
                 renameSmartNodeImage(targetNodeId, imageIndex);
@@ -8480,6 +8743,7 @@ function bindNodeEvents(){
                 if(e.target.closest('video,audio')) return;
                 if(e.button !== 0 || e.target.closest('.mini-x')) return;
                 if(e.detail >= 2) return;
+                if(isSmartCanvasReadOnly()) return;
                 const node = nodes.find(n => n.id === id);
                 const refNodeId = item.dataset.refNodeId || '';
                 if(refNodeId && refNodeId !== id) return;
@@ -8496,6 +8760,7 @@ function bindNodeEvents(){
         el.querySelector('.node-resize-handle')?.addEventListener('mousedown', e => {
             if(e.button !== 0) return;
             e.preventDefault(); e.stopPropagation();
+            if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
             const node = nodes.find(n => n.id === id);
             if(!node) return;
             const rect = nodeRect(node);
@@ -8521,8 +8786,17 @@ function bindNodeEvents(){
             capturePendingUndo();
         });
         const beginNodeDrag = e => {
-            if(e.button !== 0 || e.target.closest('.mini-x, .smart-node-floating-menu, .node-resize-handle, .thumb-item, .node-port, .prompt-node-control, select, input, textarea, button')) return;
+            if(e.button !== 0 || e.target.closest('.mini-x, .smart-node-floating-menu, .node-resize-handle, .thumb-item, .node-port, .prompt-node-control, select, input, textarea, button, video, audio')) return;
             if(e.target.closest('.prompt-node-pill, textarea:not(.prompt-node-text)')) return;
+            if(isSmartCanvasReadOnly()){
+                if(e.detail >= 2) return;
+                e.preventDefault();
+                e.stopPropagation();
+                didPan = false;
+                panState = {button:0, startX:e.clientX, startY:e.clientY, ox:viewport.x, oy:viewport.y};
+                shell.classList.add('panning');
+                return;
+            }
             e.preventDefault(); e.stopPropagation();
             window.getSelection?.()?.removeAllRanges?.();
             if(document.activeElement?.blur) document.activeElement.blur();
@@ -8546,6 +8820,7 @@ function bindNodeEvents(){
             port.addEventListener('mousedown', e => {
                 if(e.button !== 0) return;
                 e.preventDefault(); e.stopPropagation();
+                if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
                 const portType = port.dataset.port;
                 const p = screenToWorld(e);
                 portDragState = {
@@ -8565,10 +8840,14 @@ function bindNodeEvents(){
             port.addEventListener('dblclick', e => { e.stopPropagation(); });
         });
         el.onmousedown = beginNodeDrag;
-        el.ondragover = e => setSmartDropCopyEffect(e);
+        el.ondragover = e => {
+            if(isSmartCanvasReadOnly()){ e.preventDefault(); e.dataTransfer.dropEffect = 'none'; return; }
+            setSmartDropCopyEffect(e);
+        };
         el.ondrop = async e => {
             e.preventDefault();
             e.stopPropagation();
+            if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
             const payload = await resolveSmartImageDropPayload(e.dataTransfer);
             if(payload.type === 'none') return;
             await handleSmartImageDropPayload(payload, id);
@@ -9113,6 +9392,7 @@ function setImageEditMode(mode, userTouched=false){
     const editKind = mediaKindForItem(currentEditImage().image || {});
     const isVideoPreview = editKind === 'video';
     if(isVideoPreview && mode !== 'preview') mode = 'preview';
+    if(isSmartCanvasReadOnly() && mode !== 'preview') mode = 'preview';
     if(userTouched) imageEditModeTouched = true;
     const prev = imageEditMode;
     if(mode !== 'brush') removeEditTextInlineEditor(true);
@@ -11419,6 +11699,7 @@ async function applyImageResize(){
     scheduleSave();
 }
 function applyImageEdit(){
+    if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
     if(imageEditMode === 'preview') return;
     if(imageEditMode === 'outpaint') return applyImageOutpaint();
     if(imageEditMode === 'mask') return applyImageMask();
@@ -11498,6 +11779,14 @@ function updateComposer(){
         composerUpdateTimer = 0;
     }
     composerUpdateSeq++;
+    if(isSmartCanvasReadOnly()){
+        composer.classList.remove('open');
+        if(cascadeRunBtn) cascadeRunBtn.style.display = 'none';
+        activeComposerSubject = null;
+        lastComposerNodeId = '';
+        setPromptInputLocked(true);
+        return;
+    }
     const node = selectedNode();
     syncRunButtonState(node);
     if(smartCascadeSilentSelection && !activeComposerSubject){
@@ -12094,6 +12383,7 @@ function appendImagesToSmartNode(uploaded, targetId='', opts={}){
     return node;
 }
 async function handleFiles(files, targetId='', opts={}){
+    if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
     try {
         const fileList = [...(files || [])].filter(isSupportedUploadFile).slice(0, SMART_UPLOAD_MAX);
         if(!fileList.length) return;
@@ -14325,6 +14615,7 @@ async function runSmartCascadeRoundsWithLimit(roundIndexes, limit, runner, runSt
     await Promise.all(workers);
 }
 async function runSmartCascade(targetNode=null){
+    if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
     const tail = targetNode || selectedNode();
     if(!canRunSmartCascade(tail)){ toast('请选择链路结尾图片节点'); return; }
     savePromptDraftForCurrent();
@@ -14546,6 +14837,7 @@ function runSmartCascadeFromLoop(loopId){
     runSmartCascade(tail);
 }
 async function runGeneration(){
+    if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
     const node = selectedNode();
     if(!node) return;
     try { validateSmartTextInputs(node); }
@@ -14747,6 +15039,7 @@ function resumeSmartLLMTasks(){
     });
 }
 async function runPromptLLMNode(nodeId){
+    if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
     const node = nodes.find(n => n.id === nodeId);
     if(!node || node.type !== 'smart-prompt' || node.running) return;
     try { validateSmartTextInputs(node); }
@@ -15623,6 +15916,7 @@ function finishSelection(event){
     setTimeout(() => { selectionJustFinished = false; }, 0);
 }
 function groupSelectedNodes(){
+    if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
     const ids = selectedIds.length ? selectedIds.slice() : (selectedId ? [selectedId] : []);
     const selected = ids.map(id => nodes.find(n => n.id === id)).filter(n => n && !isSmartGroupNode(n));
     if(selected.length < 1){ toast('请选择要放入分组的节点'); return; }
@@ -15655,6 +15949,7 @@ function groupSelectedNodes(){
     scheduleSave();
 }
 function ungroupNode(groupId){
+    if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return false; }
     const group = nodes.find(n => n.id === groupId);
     if(!group) return false;
     // 释放智能分组：把收进卡片的图片重新拆成独立图片节点（平铺在分组原位置），提示词/循环成员原地保留，再删除分组容器。
@@ -15806,6 +16101,7 @@ function closeCreateMenu(){
     createMenuGroupId = '';
 }
 function openCreateMenu(event, options={}){
+    if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
     if(!createMenu) return;
     createMenuPoint = screenToWorld(event);
     createMenuGroupId = options.groupId || '';
@@ -15828,6 +16124,7 @@ function addCreatedNodeToMenuGroup(node){
     }
 }
 function createNodeFromMenu(type){
+    if(isSmartCanvasReadOnly()){ closeCreateMenu(); notifySmartReadOnlyEdit(); return null; }
     const p = createMenuPoint || viewportCenter();
     const groupId = createMenuGroupId;
     closeCreateMenu();
@@ -15843,6 +16140,7 @@ function createNodeFromMenu(type){
 }
 // Narrow dock adapters reuse the existing creation/undo/save and composer paths.
 function createSmartDockNode(type){
+    if(isSmartCanvasReadOnly()){ closeCreateMenu(); notifySmartReadOnlyEdit(); return null; }
     if(!canvas) return;
     closeCreateMenu();
     createMenuPoint = viewportCenter();
@@ -15850,6 +16148,7 @@ function createSmartDockNode(type){
     return createNodeFromMenu(type);
 }
 function focusSmartDockGeneration(){
+    if(isSmartCanvasReadOnly()){ closeCreateMenu(); notifySmartReadOnlyEdit(); return; }
     if(!canvas) return;
     closeCreateMenu();
     if(zoomPreviewState) exitZoomPreview();
@@ -15902,6 +16201,11 @@ shell.onmousedown = e => {
     shell.classList.add('panning');
 };
 shell.oncontextmenu = e => {
+    if(isSmartCanvasReadOnly()){
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+    }
     if((e.ctrlKey || e.metaKey) || isRKeyDown){
         e.preventDefault();
         e.stopPropagation();
@@ -15923,6 +16227,7 @@ shell.oncontextmenu = e => {
     openCreateMenu(e);
 };
 shell.ondblclick = e => {
+    if(isSmartCanvasReadOnly()) return;
     if(didPan || e.target.closest('.image-node,.composer,.smart-back,.asset-panel,.asset-toggle,.smart-log-toggle,.smart-shortcut-toggle,.smart-workflow-toggle,.log-modal,.shortcut-modal,.image-edit-modal,.create-menu,.canvas-dock,.canvas-add-menu')) return;
     if(document.getElementById('imageEditModal')?.classList.contains('open')) return;
     e.preventDefault();
@@ -16431,9 +16736,13 @@ shell.addEventListener('wheel', e => {
     applyViewport();
     scheduleSave();
 }, {passive:false});
-shell.ondragover = e => setSmartDropCopyEffect(e, true);
+shell.ondragover = e => {
+    if(isSmartCanvasReadOnly()){ e.preventDefault(); e.dataTransfer.dropEffect = 'none'; return; }
+    setSmartDropCopyEffect(e, true);
+};
 shell.ondrop = async e => {
     e.preventDefault();
+    if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
     if(e.target.closest('.image-node')) return;
     const p = screenToWorld(e);
     const assetRaw = e.dataTransfer.getData('application/x-smart-asset');
@@ -16441,6 +16750,10 @@ shell.ondrop = async e => {
         try {
             const asset = JSON.parse(assetRaw);
             if(asset?.url) {
+                if(String(asset.kind || '').toLowerCase() === 'workflow'){
+                    await importSmartWorkflowAssetUrl(asset.url, asset.name || 'workflow', asset);
+                    return;
+                }
                 pushUndo();
                 createImageNodeAt(p, [assetNodeImageFromItem(asset)], {skipUndo:true});
             }
@@ -16452,6 +16765,13 @@ shell.ondrop = async e => {
     await handleSmartImageDropPayload(payload, '', {point:p, forceNew:true});
 };
 window.addEventListener('paste', e => {
+    if(isSmartCanvasReadOnly()){
+        if(!isEditableTarget(e.target)){
+            e.preventDefault();
+            notifySmartReadOnlyEdit();
+        }
+        return;
+    }
     const files = [...(e.clipboardData?.files || [])].filter(isSupportedUploadFile);
     if(files.length){
         lastImagePasteAt = Date.now();
@@ -16502,6 +16822,7 @@ window.addEventListener('keydown', e => {
         return;
     }
     if((e.ctrlKey || e.metaKey) && key === 'v' && !isEditableTarget(e.target) && nodeClipboard?.nodes?.length){
+        if(isSmartCanvasReadOnly()){ e.preventDefault(); notifySmartReadOnlyEdit(); return; }
         const requestedAt = Date.now();
         setTimeout(() => {
             if(lastImagePasteAt >= requestedAt) return;
@@ -16515,11 +16836,13 @@ window.addEventListener('keydown', e => {
     }
     if((e.ctrlKey || e.metaKey) && key === 'z' && !isEditableTarget(e.target)){
         e.preventDefault();
+        if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
         performUndo();
         return;
     }
     if((e.key === 'Delete' || e.key === 'Backspace') && (selectedId || selectedIds.length) && !isEditableTarget(e.target)){
         e.preventDefault();
+        if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
         const ids = selectedIds.length ? selectedIds.slice() : [selectedId];
         pushUndo();
         ids.forEach(id => { undoSuppressed = true; deleteNode(id); undoSuppressed = false; });
@@ -16528,12 +16851,14 @@ window.addEventListener('keydown', e => {
     }
     if((e.ctrlKey || e.metaKey) && e.shiftKey && key === 'g' && !isEditableTarget(e.target)){
         e.preventDefault();
+        if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
         const ids = selectedIds.length ? selectedIds.slice() : (selectedId ? [selectedId] : []);
         const ok = ids.map(id => ungroupNode(id)).some(Boolean);
         if(ok) return;
     }
     if((e.ctrlKey || e.metaKey) && key === 'g' && !e.shiftKey && !isEditableTarget(e.target)){
         e.preventDefault();
+        if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
         groupSelectedNodes();
     }
 });
@@ -17305,7 +17630,8 @@ try {
     };
 } catch(e) {}
 window.addEventListener('focus', () => {
-    if(Date.now() - lastConfigRefreshAt > 1200) refreshSmartConfigFromSettings();
+    // 供应商/工作流变更已通过 BroadcastChannel 实时推送；焦点切回时降低轮询频率，避免开合 DevTools 引发高频重绘
+    if(Date.now() - lastConfigRefreshAt > 20000) refreshSmartConfigFromSettings();
 });
 document.addEventListener('visibilitychange', checkSmartCanvasVersion);
 window.addEventListener('online', checkSmartCanvasVersion);
@@ -17353,14 +17679,15 @@ document.addEventListener('click',event=>{
     const source=nodes.find(node=>(node.images || []).some(item=>item.url===target.dataset.comfyTextUrl));
     const result=ComfyOutputs.items(source?.images || []).find(item=>item.url===target.dataset.comfyTextUrl);
     if(result)ComfyOutputs.open(result,{
-        createPrompt:(text,item)=>{const prompt=createPromptNode((source.x || 0)+360,source.y || 0);prompt.text=text;prompt.sourceResultId=item.result_id;prompt.sourceRunId=item.run_id || '';render();scheduleSave();},
-        select:item=>{const stored=source.images.find(value=>value.url===item.url);Object.assign(stored,item);source.selectedResultId=item.result_id;source.selectedResult={...item};render();scheduleSave();}
+        createPrompt:(text,item)=>{if(isSmartCanvasReadOnly()){notifySmartReadOnlyEdit();return;}const prompt=createPromptNode((source.x || 0)+360,source.y || 0);prompt.text=text;prompt.sourceResultId=item.result_id;prompt.sourceRunId=item.run_id || '';render();scheduleSave();},
+        select:item=>{if(isSmartCanvasReadOnly()){notifySmartReadOnlyEdit();return;}const stored=source.images.find(value=>value.url===item.url);Object.assign(stored,item);source.selectedResultId=item.result_id;source.selectedResult={...item};render();scheduleSave();}
     });
 },true);
 
 GenerationTaskCenter.attach({
     canvasContext:()=>{const id=canvas?.id;return {id,isCurrent:()=>canvas?.id===id};},
     addResult:async(item,task)=>{
+        if(isSmartCanvasReadOnly()){notifySmartReadOnlyEdit();return;}
         let node;
         if(item.kind==='text'){
             const text=item.text;
@@ -17373,6 +17700,7 @@ GenerationTaskCenter.attach({
     modalId:'smartLogModal',listId:'smartLogList',
     previewMedia:item=>smartLogPreviewNode(item.url,item.kind),
     createPrompt:(text,result)=>{
+        if(isSmartCanvasReadOnly()){notifySmartReadOnlyEdit();return;}
         const point=viewportCenter(),node=createPromptNode(point.x,point.y);
         Object.assign(node,{text,sourceResultId:result.result_id || result.url,sourceRunId:result.run_id || ''});
         render();scheduleSave();
@@ -17383,6 +17711,7 @@ CharacterStudio.mount({
     selection:()=>nodes.filter(node=>selectedIds.includes(node.id)||node.id===selectedId)
         .flatMap(node=>node.images || []).filter(item=>!item.kind || item.kind==='image').map(item=>item.url).filter(Boolean),
     insert:profile=>{
+        if(isSmartCanvasReadOnly()){notifySmartReadOnlyEdit();return false;}
         if(!canvas) throw new Error('请先选择或创建画布');
         const node=createImageNodeAt(viewportCenter(),profile.images.map((url,index)=>({url,name:profile.name+' · '+(index+1),kind:'image'})));
         node.title=profile.name; node.characterRef={id:profile.id,revision:profile.revision};
@@ -17393,6 +17722,28 @@ CharacterStudio.mount({
 // Shared collection UI; preserve existing typed media insertion and saves.
 canvasAssetShelf=window.CanvasAssetShelf?.install({
     items:()=>window.CanvasAssetShelf.mediaFromNodes(nodes),
-    insert:(item,screenPoint)=>createImageNodeAt(screenPoint?screenToWorld({clientX:screenPoint.x,clientY:screenPoint.y}):viewportCenter(),
-        [{url:item.url,name:item.name || '参考素材',kind:item.kind || window.CanvasAssetShelf.mediaKind(item),width:item.width,height:item.height}])
+    insert:(item,screenPoint)=>{
+        if(isSmartCanvasReadOnly()){notifySmartReadOnlyEdit();return null;}
+        return createImageNodeAt(screenPoint?screenToWorld({clientX:screenPoint.x,clientY:screenPoint.y}):viewportCenter(),
+            [assetNodeImageFromItem(item, '参考素材')]);
+    }
 });
+
+// 跨页实时同步：素材库、提示词库、本地素材或角色库在其它页面变更时自动刷新当前智能画布抽屉与弹窗
+if(window.WorkspaceScopeUI){
+    let _smartWsSyncTimer = null;
+    window.WorkspaceScopeUI.onWorkspaceEvent(evt => {
+        const t = evt?.type || '';
+        clearTimeout(_smartWsSyncTimer);
+        _smartWsSyncTimer = setTimeout(() => {
+            if(t === 'asset_library_updated' || t === 'local_assets_updated'){
+                loadAssetLibrary();
+                if(canvasAssetShelf && typeof canvasAssetShelf.refresh === 'function') canvasAssetShelf.refresh().catch(() => {});
+            } else if(t === 'prompt_library_updated'){
+                loadPromptTemplates();
+            } else if(t === 'character_library_updated'){
+                try { window.CharacterStudio?.reloadIfOpen?.(); } catch(_) {}
+            }
+        }, 280);
+    });
+}

@@ -1,0 +1,734 @@
+"""阶段 1 自动化测试：Schema v5 迁移恢复、五角色三层空间权限、独立快照沉淀与 WS 扇出。"""
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi import FastAPI, Request
+
+from enterprise import db as edb
+from enterprise import interceptors
+from enterprise import ws as enterprise_ws
+from enterprise.character_api import create_router as create_character_router
+from enterprise.character_repository import CharacterRepository
+from enterprise.characters import Characters
+from enterprise.migrations.canvas_workspace import release_registry as v4_registry
+from enterprise.migrations.versioned import (
+    apply_versioned_migrations,
+    inspect_schema_metadata,
+    restore_database_backup,
+)
+from enterprise.migrations.workspace_scope_v5 import (
+    is_workspace_scope_schema_ready,
+    release_registry as v5_registry,
+)
+from enterprise.policies import workspace_scope as ws_scope
+from enterprise.release.release_builder_v2 import _versioned_database_snapshot
+from enterprise.tests.test_department_governance import baseline
+from enterprise.workspace_api import create_router as create_workspace_router
+
+
+@pytest.fixture
+def env_v5(tmp_path: Path, monkeypatch):
+    """构建已迁移至 Schema v5 的隔离测试环境及五类测试角色账号。"""
+    data_root = tmp_path / "data"
+    data_root.mkdir(parents=True)
+    (data_root / "canvases").mkdir()
+    db_path = data_root / "enterprise.db"
+
+    baseline(db_path)
+    repo = Path(__file__).resolve().parents[2]
+    snap_v5 = json.loads(_versioned_database_snapshot(repo, tmp_path / "snap-v5.json", schema_version=5))
+
+    # 预埋 11.3 存量个人归属记录，用于验证 v4 -> v5 平滑回填
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute(
+            "INSERT INTO users(id,username,password_hash,display_name,is_admin,role,auth_version,is_active,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            ("u_sys", "sysadmin", "h", "系统管理员", 1, "super_admin", 1, 1, 100),
+        )
+        conn.execute(
+            "INSERT INTO users(id,username,password_hash,display_name,is_admin,role,auth_version,is_active,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            ("u_mgr", "deptmgr", "h", "设计部负责人", 0, "user", 1, 1, 100),
+        )
+        conn.execute(
+            "INSERT INTO users(id,username,password_hash,display_name,is_admin,role,auth_version,is_active,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            ("u_a", "member_a", "h", "设计成员A", 0, "user", 1, 1, 100),
+        )
+        conn.execute(
+            "INSERT INTO users(id,username,password_hash,display_name,is_admin,role,auth_version,is_active,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            ("u_b", "member_b", "h", "设计成员B", 0, "user", 1, 1, 100),
+        )
+        conn.execute(
+            "INSERT INTO users(id,username,password_hash,display_name,is_admin,role,auth_version,is_active,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            ("u_c", "member_c", "h", "市场成员C", 0, "user", 1, 1, 100),
+        )
+        conn.execute(
+            "INSERT INTO users(id,username,password_hash,display_name,is_admin,role,auth_version,is_active,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            ("u_off", "former_emp", "h", "已离职员工", 0, "user", 1, 0, 100),
+        )
+        conn.execute("INSERT INTO user_project_map(user_id,project_id,created_at) VALUES ('u_a','proj_legacy_a',100)")
+        conn.execute("INSERT INTO user_canvas_map(user_id,canvas_id,created_at) VALUES ('u_a','canvas_legacy_a',100)")
+        conn.execute("INSERT INTO user_canvas_map(user_id,canvas_id,created_at) VALUES ('u_off','canvas_off_1',100)")
+        conn.execute(
+            "INSERT INTO user_asset_object_map(object_type,object_id,user_id,created_at,updated_at) VALUES ('library','lib_legacy_a','u_a',100,100)"
+        )
+        conn.execute(
+            "INSERT INTO user_resource_map(user_id,resource_url,source,created_at) VALUES ('u_a','/assets/output/a_secret.png','test',100)"
+        )
+        conn.commit()
+
+    apply_versioned_migrations(
+        db_path,
+        tmp_path / "backups",
+        operation_id="migrate-to-v5",
+        target_version=5,
+        expected_target_schema_sha256=snap_v5["schema_objects_sha256"],
+        registry=v5_registry(),
+    )
+
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute("INSERT INTO departments(id,name,active) VALUES ('dept_design','设计部',1)")
+        conn.execute("INSERT INTO departments(id,name,active) VALUES ('dept_mkt','市场部',1)")
+        conn.execute("INSERT INTO department_members(user_id,department_id,manager) VALUES ('u_mgr','dept_design',1)")
+        conn.execute("INSERT INTO department_members(user_id,department_id,manager) VALUES ('u_a','dept_design',0)")
+        conn.execute("INSERT INTO department_members(user_id,department_id,manager) VALUES ('u_b','dept_design',0)")
+        conn.execute("INSERT INTO department_members(user_id,department_id,manager) VALUES ('u_c','dept_mkt',0)")
+        conn.commit()
+
+    from enterprise.paths import derive_development_path_roots
+
+    fake_roots = derive_development_path_roots(tmp_path)
+    monkeypatch.setattr(edb, "DB_PATH", str(db_path))
+    monkeypatch.setattr(edb, "PATH_ROOTS", fake_roots)
+    monkeypatch.setattr(interceptors, "PATH_ROOTS", fake_roots)
+    monkeypatch.setattr(interceptors, "_CANVAS_DATA_DIR", data_root / "canvases")
+    monkeypatch.setattr(interceptors, "_ASSET_LIBRARY_FILE", data_root / "asset_library.json")
+    import enterprise.workspace_api as wapi
+
+    monkeypatch.setattr(wapi, "PATH_ROOTS", fake_roots)
+
+    principals = {
+        "sys": {"user_id": "u_sys", "username": "sysadmin", "role": "super_admin", "is_admin": True, "auth_version": 1},
+        "mgr": {"user_id": "u_mgr", "username": "deptmgr", "role": "user", "is_admin": False, "auth_version": 1},
+        "a": {"user_id": "u_a", "username": "member_a", "role": "user", "is_admin": False, "auth_version": 1},
+        "b": {"user_id": "u_b", "username": "member_b", "role": "user", "is_admin": False, "auth_version": 1},
+        "c": {"user_id": "u_c", "username": "member_c", "role": "user", "is_admin": False, "auth_version": 1},
+    }
+    return {"tmp": tmp_path, "data_root": data_root, "db_path": db_path, "users": principals}
+
+
+def test_schema_v5_migration_backfill_and_rollback(tmp_path: Path):
+    """验证 v2 -> v4 -> v5 迁移、存量回填与失败备份回滚完整性。"""
+    db_path = baseline(tmp_path / "enterprise.db")
+    repo = Path(__file__).resolve().parents[2]
+    snap_v4 = json.loads(_versioned_database_snapshot(repo, tmp_path / "snap-v4.json", schema_version=4))
+    snap_v5 = json.loads(_versioned_database_snapshot(repo, tmp_path / "snap-v5.json", schema_version=5))
+
+    apply_versioned_migrations(
+        db_path,
+        tmp_path / "backups-v4",
+        operation_id="to-v4",
+        target_version=4,
+        expected_target_schema_sha256=snap_v4["schema_objects_sha256"],
+        registry=v4_registry(),
+    )
+    assert inspect_schema_metadata(db_path)["schema_version"] == 4
+
+    res_v5 = apply_versioned_migrations(
+        db_path,
+        tmp_path / "backups-v5",
+        operation_id="to-v5",
+        target_version=5,
+        expected_target_schema_sha256=snap_v5["schema_objects_sha256"],
+        registry=v5_registry(),
+    )
+    assert inspect_schema_metadata(db_path)["schema_version"] == 5
+    with closing(sqlite3.connect(db_path)) as conn:
+        assert is_workspace_scope_schema_ready(conn) is True
+
+    # 验证可从 v5 备份完整回滚至 v4
+    restored = restore_database_backup(
+        db_path,
+        res_v5.backup.manifest_path,
+        expected_current_database_sha256=res_v5.post_migration_database_sha256,
+        expected_backup_manifest_sha256=res_v5.backup.manifest_sha256,
+    )
+    assert restored.restored_schema_version == 4
+    with closing(sqlite3.connect(db_path)) as conn:
+        assert is_workspace_scope_schema_ready(conn) is False
+
+
+def test_five_role_permission_matrix_and_backfill(env_v5):
+    """验证五类角色在个人、部门公共、公司公共与成员空间上的精确读写矩阵。"""
+    u = env_v5["users"]
+    sys_actor = ws_scope.resolve_actor_context(u["sys"])
+    mgr_actor = ws_scope.resolve_actor_context(u["mgr"])
+    a_actor = ws_scope.resolve_actor_context(u["a"])
+    b_actor = ws_scope.resolve_actor_context(u["b"])
+    c_actor = ws_scope.resolve_actor_context(u["c"])
+
+    # 1. 存量项目/画布已自动回填为 member_a 个人空间
+    p_meta = ws_scope.get_project_scope("proj_legacy_a")
+    assert p_meta.scope == "personal" and p_meta.owner_user_id == "u_a"
+    assert ws_scope.can_read(a_actor, p_meta) is True
+    assert ws_scope.can_read(b_actor, p_meta) is False
+    assert ws_scope.can_read(c_actor, p_meta) is False
+    assert ws_scope.can_read(mgr_actor, p_meta) is True
+    assert ws_scope.can_write(mgr_actor, p_meta, action="edit") is False
+    assert ws_scope.can_write(mgr_actor, p_meta, action="delete") is False
+    assert ws_scope.can_read(sys_actor, p_meta) is True
+    assert ws_scope.can_write(sys_actor, p_meta, action="edit") is True
+
+    # 2. 画布访问模式：系统管理员对成员私人画布默认只读 + 可显式开启代管编辑
+    c_meta = ws_scope.get_canvas_scope("canvas_legacy_a")
+    sys_profile = ws_scope.canvas_access_profile(sys_actor, c_meta)
+    assert sys_profile["default_read_only"] is True and sys_profile["can_custody_edit"] is True
+    mgr_profile = ws_scope.canvas_access_profile(mgr_actor, c_meta)
+    assert mgr_profile["default_read_only"] is True and mgr_profile["can_custody_edit"] is False
+
+    # 3. 部门公共空间：同部门普通员工可追加归档并仅改删本人项，不能建删结构；跨部门成员 C 完全拒绝
+    dept_struct = ws_scope.ScopeMeta(scope="department", department_id="dept_design")
+    assert ws_scope.can_write(a_actor, dept_struct, action="append_archive") is True
+    assert ws_scope.can_write(a_actor, dept_struct, action="manage_structure") is False
+    assert ws_scope.can_write(mgr_actor, dept_struct, action="manage_structure") is True
+    assert ws_scope.can_read(c_actor, dept_struct) is False
+    assert ws_scope.can_write(c_actor, dept_struct, action="append_archive") is False
+
+    dept_item_by_a = ws_scope.ScopeMeta(scope="department", department_id="dept_design", contributor_user_id="u_a")
+    assert ws_scope.can_write(a_actor, dept_item_by_a, action="edit") is True
+    assert ws_scope.can_write(a_actor, dept_item_by_a, action="delete") is True
+    assert ws_scope.can_write(b_actor, dept_item_by_a, action="edit") is False
+    assert ws_scope.can_write(b_actor, dept_item_by_a, action="delete") is False
+    assert ws_scope.can_write(mgr_actor, dept_item_by_a, action="delete") is True
+
+    # 4. 公司公共空间：全员只读，仅系统管理员可写
+    comp_meta = ws_scope.ScopeMeta(scope="company")
+    for actor in (a_actor, b_actor, c_actor, mgr_actor):
+        assert ws_scope.can_read(actor, comp_meta) is True
+        assert ws_scope.can_write(actor, comp_meta, action="append_archive") is False
+    assert ws_scope.can_write(sys_actor, comp_meta, action="manage_structure") is True
+
+    # 5. 公共画布即梦式默认只读策略：即使部门管理员/系统管理员也默认进入只读预览，另附 can_maintain_template 显式解锁标志
+    dept_pub_canvas = ws_scope.ScopeMeta(scope="department", department_id="dept_design", contributor_user_id="u_a")
+    assert ws_scope.canvas_access_profile(a_actor, dept_pub_canvas)["default_read_only"] is True
+    assert ws_scope.canvas_access_profile(a_actor, dept_pub_canvas)["can_maintain_template"] is False
+    mgr_pub_profile = ws_scope.canvas_access_profile(mgr_actor, dept_pub_canvas)
+    assert mgr_pub_profile["default_read_only"] is True and mgr_pub_profile["can_maintain_template"] is True
+    sys_dept_profile = ws_scope.canvas_access_profile(sys_actor, dept_pub_canvas)
+    assert sys_dept_profile["default_read_only"] is True and sys_dept_profile["can_maintain_template"] is True
+
+    comp_pub_canvas = ws_scope.ScopeMeta(scope="company", contributor_user_id="u_mgr")
+    assert ws_scope.canvas_access_profile(mgr_actor, comp_pub_canvas)["default_read_only"] is True
+    assert ws_scope.canvas_access_profile(mgr_actor, comp_pub_canvas)["can_maintain_template"] is False
+    sys_comp_profile = ws_scope.canvas_access_profile(sys_actor, comp_pub_canvas)
+    assert sys_comp_profile["default_read_only"] is True and sys_comp_profile["can_maintain_template"] is True
+
+
+def test_canvas_snapshot_clone_asset_promote_and_anti_broken_media(env_v5):
+    """验证独立画布快照归档/另存副本、跨空间防裂图授权、提示词平滑回填与离职交接。"""
+    data_root = env_v5["data_root"]
+    u = env_v5["users"]
+
+    # 创建成员 A 的经典画布（含运行态任务与私有图片引用）
+    canvas_file = data_root / "canvases" / "canvas_legacy_a.json"
+    canvas_file.write_text(
+        json.dumps(
+            {
+                "id": "canvas_legacy_a",
+                "title": "A的创意方案",
+                "kind": "smart",
+                "project": "proj_legacy_a",
+                "logs": [{"msg": "private log"}],
+                "nodes": [
+                    {
+                        "id": "n1",
+                        "type": "image",
+                        "url": "/assets/output/a_secret.png",
+                        "pendingTaskId": "task_secret_1",
+                        "credentialRevision": "rev_1",
+                        "status": "running",
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    # 预置 11.3 存量自定义提示词库（无 owner 记录）
+    (data_root / "prompt_libraries.json").write_text(
+        json.dumps(
+            {
+                "active_library_id": "system",
+                "libraries": [
+                    {"id": "system", "name": "系统提示词库", "categories": [{"id": "sys_c1", "name": "视角", "items": [{"id": "sp1", "name": "仰拍", "positive": "low angle"}]}]},
+                    {"id": "legacy_custom", "name": "11.3历史词库", "categories": [{"id": "lc1", "name": "常用", "items": [{"id": "lp1", "name": "电影感", "positive": "cinematic"}]}]},
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def _auth(request: Request, call_next):
+        role_key = request.headers.get("x-test-user")
+        request.state.user = u.get(role_key)
+        return await call_next(request)
+
+    app.include_router(create_workspace_router(), prefix="/enterprise")
+    char_service = Characters(CharacterRepository(data_root), interceptors.normalize_resource_url, interceptors.can_access_resource)
+    app.include_router(create_character_router(char_service), prefix="/enterprise")
+
+    async def _scenario():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            # 1. 成员 A 将画布归档独立快照到设计部公共区
+            r = await client.post(
+                "/enterprise/api/workspace/canvases/canvas_legacy_a/clone",
+                headers={"x-test-user": "a"},
+                json={"target_scope": "department", "title": "设计部规范模板"},
+            )
+            assert r.status_code == 200, r.text
+            dept_cid = r.json()["canvas"]["id"]
+
+            # 校验快照已剥离运行态任务与日志，且为独立文件
+            dept_canvas = json.loads((data_root / "canvases" / f"{dept_cid}.json").read_text(encoding="utf-8"))
+            assert dept_canvas["logs"] == []
+            assert "pendingTaskId" not in dept_canvas["nodes"][0]
+            assert dept_canvas["nodes"][0]["status"] == "idle"
+
+            # 2. 同部门成员 B 现在可以访问该公共画布及引用的媒体，且默认只读；跨部门 C 无权访问
+            assert interceptors.can_access_canvas(u["b"], dept_cid) is True
+            assert interceptors.can_access_resource(u["b"], "/assets/output/a_secret.png") is True
+            assert interceptors.can_access_canvas(u["c"], dept_cid) is False
+            assert interceptors.can_access_resource(u["c"], "/assets/output/a_secret.png") is False
+            assert ws_scope.resource_public_ref_count("/assets/output/a_secret.png") >= 1
+
+            # 3. 成员 B 对部门公共画布点「另存为我的私有副本」
+            r_copy = await client.post(
+                f"/enterprise/api/workspace/canvases/{dept_cid}/clone",
+                headers={"x-test-user": "b"},
+                json={"target_scope": "personal"},
+            )
+            assert r_copy.status_code == 200, r_copy.text
+            b_copy_id = r_copy.json()["canvas"]["id"]
+            assert ws_scope.get_canvas_scope(b_copy_id).owner_user_id == "u_b"
+
+            # 4. 成员 B 尝试直接覆盖编辑部门公共画布被拒绝（403）
+            denied_edit = await interceptors.pre_process(f"api/canvases/{dept_cid}", "PUT", u["b"])
+            assert denied_edit is not None and denied_edit.status_code == 403
+
+            # 4b. 部门管理员即使可维护本部门公共模板，未显式携带解锁头直接 PUT 仍被拒绝（403），显式携带 X-Enterprise-Edit-Unlock: 1 时放行；
+            # 无权限成员 B 伪造该头依然被拒绝（403）；公共画布 touch 静默返回 200 readonly_noop
+            mgr_no_unlock = await interceptors.pre_process(f"api/canvases/{dept_cid}", "PUT", u["mgr"])
+            assert mgr_no_unlock is not None and mgr_no_unlock.status_code == 403
+            mgr_unlocked = await interceptors.pre_process(
+                f"api/canvases/{dept_cid}", "PUT", u["mgr"], headers={"X-Enterprise-Edit-Unlock": "1"}
+            )
+            assert mgr_unlocked is None
+            b_forged_unlock = await interceptors.pre_process(
+                f"api/canvases/{dept_cid}", "PUT", u["b"], headers={"X-Enterprise-Edit-Unlock": "1"}
+            )
+            assert b_forged_unlock is not None and b_forged_unlock.status_code == 403
+            touch_noop = await interceptors.pre_process(f"api/canvases/{dept_cid}/touch", "POST", u["b"])
+            assert touch_noop is not None and touch_noop.status_code == 200
+            assert json.loads(touch_noop.body.decode("utf-8")).get("readonly_noop") is True
+
+            # 5. 成员 A 将私有图片沉淀到设计部公共资产库（成员 A 试图沉淀到公司公共被拒绝 403）
+            r_comp_deny = await client.post(
+                "/enterprise/api/workspace/assets/promote",
+                headers={"x-test-user": "a"},
+                json={"url": "/assets/output/a_secret.png", "name": "规范图", "target_scope": "company"},
+            )
+            assert r_comp_deny.status_code == 403
+
+            r_dept_asset = await client.post(
+                "/enterprise/api/workspace/assets/promote",
+                headers={"x-test-user": "a"},
+                json={"url": "/assets/output/a_secret.png", "name": "规范图", "target_scope": "department"},
+            )
+            assert r_dept_asset.status_code == 200, r_dept_asset.text
+
+            # 6. 角色三层共享：成员 A 创建个人角色并沉淀到部门公共角色库，成员 B 可读不可删，部门管理员可删
+            r_char = await client.post(
+                "/enterprise/api/me/characters",
+                headers={"x-test-user": "a"},
+                json={"name": "品牌模特小美", "images": ["/assets/output/a_secret.png"]},
+            )
+            assert r_char.status_code == 200, r_char.text
+            char_id = r_char.json()["id"]
+
+            r_char_prom = await client.post(
+                f"/enterprise/api/me/characters/{char_id}/promote",
+                headers={"x-test-user": "a"},
+                json={"source_scope": "personal", "target_scope": "department"},
+            )
+            assert r_char_prom.status_code == 200, r_char_prom.text
+            dept_char_id = r_char_prom.json()["id"]
+
+            r_b_chars = await client.get("/enterprise/api/me/characters?scope=department", headers={"x-test-user": "b"})
+            assert r_b_chars.status_code == 200
+            assert any(ch["id"] == dept_char_id and ch["can_delete"] is False for ch in r_b_chars.json()["characters"])
+
+            r_c_chars = await client.get("/enterprise/api/me/characters?scope=department&department_id=dept_design", headers={"x-test-user": "c"})
+            assert r_c_chars.status_code == 403
+
+            # 7. 组织树摘要接口：部门管理员仅看本部门，普通员工 403，系统管理员看全公司 + 已停用成员
+            assert (await client.get("/enterprise/api/workspace/org-tree?domain=canvas", headers={"x-test-user": "a"})).status_code == 403
+            r_mgr_tree = await client.get("/enterprise/api/workspace/org-tree?domain=canvas", headers={"x-test-user": "mgr"})
+            assert r_mgr_tree.status_code == 200
+            assert [d["id"] for d in r_mgr_tree.json()["departments"]] == ["dept_design"]
+
+            r_sys_tree = await client.get("/enterprise/api/workspace/org-tree?domain=canvas", headers={"x-test-user": "sys"})
+            assert r_sys_tree.status_code == 200
+            assert len(r_sys_tree.json()["departments"]) == 2
+            assert any(m["user_id"] == "u_off" for m in r_sys_tree.json()["inactive_members"])
+
+            # 8. 离职交接：系统管理员将 u_off 个人画布交接给 u_b；已归档部门资产不受影响
+            r_ho = await client.post(
+                "/enterprise/api/workspace/admin/handover-user",
+                headers={"x-test-user": "sys"},
+                json={"from_user_id": "u_off", "to_user_id": "u_b"},
+            )
+            assert r_ho.status_code == 200 and r_ho.json()["summary"]["canvases"] == 1
+            assert ws_scope.get_canvas_scope("canvas_off_1").owner_user_id == "u_b"
+
+            # 9. 11.3 历史自定义提示词平滑归入公司公共（全员可读，普通员工修改/删除返回 403）
+            prompt_payload = json.loads((data_root / "prompt_libraries.json").read_text(encoding="utf-8"))
+            from enterprise.policies import scope_filters
+
+            assert scope_filters.filter_prompt_libraries_with_scope(u["a"], prompt_payload, {"scope": "company"}) is True
+            assert len(prompt_payload["libraries"]) == 2
+            deny_prompt = await interceptors.pre_process("api/prompt-libraries/legacy_custom", "DELETE", u["a"])
+            assert deny_prompt is not None and deny_prompt.status_code == 403
+
+    asyncio.run(_scenario())
+
+
+def test_websocket_scope_fanout_and_department_transfer(env_v5):
+    """验证 WebSocket 事件按三层空间精准扇出，且调部门后部门公共资产永久留存原部门。"""
+    u = env_v5["users"]
+    enterprise_ws.reset_for_tests()
+    sent: dict[str, list[dict]] = {"sys": [], "mgr": [], "a": [], "b": [], "c": []}
+
+    class FakeWS:
+        def __init__(self, key: str):
+            self.key = key
+
+        async def send_text(self, text: str):
+            sent[self.key].append(json.loads(text))
+
+    for key in sent:
+        enterprise_ws.register_connection(FakeWS(key), u[key], "stats", f"client_{key}")
+
+    async def _run():
+        # 部门公共事件仅推送给设计部成员（mgr/a/b）与系统管理员，不推给市场部 c
+        await enterprise_ws.broadcast_workspace_event(
+            "asset_library_updated",
+            user=u["a"],
+            scope="department",
+            department_id="dept_design",
+        )
+        assert len(sent["sys"]) == 1 and len(sent["mgr"]) == 1 and len(sent["a"]) == 1 and len(sent["b"]) == 1
+        assert len(sent["c"]) == 0
+
+        # 公司公共事件推送给全员
+        await enterprise_ws.broadcast_workspace_event(
+            "prompt_library_updated",
+            user=u["sys"],
+            scope="company",
+        )
+        assert len(sent["c"]) == 1
+
+    asyncio.run(_run())
+    enterprise_ws.reset_for_tests()
+
+    # 模拟成员 A 从设计部调至市场部：已归档在设计部的公共对象仍留在设计部，个人对象随人切至市场部管理树
+    ws_scope.set_asset_scope("item", "dept_archived_1", scope="department", department_id="dept_design", contributor_user_id="u_a")
+    with closing(sqlite3.connect(env_v5["db_path"])) as conn:
+        conn.execute("UPDATE department_members SET department_id = 'dept_mkt' WHERE user_id = 'u_a'")
+        conn.commit()
+    a_after = ws_scope.resolve_actor_context(u["a"])
+    b_after = ws_scope.resolve_actor_context(u["b"])
+    archived_meta = ws_scope.get_asset_scope("item", "dept_archived_1")
+    assert archived_meta.department_id == "dept_design"
+    assert ws_scope.can_read(b_after, archived_meta) is True
+    assert ws_scope.can_read(a_after, archived_meta) is False
+
+
+def test_external_plugin_compatibility_and_admin_unowned_claim(env_v5):
+    """验证 Chrome/PS 外置插件默认向后兼容与可选 scope 参数，以及后台历史未归属认领闭环。"""
+    data_root = env_v5["data_root"]
+    u = env_v5["users"]
+
+    # 1. Chrome 采集插件 / PS 连接器：无 scope 参数写入本地素材默认放行并落入个人空间
+    allow_chrome_default = asyncio.run(
+        interceptors.pre_process(
+            "api/local-assets/import-urls",
+            "POST",
+            u["a"],
+            body=json.dumps({"folder": "ref", "items": [{"url": "https://example.com/a.png"}]}).encode(),
+        )
+    )
+    assert allow_chrome_default is None
+
+    # 2. 外置插件可选传 scope=department：同部门允许，跨部门或普通员工写 company 返回 403
+    allow_dept_folder = asyncio.run(
+        interceptors.pre_process(
+            "api/local-assets/folders",
+            "POST",
+            u["mgr"],
+            body=json.dumps({"parent": "", "name": "设计规范", "scope": "department", "department_id": "dept_design"}).encode(),
+        )
+    )
+    assert allow_dept_folder is None
+    deny_member_struct = asyncio.run(
+        interceptors.pre_process(
+            "api/local-assets/folders",
+            "POST",
+            u["a"],
+            body=json.dumps({"parent": "", "name": "越权顶层目录", "scope": "department", "department_id": "dept_design"}).encode(),
+        )
+    )
+    assert deny_member_struct is not None and deny_member_struct.status_code == 403
+    deny_cross_dept = asyncio.run(
+        interceptors.pre_process(
+            "api/local-assets/folders",
+            "POST",
+            u["c"],
+            body=json.dumps({"parent": "", "name": "跨部门目录", "scope": "department", "department_id": "dept_design"}).encode(),
+        )
+    )
+    assert deny_cross_dept is not None and deny_cross_dept.status_code == 403
+
+    # 3. PS 连接器读取 include_public=1 时可见个人 + 本部门公共 + 公司公共，不可见其他成员私人库
+    ws_scope.set_asset_scope("library", "lib_dept_pub", scope="department", department_id="dept_design", contributor_user_id="u_mgr")
+    ws_scope.set_asset_scope("library", "lib_comp_pub", scope="company", contributor_user_id="u_sys")
+    ws_scope.set_asset_scope("library", "lib_b_priv", scope="personal", owner_user_id="u_b")
+    from enterprise.policies import scope_filters
+
+    ps_payload = {
+        "library": {
+            "libraries": [
+                {"id": "lib_legacy_a", "name": "A私有库", "categories": []},
+                {"id": "lib_dept_pub", "name": "设计部公共库", "categories": []},
+                {"id": "lib_comp_pub", "name": "公司公共库", "categories": []},
+                {"id": "lib_b_priv", "name": "B私有库", "categories": []},
+            ]
+        }
+    }
+    assert scope_filters.filter_asset_library_with_scope(u["a"], ps_payload, {"include_public": "1"}) is True
+    visible_ids = {lib["id"] for lib in ps_payload["library"]["libraries"]}
+    assert visible_ids == {"lib_legacy_a", "lib_dept_pub", "lib_comp_pub"}
+
+    # 4. 后台历史未归属认领接口闭环
+    (data_root / "projects.json").write_text(
+        json.dumps({"projects": [{"id": "proj_orphan_1", "name": "无主老项目"}]}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    (data_root / "canvases" / "canvas_orphan_1.json").write_text(
+        json.dumps({"id": "canvas_orphan_1", "title": "无主老画布", "kind": "classic", "project": "default"}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def _auth(request: Request, call_next):
+        request.state.user = u.get(request.headers.get("x-test-user"))
+        return await call_next(request)
+
+    app.include_router(create_workspace_router(), prefix="/enterprise")
+
+    async def _claim_flow():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            assert (await client.get("/enterprise/api/workspace/admin/unowned", headers={"x-test-user": "a"})).status_code == 403
+            r_list = await client.get("/enterprise/api/workspace/admin/unowned", headers={"x-test-user": "sys"})
+            assert r_list.status_code == 200
+            body = r_list.json()
+            assert any(p["id"] == "proj_orphan_1" for p in body["unowned_projects"])
+            assert any(c["id"] == "canvas_orphan_1" for c in body["unowned_canvases"])
+
+            r_assign_proj = await client.post(
+                "/enterprise/api/workspace/admin/assign-owner",
+                headers={"x-test-user": "sys"},
+                json={"domain": "project", "object_id": "proj_orphan_1", "target_scope": "department", "target_department_id": "dept_design"},
+            )
+            assert r_assign_proj.status_code == 200
+            assert ws_scope.get_project_scope("proj_orphan_1").scope == "department"
+
+            r_assign_canvas = await client.post(
+                "/enterprise/api/workspace/admin/assign-owner",
+                headers={"x-test-user": "sys"},
+                json={"domain": "canvas", "object_id": "canvas_orphan_1", "target_scope": "company"},
+            )
+            assert r_assign_canvas.status_code == 200
+            assert ws_scope.get_canvas_scope("canvas_orphan_1").scope == "company"
+
+            r_after = await client.get("/enterprise/api/workspace/admin/unowned", headers={"x-test-user": "sys"})
+            assert not any(p["id"] == "proj_orphan_1" for p in r_after.json()["unowned_projects"])
+            assert not any(c["id"] == "canvas_orphan_1" for c in r_after.json()["unowned_canvases"])
+
+    asyncio.run(_claim_flow())
+
+
+def test_canvas_gallery_cover_and_custom_cover_api(env_v5):
+    """验证画布列表自动封面提取（含音频/压缩包过滤）与自定义封面设置接口及权限授权。"""
+    from enterprise.policies import scope_filters
+
+    data_root = env_v5["data_root"]
+    u = env_v5["users"]
+    canvases_dir = data_root / "canvases"
+
+    # 创建包含音频、输入图、成品输出与提示词的智能画布，检验优先级与去重
+    (canvases_dir / "canvas_a_gallery.json").write_text(
+        json.dumps({
+            "id": "canvas_a_gallery",
+            "title": "画廊主图测试",
+            "kind": "smart",
+            "project": "default",
+            "updated_at": 1796400001000,
+            "nodes": [
+                {"id": "n_aud", "type": "image", "url": "/assets/input/bgm.mp3", "mediaKind": "audio"},
+                {"id": "n_zip", "type": "image", "url": "/assets/library/flow.zip"},
+                {"id": "n_prompt", "type": "prompt", "text": "日落海边时装大片，胶片颗粒质感"},
+                {"id": "n_in", "type": "image", "images": [{"url": "/assets/output/a_secret.png"}]},
+                {
+                    "id": "n_out",
+                    "type": "smart-group",
+                    "runs": [{"outputs": [{"url": "/assets/output/a_final_01.png"}, {"url": "/assets/output/a_final_02.png"}]}],
+                },
+            ],
+        }, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    ws_scope.set_canvas_scope("canvas_a_gallery", scope="personal", owner_user_id="u_a")
+
+    # 在个人数据库记录资源归属，用于测试跨用户引用越权校验
+    edb.record_resource_owners("u_a", ["/assets/output/a_final_01.png"], "test")
+    edb.record_resource_owners("u_b", ["/assets/output/b_only.png"], "test")
+
+    # 创建设计部公共画布与全公司公共画布
+    (canvases_dir / "canvas_dept_pub_1.json").write_text(
+        json.dumps({
+            "id": "canvas_dept_pub_1",
+            "title": "设计部视频规范",
+            "kind": "classic",
+            "project": "default",
+            "updated_at": 1796400002000,
+            "nodes": [{"id": "nv_1", "type": "video", "url": "/assets/output/dept_demo.mp4", "mediaKind": "video"}],
+        }, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    ws_scope.set_canvas_scope("canvas_dept_pub_1", scope="department", department_id="dept_design", contributor_user_id="u_mgr")
+
+    payload = {
+        "canvases": [
+            {"id": "canvas_a_gallery", "title": "画廊主图测试", "kind": "smart", "project": "default", "node_count": 5},
+        ]
+    }
+    assert scope_filters.filter_canvases_with_scope(u["a"], payload, {"scope": "personal"}) is True
+    row_a = payload["canvases"][0]
+    assert row_a["cover_url"] == "/assets/output/a_final_02.png"
+    assert row_a["cover_kind"] == "image"
+    assert row_a["has_custom_cover"] is False
+    assert row_a["media_count"] == 3
+    assert row_a["preview_prompt"].startswith("日落海边时装大片")
+
+    dept_payload = {
+        "canvases": [
+            {"id": "canvas_dept_pub_1", "title": "设计部视频规范", "kind": "classic", "project": "default", "node_count": 1},
+        ]
+    }
+    assert scope_filters.filter_canvases_with_scope(u["b"], dept_payload, {"scope": "department", "view_mode": "public"}) is True
+    assert dept_payload["canvases"][0]["cover_kind"] == "video"
+
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def _auth(request: Request, call_next):
+        request.state.user = u.get(request.headers.get("x-test-user"))
+        return await call_next(request)
+
+    app.include_router(create_workspace_router(), prefix="/enterprise")
+
+    async def _cover_flow():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            # 1. 作者本人设置自定义封面，updated_at 保持完全不变
+            r_set = await client.post(
+                "/enterprise/api/workspace/canvases/canvas_a_gallery/cover",
+                headers={"x-test-user": "a"},
+                json={"cover_url": "/assets/output/a_final_01.png"},
+            )
+            assert r_set.status_code == 200, r_set.text
+            assert r_set.json()["cover_url"] == "/assets/output/a_final_01.png"
+            assert r_set.json()["has_custom_cover"] is True
+            saved_doc = json.loads((canvases_dir / "canvas_a_gallery.json").read_text(encoding="utf-8"))
+            assert saved_doc["updated_at"] == 1796400001000
+            assert saved_doc["enterprise_cover_url"] == "/assets/output/a_final_01.png"
+
+            # 2. 同组其他成员不可读该私人画布返回 404；部门管理员可读但不可写私人画布封面返回 403
+            r_deny_other = await client.post(
+                "/enterprise/api/workspace/canvases/canvas_a_gallery/cover",
+                headers={"x-test-user": "b"},
+                json={"cover_url": "/assets/output/b_only.png"},
+            )
+            assert r_deny_other.status_code == 404
+            r_deny_mgr_priv = await client.post(
+                "/enterprise/api/workspace/canvases/canvas_a_gallery/cover",
+                headers={"x-test-user": "mgr"},
+                json={"cover_url": "/assets/output/a_final_01.png"},
+            )
+            assert r_deny_mgr_priv.status_code == 403
+
+            # 3. 尝试引用他人私有资源作为自己画布封面被拒绝（403）
+            r_deny_res = await client.post(
+                "/enterprise/api/workspace/canvases/canvas_a_gallery/cover",
+                headers={"x-test-user": "a"},
+                json={"cover_url": "/assets/output/b_only.png"},
+            )
+            assert r_deny_res.status_code == 403
+
+            # 4. 非法封面（音频包）返回 400
+            r_bad_ext = await client.post(
+                "/enterprise/api/workspace/canvases/canvas_a_gallery/cover",
+                headers={"x-test-user": "a"},
+                json={"cover_url": "/assets/input/bgm.mp3"},
+            )
+            assert r_bad_ext.status_code == 400
+
+            # 5. 普通成员修改部门公共画布封面被拒绝（403）；部门管理员可修改并自动授权部门成员可读该封面
+            assert (await client.post(
+                "/enterprise/api/workspace/canvases/canvas_dept_pub_1/cover",
+                headers={"x-test-user": "b"},
+                json={"cover_url": "/assets/output/b_only.png"},
+            )).status_code == 403
+
+            edb.record_resource_owners("u_mgr", ["/assets/output/mgr_dept_cover.png"], "test")
+            r_mgr_set = await client.post(
+                "/enterprise/api/workspace/canvases/canvas_dept_pub_1/cover",
+                headers={"x-test-user": "mgr"},
+                json={"cover_url": "/assets/output/mgr_dept_cover.png"},
+            )
+            assert r_mgr_set.status_code == 200, r_mgr_set.text
+            assert interceptors.can_access_resource(u["b"], "/assets/output/mgr_dept_cover.png") is True
+            assert interceptors.can_access_resource(u["c"], "/assets/output/mgr_dept_cover.png") is False
+
+            # 6. 清空自定义封面后恢复自动提取
+            r_clear = await client.post(
+                "/enterprise/api/workspace/canvases/canvas_a_gallery/cover",
+                headers={"x-test-user": "a"},
+                json={"cover_url": ""},
+            )
+            assert r_clear.status_code == 200
+            assert r_clear.json()["has_custom_cover"] is False
+            assert r_clear.json()["cover_url"] == "/assets/output/a_final_02.png"
+
+    asyncio.run(_cover_flow())

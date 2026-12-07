@@ -173,15 +173,24 @@
         }, 80);
     }
 
+    let lastAppliedScaleKey = '';
     function applyScale(mode){
         ensureScaleStyle();
         const next = normalizeScaleMode(mode);
         const optedOut = scaleOptedOut();
         const value = scaleForMode(next);
         const scaled = !optedOut && Math.abs(value - 1) > 0.01;
+        const formatted = value.toFixed(3);
+        const hasBody = Boolean(document.body);
+        const hasFrameHost = hasBody && Boolean(document.querySelector('.app-shell iframe, iframe.active'));
+        const stateKey = `${next}|${optedOut ? 1 : 0}|${scaled ? 1 : 0}|${formatted}|${hasBody ? 1 : 0}|${hasFrameHost ? 1 : 0}`;
+        if(hasBody && stateKey === lastAppliedScaleKey && document.documentElement.classList.contains('studio-scale-managed')) {
+            return;
+        }
+        lastAppliedScaleKey = stateKey;
         document.documentElement.classList.add('studio-scale-managed');
         document.documentElement.classList.toggle('studio-ui-scaled', scaled);
-        document.documentElement.style.setProperty('--studio-ui-scale', value.toFixed(3));
+        document.documentElement.style.setProperty('--studio-ui-scale', formatted);
         updateScaleBodyClasses();
         lockScaledHorizontalScroll();
         scheduleContentFit(next);

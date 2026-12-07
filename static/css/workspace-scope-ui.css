@@ -1,0 +1,1369 @@
+/* 三层空间（我的 / 本部门 / 全公司）统一视觉组件样式，兼容明暗主题 */
+:root {
+    --ws-scope-bg: rgba(15, 23, 42, 0.045);
+    --ws-scope-border: rgba(15, 23, 42, 0.1);
+    --ws-scope-active-bg: #111827;
+    --ws-scope-active-fg: #ffffff;
+    --ws-scope-fg: #334155;
+    --ws-scope-muted: #64748b;
+    --ws-scope-surface: #ffffff;
+    --ws-scope-hover: rgba(15, 23, 42, 0.06);
+    --ws-scope-dept-bg: rgba(37, 99, 235, 0.1);
+    --ws-scope-dept-fg: #1d4ed8;
+    --ws-scope-comp-bg: rgba(124, 58, 237, 0.1);
+    --ws-scope-comp-fg: #6d28d9;
+    --ws-scope-warn-bg: rgba(217, 119, 6, 0.12);
+    --ws-scope-warn-fg: #b45309;
+}
+
+.studio-theme-dark,
+.theme-dark,
+[data-theme="dark"] {
+    --ws-scope-bg: rgba(255, 255, 255, 0.06);
+    --ws-scope-border: rgba(255, 255, 255, 0.12);
+    --ws-scope-active-bg: #f8fafc;
+    --ws-scope-active-fg: #0f172a;
+    --ws-scope-fg: #e2e8f0;
+    --ws-scope-muted: #94a3b8;
+    --ws-scope-surface: #181a20;
+    --ws-scope-hover: rgba(255, 255, 255, 0.08);
+    --ws-scope-dept-bg: rgba(59, 130, 246, 0.18);
+    --ws-scope-dept-fg: #93c5fd;
+    --ws-scope-comp-bg: rgba(167, 139, 250, 0.18);
+    --ws-scope-comp-fg: #c4b5fd;
+    --ws-scope-warn-bg: rgba(245, 158, 11, 0.18);
+    --ws-scope-warn-fg: #fcd34d;
+}
+
+.ws-scope-bar {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 3px;
+    border-radius: 10px;
+    background: var(--ws-scope-bg);
+    border: 1px solid var(--ws-scope-border);
+    max-width: 100%;
+}
+
+.ws-scope-bar.ws-scope-block {
+    display: flex;
+    width: 100%;
+}
+
+.ws-scope-pill {
+    flex: 1;
+    border: none;
+    background: transparent;
+    color: var(--ws-scope-fg);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 5px 10px;
+    border-radius: 7px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.15s ease, color 0.15s ease;
+    text-align: center;
+}
+
+.ws-scope-pill:hover {
+    background: var(--ws-scope-hover);
+}
+
+.ws-scope-pill.active {
+    background: var(--ws-scope-active-bg);
+    color: var(--ws-scope-active-fg);
+    font-weight: 600;
+}
+
+.ws-scope-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.4;
+    white-space: nowrap;
+}
+
+.ws-scope-badge.personal {
+    background: var(--ws-scope-bg);
+    color: var(--ws-scope-muted);
+}
+
+.ws-scope-badge.department {
+    background: var(--ws-scope-dept-bg);
+    color: var(--ws-scope-dept-fg);
+}
+
+.ws-scope-badge.company {
+    background: var(--ws-scope-comp-bg);
+    color: var(--ws-scope-comp-fg);
+}
+
+.ws-scope-badge.readonly {
+    background: var(--ws-scope-warn-bg);
+    color: var(--ws-scope-warn-fg);
+}
+
+.ws-org-section {
+    padding: 8px 10px 6px;
+    border-bottom: 1px solid var(--ws-scope-border);
+    flex-shrink: 0;
+}
+
+.ws-org-members-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    margin-top: 6px;
+    padding: 5px 6px;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--ws-scope-muted);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: left;
+    transition: background 0.12s ease, color 0.12s ease;
+}
+
+.ws-org-members-toggle:hover {
+    background: var(--ws-scope-hover);
+    color: var(--ws-scope-fg);
+}
+
+.ws-org-members-body {
+    margin-top: 4px;
+}
+
+.ws-org-members-body[hidden] {
+    display: none;
+}
+
+.ws-org-members-scroll {
+    max-height: min(30vh, 210px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-right: 2px;
+    scrollbar-width: thin;
+}
+
+.ws-org-members-scroll::-webkit-scrollbar {
+    width: 5px;
+}
+
+.ws-org-members-scroll::-webkit-scrollbar-thumb {
+    background: var(--ws-scope-border);
+    border-radius: 999px;
+}
+
+/* 素材库侧栏为独立组织树面板，高度空间充足，允许更大滚动区 */
+.asset-org-panel .ws-org-members-scroll {
+    max-height: calc(100vh - 250px);
+}
+
+.ws-org-search {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 6px 9px;
+    margin: 4px 0 6px;
+    border-radius: 8px;
+    border: 1px solid var(--ws-scope-border);
+    background: var(--ws-scope-surface);
+    color: var(--ws-scope-fg);
+    font-size: 12px;
+    outline: none;
+}
+
+.ws-org-group-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    width: 100%;
+    border: none;
+    background: transparent;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--ws-scope-muted);
+    padding: 5px 6px;
+    border-radius: 6px;
+    cursor: pointer;
+    user-select: none;
+    text-align: left;
+}
+
+.ws-org-group-head:hover {
+    background: var(--ws-scope-hover);
+    color: var(--ws-scope-fg);
+}
+
+.ws-org-group-caret {
+    display: inline-block;
+    width: 12px;
+    font-size: 10px;
+    transition: transform 0.14s ease;
+}
+
+.ws-org-group-head.collapsed .ws-org-group-caret {
+    transform: rotate(-90deg);
+}
+
+.ws-org-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    width: 100%;
+    border: none;
+    background: transparent;
+    color: var(--ws-scope-fg);
+    font-size: 12px;
+    padding: 6px 8px;
+    border-radius: 7px;
+    cursor: pointer;
+    text-align: left;
+    transition: background 0.12s ease;
+}
+
+.ws-org-item:hover {
+    background: var(--ws-scope-hover);
+}
+
+.ws-org-item.active {
+    background: var(--ws-scope-active-bg);
+    color: var(--ws-scope-active-fg);
+    font-weight: 600;
+}
+
+.ws-org-item-sub {
+    padding-left: 18px;
+}
+
+.ws-org-count {
+    font-size: 11px;
+    opacity: 0.72;
+    flex-shrink: 0;
+}
+
+/* 无限画布网格/列表视图 */
+.ws-list-view-wrap {
+    position: absolute;
+    inset: 0;
+    overflow: auto;
+    padding: 20px 24px 80px;
+    background: var(--ws-scope-surface);
+    z-index: 5;
+}
+
+.ws-list-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 14px;
+}
+
+.ws-list-search {
+    min-width: 220px;
+    padding: 7px 11px;
+    border-radius: 8px;
+    border: 1px solid var(--ws-scope-border);
+    background: var(--ws-scope-surface);
+    color: var(--ws-scope-fg);
+    font-size: 13px;
+}
+
+.ws-list-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+}
+
+.ws-list-table th,
+.ws-list-table td {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--ws-scope-border);
+    text-align: left;
+    color: var(--ws-scope-fg);
+}
+
+.ws-list-table th {
+    font-size: 12px;
+    color: var(--ws-scope-muted);
+    font-weight: 600;
+}
+
+.ws-list-table tr:hover td {
+    background: var(--ws-scope-hover);
+}
+
+.ws-list-act-btn {
+    border: 1px solid var(--ws-scope-border);
+    background: var(--ws-scope-surface);
+    color: var(--ws-scope-fg);
+    font-size: 12px;
+    padding: 4px 9px;
+    border-radius: 6px;
+    cursor: pointer;
+    margin-right: 6px;
+}
+
+.ws-list-act-btn:hover {
+    background: var(--ws-scope-hover);
+}
+
+/* 画布左上角轻状态条（借鉴即梦 / LibTV：零遮挡、唯一主 CTA、低频管理动作收进下拉菜单） */
+.ice-canvas-access-bar {
+    position: fixed;
+    top: 94px;
+    left: 22px;
+    z-index: 60;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 32px;
+    padding: 3px 6px 3px 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.88);
+    border: 1px solid var(--ws-scope-border);
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    font-size: 12px;
+    color: var(--ws-scope-fg);
+    max-width: calc(100vw - 44px);
+    transition: box-shadow 0.16s ease, border-color 0.16s ease;
+}
+
+.studio-theme-dark .ice-canvas-access-bar,
+.theme-dark .ice-canvas-access-bar,
+[data-theme="dark"] .ice-canvas-access-bar {
+    background: rgba(24, 26, 32, 0.86);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+}
+
+.ice-canvas-access-bar.kind-classic {
+    top: 82px;
+    left: 24px;
+}
+
+.ice-canvas-access-bar.kind-smart {
+    top: 94px;
+    left: 22px;
+}
+
+.ice-canvas-access-bar.compact {
+    padding: 2px 5px 2px 7px;
+    gap: 4px;
+    min-height: 28px;
+}
+
+.ice-canvas-access-bar.custody {
+    border-color: rgba(217, 119, 6, 0.45);
+}
+
+.ice-access-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: 1px solid var(--ws-scope-border);
+    background: transparent;
+    color: var(--ws-scope-fg);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 999px;
+    cursor: pointer;
+    white-space: nowrap;
+    line-height: 1.3;
+    transition: background 0.14s ease, transform 0.12s ease, opacity 0.14s ease;
+}
+
+.ice-access-btn:hover:not(:disabled) {
+    background: var(--ws-scope-hover);
+}
+
+.ice-access-btn:disabled {
+    opacity: 0.6;
+    cursor: wait;
+}
+
+.ice-access-btn.primary {
+    background: var(--ws-scope-active-bg);
+    color: var(--ws-scope-active-fg);
+    border-color: transparent;
+    padding: 4px 12px;
+}
+
+.ice-access-btn.primary:hover:not(:disabled) {
+    background: var(--ws-scope-active-bg);
+    color: var(--ws-scope-active-fg);
+    border-color: transparent;
+    opacity: 0.88;
+    transform: translateY(-0.5px);
+}
+
+.ice-access-btn.warn {
+    background: var(--ws-scope-warn-bg);
+    color: var(--ws-scope-warn-fg);
+    border-color: rgba(217, 119, 6, 0.3);
+}
+
+.ice-access-btn.warn:hover:not(:disabled) {
+    background: var(--ws-scope-warn-bg);
+    color: var(--ws-scope-warn-fg);
+    border-color: rgba(217, 119, 6, 0.5);
+    opacity: 0.92;
+}
+
+.ice-access-more-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: none;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--ws-scope-muted);
+    cursor: pointer;
+    font-size: 13px;
+    line-height: 1;
+    transition: background 0.14s ease, color 0.14s ease;
+}
+
+.ice-access-more-btn:hover,
+.ice-access-more-btn.open {
+    background: var(--ws-scope-hover);
+    color: var(--ws-scope-fg);
+}
+
+.ice-access-menu {
+    position: fixed;
+    z-index: 10200;
+    min-width: 176px;
+    padding: 5px;
+    border-radius: 12px;
+    background: var(--ws-scope-surface);
+    border: 1px solid var(--ws-scope-border);
+    box-shadow: 0 14px 36px rgba(15, 23, 42, 0.18);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.ice-access-menu-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    border: none;
+    background: transparent;
+    color: var(--ws-scope-fg);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 7px 10px;
+    border-radius: 8px;
+    cursor: pointer;
+    text-align: left;
+    white-space: nowrap;
+}
+
+.ice-access-menu-item:hover {
+    background: var(--ws-scope-hover);
+}
+
+.ice-access-menu-item.warn {
+    color: var(--ws-scope-warn-fg);
+}
+
+.ice-access-menu-sep {
+    height: 1px;
+    margin: 3px 6px;
+    background: var(--ws-scope-border);
+}
+
+/* 创建副本后的轻提示条 & 只读态 Edit-to-Fork 引导气泡 */
+.ice-canvas-float-notice {
+    position: fixed;
+    left: 50%;
+    bottom: 86px;
+    transform: translateX(-50%);
+    z-index: 10100;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px 8px 14px;
+    border-radius: 999px;
+    background: rgba(17, 24, 39, 0.92);
+    color: #f8fafc;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 14px 36px rgba(15, 23, 42, 0.28);
+    backdrop-filter: blur(12px);
+    font-size: 12px;
+    max-width: calc(100vw - 32px);
+    animation: wsNoticeIn 0.18s ease-out;
+}
+
+@keyframes wsNoticeIn {
+    from { opacity: 0; transform: translate(-50%, 8px); }
+    to { opacity: 1; transform: translate(-50%, 0); }
+}
+
+.ice-canvas-float-notice .ice-notice-text {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.ice-canvas-float-notice .ice-notice-cta {
+    border: none;
+    border-radius: 999px;
+    background: #ffffff;
+    color: #0f172a;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 11px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.ice-canvas-float-notice .ice-notice-cta:hover:not(:disabled) {
+    background: #e2e8f0;
+}
+
+.ice-canvas-float-notice .ice-notice-close {
+    border: none;
+    background: transparent;
+    color: rgba(248, 250, 252, 0.72);
+    cursor: pointer;
+    font-size: 14px;
+    line-height: 1;
+    padding: 2px 4px;
+}
+
+.ice-canvas-float-notice .ice-notice-close:hover {
+    color: #ffffff;
+}
+
+/* 列表卡片直达「做同款」布局（兼容固定卡片网格，零裁切、标题永不折叠） */
+.ws-card.ws-card-has-fork {
+    height: auto;
+    min-height: 174px;
+    padding: 12px 14px;
+    gap: 8px;
+}
+
+.ws-card.ws-card-has-fork .ws-card-title {
+    flex: 0 0 auto;
+    font-size: 14px;
+    line-height: 1.38;
+    min-height: 20px;
+}
+
+.ws-card.ws-card-has-fork .ws-card-meta {
+    margin-top: auto;
+    padding: 6px 9px;
+}
+
+.ws-card.ws-card-has-fork .ws-card-top .ws-scope-badge {
+    flex: 0 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 2px 6px;
+    font-size: 10px;
+}
+
+.ws-card.confirming-delete .ws-card-scope-row {
+    display: none;
+}
+
+.ws-card-scope-row {
+    display: flex;
+    align-items: center;
+    justify-content: stretch;
+    gap: 6px;
+    flex: 0 0 auto;
+    margin-top: 2px;
+}
+
+.ws-card-fork-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    width: 100%;
+    height: 28px;
+    border: none;
+    border-radius: 7px;
+    background: var(--ws-scope-active-bg);
+    color: var(--ws-scope-active-fg);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 0 10px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: opacity 0.14s ease, transform 0.12s ease;
+}
+
+.ws-card-fork-btn:hover:not(:disabled) {
+    background: var(--ws-scope-active-bg);
+    color: var(--ws-scope-active-fg);
+    opacity: 0.88;
+    transform: translateY(-0.5px);
+}
+
+.ws-card-fork-btn:disabled {
+    opacity: 0.6;
+    cursor: wait;
+}
+
+.ws-list-act-btn.primary {
+    background: var(--ws-scope-active-bg);
+    color: var(--ws-scope-active-fg);
+    border-color: transparent;
+    font-weight: 600;
+}
+
+.ws-list-act-btn.primary:hover {
+    background: var(--ws-scope-active-bg);
+    color: var(--ws-scope-active-fg);
+    opacity: 0.88;
+}
+
+/* 通用沉淀 / 副本模态框 */
+.ws-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 12000;
+    background: rgba(15, 23, 42, 0.45);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+}
+
+.ws-modal-card {
+    width: 100%;
+    max-width: 440px;
+    background: var(--ws-scope-surface);
+    color: var(--ws-scope-fg);
+    border: 1px solid var(--ws-scope-border);
+    border-radius: 14px;
+    box-shadow: 0 20px 50px rgba(15, 23, 42, 0.25);
+    padding: 18px 20px;
+}
+
+.ws-modal-title {
+    font-size: 15px;
+    font-weight: 700;
+    margin: 0 0 12px;
+}
+
+.ws-modal-field {
+    margin-bottom: 12px;
+}
+
+.ws-modal-field label {
+    display: block;
+    font-size: 12px;
+    color: var(--ws-scope-muted);
+    margin-bottom: 5px;
+}
+
+.ws-modal-field input,
+.ws-modal-field select {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--ws-scope-border);
+    background: var(--ws-scope-surface);
+    color: var(--ws-scope-fg);
+    font-size: 13px;
+}
+
+.ws-modal-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 16px;
+}
+
+.ws-modal-btn {
+    border: 1px solid var(--ws-scope-border);
+    background: transparent;
+    color: var(--ws-scope-fg);
+    padding: 7px 14px;
+    border-radius: 8px;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.ws-modal-btn.primary {
+    background: var(--ws-scope-active-bg);
+    color: var(--ws-scope-active-fg);
+    border-color: transparent;
+    font-weight: 600;
+}
+
+.ws-modal-err {
+    color: #dc2626;
+    font-size: 12px;
+    margin-top: 6px;
+    min-height: 16px;
+}
+
+.ws-modal-card.ws-modal-wide {
+    max-width: 660px;
+}
+
+.ws-cover-picker-tip {
+    font-size: 12px;
+    color: var(--ws-scope-muted);
+    margin-bottom: 10px;
+    line-height: 1.5;
+}
+
+.ws-cover-picker-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(144px, 1fr));
+    gap: 10px;
+    max-height: 52vh;
+    overflow-y: auto;
+    padding: 2px;
+}
+
+.ws-cover-option {
+    position: relative;
+    aspect-ratio: 16 / 10;
+    border-radius: 10px;
+    overflow: hidden;
+    border: 2px solid var(--ws-scope-border);
+    background: var(--ws-scope-bg);
+    padding: 0;
+    cursor: pointer;
+    transition: border-color 0.14s ease, transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.ws-cover-option:hover {
+    border-color: var(--ws-scope-muted);
+    transform: translateY(-1px);
+}
+
+.ws-cover-option.selected {
+    border-color: var(--ws-scope-active-bg);
+    box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.25);
+}
+
+.ws-cover-option img,
+.ws-cover-option video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.ws-cover-auto-box {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 8px;
+    color: var(--ws-scope-fg);
+    text-align: center;
+}
+
+.ws-cover-auto-box strong {
+    font-size: 11.5px;
+    font-weight: 700;
+}
+
+.ws-cover-auto-box small {
+    font-size: 10.5px;
+    color: var(--ws-scope-muted);
+}
+
+.ws-cover-kind-chip {
+    position: absolute;
+    left: 6px;
+    bottom: 6px;
+    padding: 2px 6px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.72);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 600;
+}
+
+.ws-cover-picker-empty {
+    margin-top: 10px;
+    font-size: 12px;
+    color: var(--ws-scope-muted);
+    text-align: center;
+    padding: 8px;
+}
+
+/* ===== 顶栏三态视图切换（画廊 / 自由白板 / 明细列表） ===== */
+.ws-view-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 9px;
+    background: var(--ws-scope-bg);
+    border: 1px solid var(--ws-scope-border);
+}
+
+.ws-view-btn {
+    width: 30px;
+    height: 28px;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--ws-scope-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.14s ease, color 0.14s ease;
+}
+
+.ws-view-btn:hover {
+    background: var(--ws-scope-hover);
+    color: var(--ws-scope-fg);
+}
+
+.ws-view-btn.active {
+    background: var(--ws-scope-surface);
+    color: var(--ws-scope-fg);
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+}
+
+/* ===== 即梦风格「画布作品」视觉画廊视图 ===== */
+.ws-gallery-wrap {
+    padding: 18px 24px 72px;
+    background: var(--page, var(--ws-scope-surface));
+    cursor: default;
+    user-select: auto;
+}
+
+.ws-gallery-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 18px;
+}
+
+.ws-gallery-filters {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.ws-gallery-tab {
+    border: 1px solid var(--ws-scope-border);
+    background: var(--ws-scope-surface);
+    color: var(--ws-scope-fg);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 12px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.ws-gallery-tab:hover {
+    background: var(--ws-scope-hover);
+}
+
+.ws-gallery-tab.active {
+    background: var(--ws-scope-active-bg);
+    color: var(--ws-scope-active-fg);
+    border-color: transparent;
+}
+
+.ws-gallery-right-tools {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.ws-gallery-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(268px, 1fr));
+    gap: 20px;
+}
+
+.ws-gallery-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    border-radius: 14px;
+    background: transparent;
+    cursor: pointer;
+    transition: transform 0.18s ease;
+}
+
+.ws-gallery-card.cut {
+    opacity: 0.56;
+}
+
+.ws-gallery-cover {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 10;
+    border-radius: 14px;
+    overflow: hidden;
+    background: linear-gradient(135deg, rgba(99, 102, 241, 0.12), rgba(14, 165, 233, 0.12));
+    border: 1px solid var(--ws-scope-border);
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+}
+
+.studio-theme-dark .ws-gallery-cover,
+.theme-dark .ws-gallery-cover,
+[data-theme="dark"] .ws-gallery-cover {
+    background: linear-gradient(135deg, rgba(30, 41, 59, 0.92), rgba(15, 23, 42, 0.96));
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+}
+
+.ws-gallery-cover-media {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ws-gallery-card:hover .ws-gallery-cover-media {
+    transform: scale(1.04);
+}
+
+.ws-gallery-placeholder {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    padding: 14px 16px;
+    box-sizing: border-box;
+    background: linear-gradient(135deg, rgba(99, 102, 241, 0.14) 0%, rgba(16, 185, 129, 0.1) 50%, rgba(236, 72, 153, 0.12) 100%);
+    color: var(--ws-scope-fg);
+}
+
+.ws-gallery-placeholder.is-smart {
+    background: linear-gradient(135deg, rgba(124, 58, 237, 0.18) 0%, rgba(59, 130, 246, 0.14) 60%, rgba(14, 165, 233, 0.12) 100%);
+}
+
+.ws-gallery-placeholder-prompt {
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--ws-scope-fg);
+    opacity: 0.85;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    word-break: break-word;
+}
+
+.ws-gallery-placeholder-empty {
+    font-size: 12px;
+    color: var(--ws-scope-muted);
+    font-weight: 500;
+}
+
+.ws-gallery-top-tags {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    right: 44px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    pointer-events: none;
+}
+
+.ws-gallery-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.56);
+    color: #f8fafc;
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1.3;
+    white-space: nowrap;
+}
+
+.ws-gallery-chip.smart {
+    background: rgba(109, 40, 217, 0.72);
+}
+
+.ws-gallery-chip.company {
+    background: rgba(124, 58, 237, 0.78);
+}
+
+.ws-gallery-chip.department {
+    background: rgba(37, 99, 235, 0.78);
+}
+
+.ws-gallery-chip.readonly {
+    background: rgba(180, 83, 9, 0.78);
+}
+
+.ws-gallery-cover .ws-card-menu {
+    position: absolute;
+    top: 9px;
+    right: 9px;
+    width: 28px;
+    height: 28px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.52);
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    backdrop-filter: blur(8px);
+    opacity: 0;
+    transition: opacity 0.15s ease, background 0.15s ease;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+
+.ws-gallery-card:hover .ws-gallery-cover .ws-card-menu,
+.ws-gallery-card:focus-within .ws-gallery-cover .ws-card-menu {
+    opacity: 1;
+}
+
+.ws-gallery-cover .ws-card-menu:hover {
+    background: rgba(15, 23, 42, 0.82);
+}
+
+.ws-gallery-bottom-bar {
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: 9px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    pointer-events: none;
+}
+
+.ws-gallery-media-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.56);
+    color: #f8fafc;
+    backdrop-filter: blur(8px);
+    font-size: 10.5px;
+    font-weight: 600;
+}
+
+.ws-gallery-dots {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    opacity: 0;
+    transition: opacity 0.16s ease;
+}
+
+.ws-gallery-card:hover .ws-gallery-dots {
+    opacity: 1;
+}
+
+.ws-gallery-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.45);
+}
+
+.ws-gallery-dot.active {
+    width: 12px;
+    background: #ffffff;
+}
+
+.ws-gallery-fork-cta {
+    pointer-events: auto;
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 999px;
+    background: rgba(17, 24, 39, 0.86);
+    color: #ffffff;
+    backdrop-filter: blur(10px);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 5px 12px;
+    cursor: pointer;
+    opacity: 0;
+    transform: translateY(4px);
+    transition: opacity 0.16s ease, transform 0.16s ease, background 0.14s ease;
+    white-space: nowrap;
+}
+
+.ws-gallery-card:hover .ws-gallery-fork-cta,
+.ws-gallery-card:focus-within .ws-gallery-fork-cta {
+    opacity: 1;
+    transform: translateY(0);
+}
+
+.ws-gallery-fork-cta:hover:not(:disabled) {
+    background: #111827;
+}
+
+.ws-gallery-fork-cta:disabled {
+    opacity: 0.7;
+    cursor: wait;
+}
+
+.ws-gallery-info {
+    padding: 9px 2px 2px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.ws-gallery-info .ws-card-title {
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 1.35;
+    color: var(--ws-scope-fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    display: block;
+}
+
+.ws-gallery-sub {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--ws-scope-muted);
+}
+
+.ws-gallery-author {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.ws-gallery-author-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ws-avatar-chip {
+    width: 18px;
+    height: 18px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    font-weight: 700;
+    color: #ffffff;
+    flex-shrink: 0;
+}
+
+.ws-gallery-stats {
+    flex-shrink: 0;
+    white-space: nowrap;
+    font-size: 11px;
+    opacity: 0.85;
+}
+
+.ws-gallery-card .ws-card-delete-confirm {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    border-radius: 14px;
+    background: rgba(15, 23, 42, 0.88);
+    color: #fff;
+    padding: 16px;
+    justify-content: center;
+    align-items: center;
+    text-align: center;
+    backdrop-filter: blur(8px);
+}
+
+.ws-gallery-card.confirming-delete .ws-card-delete-confirm {
+    display: flex;
+}
+
+.ws-gallery-card .ws-card-delete-title {
+    color: #ffffff;
+    margin-bottom: 6px;
+}
+
+.ws-gallery-card .ws-card-delete-actions {
+    width: 100%;
+    max-width: 200px;
+}
+
+.ws-gallery-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 72px 24px;
+    text-align: center;
+    color: var(--ws-scope-muted);
+}
+
+/* 自由白板卡片内置 16:10 封面区 */
+.ws-card.ws-card-visual {
+    height: auto;
+    min-height: 238px;
+    padding: 11px 12px 12px;
+    gap: 8px;
+}
+
+.ws-board-card-cover {
+    position: relative;
+    width: 100%;
+    height: 106px;
+    border-radius: 8px;
+    overflow: hidden;
+    border: 1px solid var(--ws-scope-border);
+    background: var(--ws-scope-bg);
+    flex: 0 0 auto;
+}
+
+.ws-board-card-cover img,
+.ws-board-card-cover video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.ws-card.confirming-delete .ws-board-card-cover {
+    display: none;
+}
+
+.ws-create-modal-host .ws-create-card {
+    position: relative !important;
+    left: auto !important;
+    top: auto !important;
+    width: min(320px, calc(100vw - 32px));
+    margin: 0;
+}
+
+/* ── 画布即梦式完整只读浏览模式样式锁 ───────────────────────────── */
+html.ice-canvas-readonly #canvasDock .dock-add,
+html.ice-canvas-readonly #canvasAddMenu,
+html.ice-canvas-readonly #canvasDock .dock-actions > button[onclick*="createSmartDockNode"],
+html.ice-canvas-readonly #canvasDock .dock-actions > button[onclick*="focusSmartDockGeneration"],
+html.ice-canvas-readonly #canvasDock .dock-actions > button[onclick*="addImageNode"],
+html.ice-canvas-readonly #canvasDock .dock-actions > button[onclick*="addPromptNode"],
+html.ice-canvas-readonly #canvasDock .dock-actions > button[onclick*="addGeneratorNode"],
+html.ice-canvas-readonly #canvasDock .dock-actions > button[data-character-studio],
+html.ice-canvas-readonly #canvasDock .dock-divider,
+html.ice-canvas-readonly #quickToolbar .toolbar-toggle,
+html.ice-canvas-readonly #quickToolbar .toolbar-items,
+html.ice-canvas-readonly #smartWorkflowTransferModal .workflow-transfer-card:nth-of-type(2),
+html.ice-canvas-readonly #workflowTransferModal .workflow-transfer-card:nth-of-type(2),
+html.ice-canvas-readonly #composer,
+html.ice-canvas-readonly #createMenu,
+html.ice-canvas-readonly #linkCreateMenu,
+html.ice-canvas-readonly #nodeInputMenu,
+html.ice-canvas-readonly #nodeOutputMenu,
+html.ice-canvas-readonly #smartArrangeBtn,
+html.ice-canvas-readonly #canvasArrangeBtn {
+    display: none !important;
+}
+
+/* 智能画布只读节点锁定 */
+html.ice-canvas-readonly .image-node .node-delete,
+html.ice-canvas-readonly .image-node .floating-node-actions,
+html.ice-canvas-readonly .image-node .image-delete,
+html.ice-canvas-readonly .image-node .node-resize-handle,
+html.ice-canvas-readonly .image-node .node-port,
+html.ice-canvas-readonly .image-node .smart-group-member-grab,
+html.ice-canvas-readonly .image-node .prompt-node-tools,
+html.ice-canvas-readonly .image-node .prompt-node-run,
+html.ice-canvas-readonly .image-node .prompt-system-toggle,
+html.ice-canvas-readonly .image-node [data-llm-instruction-resize],
+html.ice-canvas-readonly .image-node [data-prompt-split-resize],
+html.ice-canvas-readonly .image-node .node-drop {
+    display: none !important;
+}
+
+html.ice-canvas-readonly .image-node {
+    cursor: grab;
+}
+
+html.ice-canvas-readonly .image-node textarea,
+html.ice-canvas-readonly .image-node input {
+    cursor: text;
+}
+
+/* 普通画布只读节点锁定 */
+html.ice-canvas-readonly .node [data-node-delete],
+html.ice-canvas-readonly .node .output-del,
+html.ice-canvas-readonly .node .resize-handle,
+html.ice-canvas-readonly .node .port,
+html.ice-canvas-readonly #linkControls,
+html.ice-canvas-readonly .node .gen-btn,
+html.ice-canvas-readonly .node .comfy-run,
+html.ice-canvas-readonly .node [data-prompt-template-open],
+html.ice-canvas-readonly .node .blank-image {
+    display: none !important;
+}
+
+html.ice-canvas-readonly .node,
+html.ice-canvas-readonly .node .node-head {
+    cursor: grab;
+}
+
+html.ice-canvas-readonly .node textarea,
+html.ice-canvas-readonly .node input {
+    cursor: text;
+}
+
+/* 大图预览与灯箱只读锁定（仅保留查看/复制提示词/下载） */
+html.ice-canvas-readonly .image-edit-mode button:not([data-image-edit-mode="preview"]),
+html.ice-canvas-readonly #imageEditApplyBtn,
+html.ice-canvas-readonly #videoFrameTools,
+html.ice-canvas-readonly #outputRerunBtn {
+    display: none !important;
+}
+
+/* 资产整理架与右侧资产面板：只读画布允许浏览与收藏到个人库，但禁止插入到只读画布 */
+html.ice-canvas-readonly .reference-shelf-insert,
+html.ice-canvas-readonly #assetGrid .asset-item-insert,
+html.ice-canvas-readonly #canvasAssetGrid .canvas-asset-insert {
+    display: none !important;
+}

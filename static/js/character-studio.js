@@ -234,9 +234,14 @@
       }
       await this.load();
     }
+    _charactersListUrl() {
+      return window.WorkspaceScopeUI
+        ? "/enterprise/api/me/characters?include_public=1"
+        : "/enterprise/api/me/characters";
+    }
     async load() {
       await this.perform(async () => {
-        const result = await this.request("/enterprise/api/me/characters");
+        const result = await this.request(this._charactersListUrl());
         this.creation.setOwner(result.owner_id);
         this.rows = result.characters;
         const catalog = await this.request(
@@ -578,7 +583,7 @@
           );
         } finally {
           this.rows = (
-            await this.request("/enterprise/api/me/characters")
+            await this.request(this._charactersListUrl())
           ).characters;
           this.draft = null;
           this.dirty = false;
@@ -597,8 +602,9 @@
       await this.perform(async () => {
         const rows = (
           await this.request(
-            "/enterprise/api/me/characters" +
-              (this.library === "official" ? "/catalog" : ""),
+            this.library === "official"
+              ? "/enterprise/api/me/characters/catalog"
+              : this._charactersListUrl(),
           )
         ).characters;
         const ids = [this.draft?.id];
@@ -629,12 +635,19 @@
       });
     }
   }
+  let _mountedStudio = null;
   window.CharacterStudio = {
     mount(adapter) {
       const studio = new CharacterStudio(adapter);
+      _mountedStudio = studio;
       for (const button of document.querySelectorAll("[data-character-studio]"))
         button.addEventListener("click", () => studio.open());
       return studio;
+    },
+    reloadIfOpen() {
+      if (_mountedStudio && _mountedStudio.dialog?.open && !_mountedStudio.dirty && !_mountedStudio.busy) {
+        _mountedStudio.load().catch(() => {});
+      }
     },
   };
 })();

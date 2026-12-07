@@ -17,37 +17,47 @@
         })();
     </script>
     <script src="/static/vendor/js/lucide.js?v=2026.07.5.1782696749"></script>
-    <script src="/static/js/theme.js?v=2026.07.5.1783117645"></script>
+    <script src="/static/js/theme.js?v=20261205.2"></script>
     <link rel="stylesheet" href="/static/css/theme.css?v=2026.07.5.1782696682">
-    <link rel="stylesheet" href="/static/css/asset-manager.css?v=2026.07.5.1782696676">
+    <link rel="stylesheet" href="/static/css/asset-manager.css?v=20261203.1">
+    <link rel="stylesheet" href="/static/css/workspace-scope-ui.css?v=20261206.1">
   <link rel="stylesheet" href="/static/css/studio-select.css?v=20261103.8">
   <script src="/static/js/studio-select.js?v=20261103.8" defer></script>
+    <script src="/static/js/workspace-scope-ui.js?v=20261206.1"></script>
 </head>
 <body>
     <div class="asset-page">
         <header class="asset-page-head">
             <div>
                 <div class="asset-title">素材库管理</div>
-                <div class="asset-sub">按库、分组、内容和预览管理素材与提示词。</div>
+                <div class="asset-sub">按个人 / 部门公共 / 公司公共三层空间统一管理素材、工作流、提示词与角色资产。</div>
             </div>
             <div class="asset-head-actions">
+                <div id="assetScopeBar"></div>
                 <div id="assetStatus" class="asset-status">准备就绪</div>
                 <button id="refreshBtn" class="asset-btn" type="button"><i data-lucide="refresh-cw"></i><span>刷新</span></button>
             </div>
         </header>
 
-        <div class="asset-tabs">
-            <button id="assetTabAssets" class="active" type="button" data-tab="assets"><i data-lucide="image"></i><span>图片资产</span></button>
-            <button id="assetTabWorkflows" type="button" data-tab="workflows"><i data-lucide="workflow"></i><span>工作流管理</span></button>
-            <button id="assetTabPrompts" type="button" data-tab="prompts"><i data-lucide="text-cursor-input"></i><span>提示词库</span></button>
-            <button id="assetTabCanvasAssets" type="button" data-tab="canvas-assets"><i data-lucide="layout-dashboard"></i><span>画布资产</span></button>
-            <button id="assetTabLocal" type="button" data-tab="local"><i data-lucide="folder-open"></i><span>本地素材</span></button>
+        <div class="asset-tabs-bar">
+            <div class="asset-tabs">
+                <button id="assetTabAssets" class="active" type="button" data-tab="assets"><i data-lucide="image"></i><span>图片资产</span></button>
+                <button id="assetTabWorkflows" type="button" data-tab="workflows"><i data-lucide="workflow"></i><span>工作流管理</span></button>
+                <button id="assetTabPrompts" type="button" data-tab="prompts"><i data-lucide="text-cursor-input"></i><span>提示词库</span></button>
+                <button id="assetTabCanvasAssets" type="button" data-tab="canvas-assets"><i data-lucide="layout-dashboard"></i><span>画布资产</span></button>
+                <button id="assetTabLocal" type="button" data-tab="local"><i data-lucide="folder-open"></i><span>本地素材</span></button>
+                <button id="assetTabCharacters" type="button" data-tab="characters"><i data-lucide="user-round"></i><span>角色资产</span></button>
+            </div>
+            <div id="assetScopeHint" class="asset-scope-hint"></div>
         </div>
 
-        <main id="assetManagerRoot" class="asset-manager-root"></main>
+        <div id="assetWorkspaceShell" class="asset-workspace-shell">
+            <aside id="assetOrgTreePanel" class="asset-panel asset-org-panel" hidden></aside>
+            <main id="assetManagerRoot" class="asset-manager-root"></main>
+        </div>
     </div>
 
     <input id="assetUploadInput" type="file" accept="image/*,video/*,audio/*,.json,.zip,application/json,application/zip" multiple hidden>
-    <script src="/static/js/asset-manager.js?v=2026.07.5.1782696698"></script>
+    <script src="/static/js/asset-manager.js?v=20261203.1"></script>
 </body>
 </html>

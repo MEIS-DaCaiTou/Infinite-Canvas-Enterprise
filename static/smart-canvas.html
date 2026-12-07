@@ -17,7 +17,7 @@
         })();
     </script>
     <script src="/static/vendor/js/lucide.js?v=2026.07.5.1782696749"></script>
-    <script src="/static/js/theme.js?v=2026.07.5.1783117645"></script>
+    <script src="/static/js/theme.js?v=20261205.2"></script>
     <script src="/static/js/touch-mouse.js?v=2026.07.5.1783079819"></script>
     <script src="/static/js/i18n.js?v=20261025.2"></script>
     <link rel="stylesheet" href="/static/css/smart-canvas.css?v=20261112.1">
@@ -31,6 +31,8 @@
     <link rel="stylesheet" href="/static/css/canvas-dock.css?v=20261029.1">
   <link rel="stylesheet" href="/static/css/studio-select.css?v=20261103.8">
   <script src="/static/js/studio-select.js?v=20261103.8" defer></script>
+  <link rel="stylesheet" href="/static/css/workspace-scope-ui.css?v=20261206.1">
+  <script src="/static/js/workspace-scope-ui.js?v=20261206.1"></script>
 </head>
 <body>
     <div id="shell" class="shell">
@@ -193,6 +195,7 @@
                     <div class="workflow-transfer-actions workflow-export-actions">
                         <button class="workflow-transfer-btn secondary" type="button" onclick="exportSelectedSmartWorkflow(false)"><i data-lucide="file-json"></i><span>导出 JSON</span></button>
                         <button class="workflow-transfer-btn primary" type="button" onclick="exportSelectedSmartWorkflow(true)"><i data-lucide="package"></i><span>导出并包含资源</span></button>
+                        <button id="smartWorkflowExportLibBtn" class="workflow-transfer-btn secondary" type="button" onclick="exportSelectedSmartWorkflowToLibrary()"><i data-lucide="library"></i><span>导出到资产库</span></button>
                     </div>
                 </section>
                 <section class="workflow-transfer-card">
@@ -479,7 +482,7 @@
     <script src="/static/js/canvas-llm-tasks.js?v=20261018.5"></script>
     <script src="/static/js/task-canvas-context.js?v=20261018.5"></script>
     <script src="/static/js/generation-task-center.js?v=20261112.1"></script>
-    <script src="/static/js/canvas-save-navigation.js?v=20261027.1"></script>
+    <script src="/static/js/canvas-save-navigation.js?v=20261205.3"></script>
     <script src="/static/js/canvas-conflict-draft.js?v=20261031.12"></script>
     <script src="/static/js/character-carousel.js?v=20261028.2"></script>
     <script src="/static/js/character-motion-preview.js?v=20261029.6"></script>
@@ -497,10 +500,27 @@
     <script src="/static/js/character-editor-view.js?v=20261030.8"></script>
     <script src="/static/js/character-studio.js?v=20261030.11"></script>
     <link rel="stylesheet" href="/static/css/canvas-asset-shelf.css?v=20261102.6">
-    <script src="/static/js/canvas-asset-shelf.js?v=20261102.6"></script>
+    <script src="/static/js/canvas-asset-shelf.js?v=20261206.1"></script>
     <script src="/static/js/image-edit-preferences.js?v=20261104.5"></script>
     <script src="/static/js/canvas-view-activity.js?v=20261105.3"></script>
-    <script src="/static/js/smart-canvas.js?v=20261113.2"></script>
+    <script src="/static/js/smart-canvas.js?v=20261206.1"></script>
     <script src="/static/js/canvas-dock.js?v=20261029.2" defer></script>
+    <script>
+        (function(){
+            const cid = new URLSearchParams(window.location.search).get('id');
+            if(cid && window.WorkspaceScopeUI){
+                window.WorkspaceScopeUI.mountCanvasAccessBar(cid, {
+                    kind: 'smart',
+                    titleGetter: () => (document.getElementById('smartTitle')?.textContent || document.title || '').trim(),
+                    onProjectMoved: (projId) => {
+                        try {
+                            if(typeof canvas !== 'undefined' && canvas) canvas.project = projId;
+                            if(typeof sourceProjectId !== 'undefined') sourceProjectId = projId;
+                        } catch(_) {}
+                    },
+                });
+            }
+        })();
+    </script>
 </body>
 </html>

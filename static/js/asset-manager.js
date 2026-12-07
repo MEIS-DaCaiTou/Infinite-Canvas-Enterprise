@@ -110,8 +110,121 @@ let searchCompositionActive = false;
 let searchRenderTimer = null;
 let lastSearchCompositionEndAt = 0;
 
+// 三层空间（我的 / 本部门 / 全公司）与角色资产状态
+let assetWorkspaceCtx = null;
+let assetOrgTree = null;
+let assetScopeState = {
+    scope: 'personal',
+    viewMode: 'public',
+    departmentId: '',
+    memberId: '',
+    unowned: false,
+    inactive: false,
+    unassigned: false,
+};
+let characterAssets = [];
+let selectedCharacterId = '';
+let characterQuery = '';
+let characterArchiveFilter = 'active';
+let pendingDeleteCharacterId = '';
+let workspaceEventRefreshTimer = null;
+
 const LOCAL_MEDIA_EXTS = /\.(png|jpe?g|webp|gif|bmp|avif|svg|mp4|webm|mov|m4v|mp3|wav|flac|ogg|m4a|aac)(\?|#|$)/i;
-const SEARCH_INPUT_IDS = new Set(['assetSearch','workflowSearch','promptSearch','localSearch','localUploadSearch','canvasAssetSearch']);
+const SEARCH_INPUT_IDS = new Set(['assetSearch','workflowSearch','promptSearch','localSearch','localUploadSearch','canvasAssetSearch','characterSearch']);
+
+function buildAssetScopeQuery(extra = {}){
+    const params = window.WorkspaceScopeUI
+        ? window.WorkspaceScopeUI.buildScopeQueryParams(assetScopeState)
+        : new URLSearchParams();
+    Object.entries(extra || {}).forEach(([k, v]) => {
+        if(v !== undefined && v !== null && v !== '') params.set(k, String(v));
+    });
+    const qs = params.toString();
+    return qs ? `?${qs}` : '';
+}
+function currentWriteScopePayload(){
+    const payload = { scope: assetScopeState.scope || 'personal' };
+    if(assetScopeState.scope === 'department'){
+        payload.department_id = assetScopeState.departmentId || assetWorkspaceCtx?.department_id || '';
+    }
+    return payload;
+}
+function isViewingOtherMemberOrSpecialBucket(){
+    return Boolean(
+        assetScopeState.viewMode === 'member'
+        || assetScopeState.memberId
+        || assetScopeState.unowned
+        || assetScopeState.inactive
+        || assetScopeState.unassigned
+    );
+}
+function canManageStructureInScope(){
+    if(assetScopeState.scope === 'personal') return true;
+    if(isViewingOtherMemberOrSpecialBucket()) return false;
+    if(assetScopeState.scope === 'department') return Boolean(assetWorkspaceCtx?.is_system_admin || assetWorkspaceCtx?.is_dept_manager);
+    if(assetScopeState.scope === 'company') return Boolean(assetWorkspaceCtx?.is_system_admin);
+    return false;
+}
+function canAppendInScope(){
+    if(assetScopeState.scope === 'personal') return true;
+    if(isViewingOtherMemberOrSpecialBucket()) return false;
+    if(assetScopeState.scope === 'department') return Boolean(assetWorkspaceCtx?.is_system_admin || assetWorkspaceCtx?.department_id);
+    if(assetScopeState.scope === 'company') return Boolean(assetWorkspaceCtx?.is_system_admin);
+    return false;
+}
+function scopeBadgeHtml(entity){
+    const sc = entity?.enterprise_scope || assetScopeState.scope || 'personal';
+    const label = sc === 'department'
+        ? (entity?.enterprise_department_name ? `${entity.enterprise_department_name}公共` : '部门公共')
+        : sc === 'company'
+            ? '公司公共'
+            : (entity?.enterprise_owner_name && entity?.enterprise_owner_id && entity.enterprise_owner_id !== assetWorkspaceCtx?.user_id
+                ? `成员：${entity.enterprise_owner_name}`
+                : '个人');
+    return `<span class="ws-scope-badge ${escapeAttr(sc)}">${escapeHtml(label)}</span>`;
+}
+function workflowCanvasKind(item){
+    const k = String(item?.canvas_kind || item?.canvasKind || '').toLowerCase();
+    return k === 'smart' ? 'smart' : 'classic';
+}
+function workflowCanvasKindLabel(item){
+    return workflowCanvasKind(item) === 'smart' ? '智能画布模板' : '普通画布模板';
+}
+function workflowCanvasKindBadge(item){
+    const k = workflowCanvasKind(item);
+    return `<span class="ws-scope-badge ${k === 'smart' ? 'company' : 'department'}">${escapeHtml(workflowCanvasKindLabel(item))}</span>`;
+}
+function renderScopeHint(){
+    const el = document.getElementById('assetScopeHint');
+    if(!el) return;
+    if(!assetWorkspaceCtx || !assetWorkspaceCtx.schema_v5_ready){
+        el.innerHTML = '';
+        return;
+    }
+    if(assetScopeState.scope === 'personal'){
+        el.innerHTML = '<span class="ws-scope-badge personal">我的个人空间</span><span>完全读写 · 支持一键归档沉淀到公共空间</span>';
+        return;
+    }
+    if(assetScopeState.unowned){
+        el.innerHTML = '<span class="ws-scope-badge readonly">历史未归属（待认领）</span><span>可在管理后台「资源归属」中批量认领或分配</span>';
+        return;
+    }
+    if(assetScopeState.inactive){
+        el.innerHTML = '<span class="ws-scope-badge readonly">已停用成员空间</span><span>只读查看 · 可在管理后台执行离职交接</span>';
+        return;
+    }
+    if(assetScopeState.viewMode === 'member' && assetScopeState.memberId){
+        el.innerHTML = '<span class="ws-scope-badge readonly">成员空间只读查看</span><span>支持另存副本或沉淀到公共空间</span>';
+        return;
+    }
+    if(assetScopeState.scope === 'department'){
+        const perm = canManageStructureInScope() ? '管理员可维护库结构与全部内容' : '部门成员可浏览复用与追加归档，仅可改删本人贡献条目';
+        el.innerHTML = `<span class="ws-scope-badge department">本部门公共空间</span><span>${escapeHtml(perm)}</span>`;
+        return;
+    }
+    const compPerm = canManageStructureInScope() ? '系统管理员可维护全公司公共标准资产' : '全员只读复用 · 支持另存为我的副本';
+    el.innerHTML = `<span class="ws-scope-badge company">全公司公共空间</span><span>${escapeHtml(compPerm)}</span>`;
+}
 
 function refreshIcons(){ if(window.lucide) lucide.createIcons(); }
 function setStatus(text='准备就绪'){ if(statusEl) statusEl.textContent = text || '准备就绪'; }
@@ -160,9 +273,9 @@ function formatFileSize(bytes=0){
     return `${(size / Math.pow(1024, idx)).toFixed(idx ? 1 : 0)} ${units[idx]}`;
 }
 function assetLibraries(){
-    return Array.isArray(assetLibrary.libraries) && assetLibrary.libraries.length
-        ? assetLibrary.libraries
-        : [{id:'default', name:'默认资产库', categories:assetLibrary.categories || []}];
+    if(Array.isArray(assetLibrary.libraries) && assetLibrary.libraries.length) return assetLibrary.libraries;
+    if(assetScopeState.scope !== 'personal') return [];
+    return [{id:'default', name:'默认资产库', categories:assetLibrary.categories || []}];
 }
 function activeAssetLibrary(){
     const libs = assetLibraries();
@@ -216,7 +329,10 @@ function assetCountForLibrary(lib){
 }
 function promptLibraries(){
     const libs = Array.isArray(promptLibrary.libraries) ? promptLibrary.libraries.filter(Boolean) : [];
-    if(!libs.length) return [{id:'system', name:'系统提示词库', system:true, items:[], categories:[]}];
+    if(!libs.length){
+        if(assetScopeState.scope !== 'personal') return [];
+        return [{id:'system', name:'系统提示词库', system:true, items:[], categories:[]}];
+    }
     const system = libs.filter(lib => lib.id === 'system');
     const others = libs.filter(lib => lib.id !== 'system');
     return [...system, ...others];
@@ -559,7 +675,7 @@ async function loadSharedFolders(){
 }
 async function loadLocalAssets(){
     try {
-        const data = await apiJson('/api/local-assets');
+        const data = await apiJson(`/api/local-assets${buildAssetScopeQuery()}`);
         localAssets = Array.isArray(data.items) ? data.items : [];
         localUploadTree = data.tree || {id:'__root__', path:'', name:'全部上传', count:localAssets.length, items:[], children:[]};
     } catch(err) {
@@ -571,6 +687,16 @@ async function loadLocalAssets(){
     selectedLocalUploadIds = new Set([...selectedLocalUploadIds].filter(id => localAssets.some(item => item.id === id)));
     localAssetsLoaded = true;
     return localAssets;
+}
+async function loadCharacterAssets(){
+    try {
+        const data = await apiJson(`/enterprise/api/me/characters${buildAssetScopeQuery()}`);
+        characterAssets = Array.isArray(data.characters) ? data.characters : [];
+    } catch(err) {
+        characterAssets = [];
+    }
+    if(selectedCharacterId && !characterAssets.some(c => c.id === selectedCharacterId)) selectedCharacterId = '';
+    return characterAssets;
 }
 async function registerSharedFolder(){
     const tip = '请输入要登记的共享文件夹路径（必须位于项目目录内，例如 assets\\library 或 output）：';
@@ -1016,7 +1142,7 @@ function normalizeCanvasAssetState(){
 async function refreshCanvasAssets(){
     try {
         setStatus('正在刷新画布资产...');
-        const data = await apiJson('/api/canvas-assets');
+        const data = await apiJson(`/api/canvas-assets${buildAssetScopeQuery()}`);
         canvasAssetsData = {
             categories:Array.isArray(data.categories) ? data.categories : [],
             canvases:Array.isArray(data.canvases) ? data.canvases : [],
@@ -1029,15 +1155,86 @@ async function refreshCanvasAssets(){
         setStatus(err.message || '刷新画布资产失败');
     }
 }
-async function loadAll(){
+async function refreshAssetOrgTree(){
+    const shell = document.getElementById('assetWorkspaceShell');
+    const panel = document.getElementById('assetOrgTreePanel');
+    if(!panel || !window.WorkspaceScopeUI || !assetWorkspaceCtx?.schema_v5_ready){
+        if(panel) panel.hidden = true;
+        shell?.classList.remove('has-org-tree');
+        return;
+    }
+    if(assetScopeState.scope === 'personal'){
+        panel.hidden = true;
+        shell?.classList.remove('has-org-tree');
+        return;
+    }
+    const domain = activeTab === 'prompts'
+        ? 'prompt'
+        : activeTab === 'characters'
+            ? 'character'
+            : activeTab === 'local'
+                ? 'local'
+                : 'asset';
+    if(!assetOrgTree || assetOrgTree.__domain !== domain){
+        assetOrgTree = await window.WorkspaceScopeUI.loadOrgTree(domain).catch(() => null);
+        if(assetOrgTree) assetOrgTree.__domain = domain;
+    }
+    window.WorkspaceScopeUI.mountOrgTree(panel, {
+        context: assetWorkspaceCtx,
+        orgTree: assetOrgTree,
+        scopeState: assetScopeState,
+        domainLabel: '素材',
+        onSelect: async (nextState) => {
+            assetScopeState = { ...assetScopeState, ...nextState };
+            renderScopeHint();
+            await refreshAssetOrgTree();
+            await loadAll({ preserveSelection: false });
+        },
+    });
+    shell?.classList.toggle('has-org-tree', !panel.hidden);
+}
+async function initAssetWorkspaceScope(){
+    if(!window.WorkspaceScopeUI) return;
+    assetWorkspaceCtx = await window.WorkspaceScopeUI.loadContext();
+    const bar = document.getElementById('assetScopeBar');
+    const mountBar = () => window.WorkspaceScopeUI.mountScopeBar(bar, {
+        context: assetWorkspaceCtx,
+        activeScope: assetScopeState.scope,
+        onChange: async (nextScope) => {
+            assetScopeState = {
+                scope: nextScope,
+                viewMode: 'public',
+                departmentId: nextScope === 'department'
+                    ? (assetWorkspaceCtx?.department_id || assetWorkspaceCtx?.departments?.[0]?.id || '')
+                    : '',
+                memberId: '',
+                unowned: false,
+                inactive: false,
+                unassigned: false,
+            };
+            mountBar();
+            renderScopeHint();
+            assetOrgTree = null;
+            await refreshAssetOrgTree();
+            await loadAll({ preserveSelection: false });
+        },
+    });
+    mountBar();
+    renderScopeHint();
+    await refreshAssetOrgTree();
+}
+async function loadAll(options = {}){
+    const preserveSelection = Boolean(options?.preserveSelection);
     setStatus('加载中...');
+    const qs = buildAssetScopeQuery();
     const [assetData, promptData, providerData, canvasAssetData] = await Promise.all([
-        apiJson('/api/asset-library'),
-        apiJson('/api/prompt-libraries'),
+        apiJson(`/api/asset-library${qs}`),
+        apiJson(`/api/prompt-libraries${qs}`),
         apiJson('/api/providers').catch(() => ({providers:[]})),
-        apiJson('/api/canvas-assets').catch(() => ({categories:[], canvases:[], items:[]})),
+        apiJson(`/api/canvas-assets${qs}`).catch(() => ({categories:[], canvases:[], items:[]})),
         loadSharedFolders(),
-        loadLocalAssets()
+        loadLocalAssets(),
+        loadCharacterAssets()
     ]);
     assetLibrary = assetData.library || {libraries:[], categories:[]};
     promptLibrary = promptData.library || {libraries:[]};
@@ -1047,18 +1244,28 @@ async function loadAll(){
         canvases:Array.isArray(canvasAssetData.canvases) ? canvasAssetData.canvases : [],
         items:Array.isArray(canvasAssetData.items) ? canvasAssetData.items : []
     };
-    // 刷新时默认回到「默认资产库」
     const libs = assetLibraries();
-    activeAssetLibraryId = (libs.find(lib => lib.id === 'default') || libs[0])?.id || '';
-    activeWorkflowLibraryId = (libs.find(lib => lib.id === 'default') || libs[0])?.id || '';
-    activeAssetCategoryId = '';
-    activeWorkflowCategoryId = '';
-    selectedAssetId = '';
-    selectedWorkflowId = '';
-    selectedAssetIds.clear();
-    selectedWorkflowIds.clear();
-    selectedPromptIds.clear();
-    selectedCanvasAssetIds.clear();
+    if(!preserveSelection || !libs.some(lib => lib.id === activeAssetLibraryId)){
+        activeAssetLibraryId = (libs.find(lib => lib.id === 'default') || libs[0])?.id || '';
+        activeAssetCategoryId = '';
+        selectedAssetId = '';
+        selectedAssetIds.clear();
+    }
+    if(!preserveSelection || !libs.some(lib => lib.id === activeWorkflowLibraryId)){
+        activeWorkflowLibraryId = (libs.find(lib => lib.id === 'default') || libs[0])?.id || '';
+        activeWorkflowCategoryId = '';
+        selectedWorkflowId = '';
+        selectedWorkflowIds.clear();
+    }
+    const pLibs = promptLibraries();
+    if(!preserveSelection || !pLibs.some(lib => lib.id === activePromptLibraryId)){
+        activePromptLibraryId = pLibs[0]?.id || '';
+        activePromptCategory = 'all';
+        selectedPromptId = '';
+        selectedPromptIds.clear();
+    }
+    if(!preserveSelection) selectedCanvasAssetIds.clear();
+    renderScopeHint();
     render();
     setStatus('准备就绪');
 }
@@ -1070,6 +1277,7 @@ function render(){
     else if(activeTab === 'workflows') renderWorkflowManager();
     else if(activeTab === 'local') renderLocalManager();
     else if(activeTab === 'canvas-assets') renderCanvasAssetsManager();
+    else if(activeTab === 'characters') renderCharacterAssetsManager();
     else renderAssetManager();
     refreshIcons();
     if(scrollState.length){
@@ -1090,6 +1298,7 @@ function updateSearchQueryFromInput(id, value){
     else if(id === 'localSearch') localQuery = value || '';
     else if(id === 'localUploadSearch') localUploadQuery = value || '';
     else if(id === 'canvasAssetSearch') canvasAssetQuery = value || '';
+    else if(id === 'characterSearch') characterQuery = value || '';
 }
 function clearSearchSelection(id){
     if(id === 'assetSearch') selectedAssetId = '';
@@ -1098,6 +1307,7 @@ function clearSearchSelection(id){
     else if(id === 'localSearch') selectedLocalId = '';
     else if(id === 'localUploadSearch') selectedLocalUploadId = '';
     else if(id === 'canvasAssetSearch') selectedCanvasAssetId = '';
+    else if(id === 'characterSearch') selectedCharacterId = '';
 }
 function scheduleSearchRender(id, pos=0, delay=140){
     clearTimeout(searchRenderTimer);
@@ -1229,6 +1439,7 @@ function renderCanvasAssetDetail(item){
             <div class="panel-title"><strong>画布资产详情</strong><span>${escapeHtml(canvasAssetKindLabel(item))}</span></div>
             <div class="panel-actions">
                 ${canPreview ? `<button class="asset-icon-btn" type="button" data-canvas-asset-preview="${escapeAttr(item.id)}" title="${kind === 'video' ? '预览视频' : '放大预览'}"><i data-lucide="${kind === 'video' ? 'play' : 'maximize-2'}"></i></button>` : ''}
+                <button class="asset-icon-btn" type="button" data-canvas-asset-promote="${escapeAttr(item.id)}" title="归档 / 沉淀到素材库"><i data-lucide="folder-up"></i></button>
                 <button class="asset-icon-btn" type="button" data-canvas-asset-open="${escapeAttr(item.id)}" title="打开链接"><i data-lucide="external-link"></i></button>
                 <button class="asset-icon-btn" type="button" data-canvas-asset-copy="${escapeAttr(item.id)}" title="复制链接"><i data-lucide="copy"></i></button>
                 <button class="asset-btn primary" type="button" data-canvas-asset-download="${escapeAttr(item.id)}"><i data-lucide="download"></i><span>下载</span></button>
@@ -1405,13 +1616,15 @@ function renderLocalManager(){
     const total = (localAssets || []).length;
     const imageCount = selectedLocalUploadImageItems().length;
     const folderTitle = localUploadFolderTitle();
+    const canManageLocal = canManageStructureInScope();
+    const canUploadLocal = canAppendInScope();
     root.innerHTML = `
         <aside class="asset-panel asset-nav">
             <div class="panel-head">
                 <div class="panel-title"><strong>本地上传</strong><span>批量上传到 assets/uploads</span></div>
                 <div class="panel-actions compact-actions">
-                    <button class="asset-icon-btn" type="button" data-localup-folder-new title="新建文件夹"><i data-lucide="folder-plus"></i></button>
-                    <button class="asset-icon-btn" type="button" data-localup-folder-rename title="重命名文件夹" ${activeLocalUploadFolder ? '' : 'disabled'}><i data-lucide="pencil"></i></button>
+                    ${canManageLocal ? `<button class="asset-icon-btn" type="button" data-localup-folder-new title="新建文件夹"><i data-lucide="folder-plus"></i></button>` : ''}
+                    ${canManageLocal ? `<button class="asset-icon-btn" type="button" data-localup-folder-rename title="重命名文件夹" ${activeLocalUploadFolder ? '' : 'disabled'}><i data-lucide="pencil"></i></button>` : ''}
                 </div>
             </div>
             <div class="nav-scroll">
@@ -1430,7 +1643,7 @@ function renderLocalManager(){
                 </div>
                 <div class="asset-tools">
                     <label class="asset-search-wrap"><i data-lucide="search"></i><input id="localUploadSearch" class="asset-search" type="search" value="${escapeAttr(localUploadQuery)}" placeholder="搜索本地上传"></label>
-                    <button class="asset-btn primary" type="button" data-localup-upload><i data-lucide="upload"></i><span>上传文件</span></button>
+                    ${canUploadLocal ? '<button class="asset-btn primary" type="button" data-localup-upload><i data-lucide="upload"></i><span>上传文件</span></button>' : ''}
                     <button class="asset-btn ${localUploadManageMode ? 'primary' : ''}" type="button" data-localup-manage ${total ? '' : 'disabled'}><i data-lucide="list-checks"></i><span>${localUploadManageMode ? '完成管理' : '批量管理'}</span></button>
                 </div>
             </div>
@@ -1443,8 +1656,8 @@ function renderLocalManager(){
                         <button class="asset-btn" type="button" data-localup-clear ${selectedLocalUploadIds.size ? '' : 'disabled'}><i data-lucide="square"></i><span>清空</span></button>
                         <button class="asset-btn" type="button" data-localup-download-selected ${selectedLocalUploadIds.size ? '' : 'disabled'}><i data-lucide="download"></i><span>下载</span></button>
                         <button class="asset-btn" type="button" data-localup-canvas-selected ${selectedLocalUploadIds.size ? '' : 'disabled'}><i data-lucide="clipboard-paste"></i><span>复制到画布</span></button>
-                        <button class="asset-btn" type="button" data-localup-cut-selected ${selectedLocalUploadIds.size ? '' : 'disabled'}><i data-lucide="scissors"></i><span>剪切/移动</span></button>
-                        <button class="asset-btn danger" type="button" data-localup-delete-selected ${selectedLocalUploadIds.size ? '' : 'disabled'}><i data-lucide="trash-2"></i><span>删除</span></button>
+                        ${canManageLocal ? `<button class="asset-btn" type="button" data-localup-cut-selected ${selectedLocalUploadIds.size ? '' : 'disabled'}><i data-lucide="scissors"></i><span>剪切/移动</span></button>` : ''}
+                        ${canUploadLocal ? `<button class="asset-btn danger" type="button" data-localup-delete-selected ${selectedLocalUploadIds.size ? '' : 'disabled'}><i data-lucide="trash-2"></i><span>删除</span></button>` : ''}
                     </div>
                 </div>
                 <div class="manage-group manage-ai-group">
@@ -1455,8 +1668,9 @@ function renderLocalManager(){
             ${renderLocalUploadClipboardBar()}
             <div class="content-scroll">
                 <div class="asset-grid">
-                    ${renderLocalUploadAddCard()}
+                    ${canUploadLocal ? renderLocalUploadAddCard() : ''}
                     ${items.map(item => renderLocalUploadCard(item)).join('')}
+                    ${items.length ? '' : '<div class="empty-state">当前空间暂无本地素材。</div>'}
                 </div>
             </div>
         </section>
@@ -1488,21 +1702,24 @@ function renderLocalUploadCard(item){
 function renderLocalUploadDetail(item){
     if(!item) return `<div class="panel-head"><div class="panel-title"><strong>素材预览</strong><span>选择一个素材查看详情</span></div></div><div class="detail-scroll"><div class="detail-empty"><i data-lucide="image"></i><span>暂无可预览素材</span></div></div>`;
     const isImage = assetKind(item) === 'image';
+    const canEditLocal = item.can_edit !== false && canAppendInScope();
+    const canDeleteLocal = item.can_delete !== false && canAppendInScope();
     return `
         <div class="panel-head">
             <div class="panel-title"><strong>素材预览</strong><span>${escapeHtml(assetKindLabel(item))}</span></div>
             <div class="panel-actions">
-                <button class="asset-icon-btn" type="button" data-localup-rename="${escapeAttr(item.id)}" title="重命名"><i data-lucide="pencil"></i></button>
+                <button class="asset-icon-btn" type="button" data-localup-promote="${escapeAttr(item.id)}" title="归档 / 沉淀到素材库"><i data-lucide="folder-up"></i></button>
+                ${canEditLocal ? `<button class="asset-icon-btn" type="button" data-localup-rename="${escapeAttr(item.id)}" title="重命名"><i data-lucide="pencil"></i></button>` : ''}
                 <button class="asset-icon-btn" type="button" data-localup-download="${escapeAttr(item.id)}" title="下载"><i data-lucide="download"></i></button>
                 <button class="asset-icon-btn" type="button" data-localup-open="${escapeAttr(item.id)}" title="新窗口打开"><i data-lucide="external-link"></i></button>
                 <button class="asset-icon-btn" type="button" data-localup-copy="${escapeAttr(item.id)}" title="复制链接"><i data-lucide="link"></i></button>
-                <button class="asset-icon-btn danger" type="button" data-localup-delete-one="${escapeAttr(item.id)}" title="删除"><i data-lucide="trash-2"></i></button>
+                ${canDeleteLocal ? `<button class="asset-icon-btn danger" type="button" data-localup-delete-one="${escapeAttr(item.id)}" title="删除"><i data-lucide="trash-2"></i></button>` : ''}
             </div>
         </div>
         <div class="detail-scroll">
             <div class="detail-media"><button class="detail-media-frame detail-media-zoomable" type="button" data-localup-preview="${escapeAttr(item.id)}" title="点击放大预览">${assetThumb(item)}</button></div>
             <div class="detail-body">
-                <input class="detail-name-input" data-localup-inline-name="${escapeAttr(item.id)}" type="text" value="${escapeAttr(item.name || '本地素材')}" title="直接修改名称">
+                <input class="detail-name-input" data-localup-inline-name="${escapeAttr(item.id)}" type="text" value="${escapeAttr(item.name || '本地素材')}" ${canEditLocal ? '' : 'readonly'} title="${canEditLocal ? '直接修改名称' : '只读'}">
                 <div class="detail-meta-grid">
                     <div class="detail-meta"><span>类型</span><strong>${escapeHtml(assetKindLabel(item))}</strong></div>
                     <div class="detail-meta"><span>大小</span><strong>${escapeHtml(formatFileSize(item.size))}</strong></div>
@@ -1619,18 +1836,20 @@ function renderAssetManager(){
     const items = currentAssetItems();
     const detail = selectedAsset();
     const imageCount = selectedAssetImageItems().length;
+    const canManageStruct = canManageStructureInScope() && (lib ? lib.can_manage_structure !== false : true);
+    const canAppendAsset = canAppendInScope() && (lib ? lib.can_append_archive !== false : false);
     root.innerHTML = `
         <aside class="asset-panel asset-nav">
             <div class="panel-head">
                 <div class="panel-title"><strong>资产层级</strong><span>先选库，再选分组</span></div>
                 <div class="panel-actions compact-actions">
-                    ${assetTreeEdit?.placement === 'head' ? '' : '<button class="asset-icon-btn" type="button" data-asset-lib-new title="新建资产库"><i data-lucide="plus"></i></button>'}
+                    ${assetTreeEdit?.placement === 'head' || !canManageStructureInScope() ? '' : '<button class="asset-icon-btn" type="button" data-asset-lib-new title="新建资产库"><i data-lucide="plus"></i></button>'}
                     ${renderHeadTreeInlineEdit(assetTreeEdit, 'assetTreeEditInput', 'data-asset-tree-edit-save', 'data-asset-tree-edit-cancel')}
                 </div>
             </div>
             <div class="nav-scroll">
                 <div class="nav-tree">
-                    ${libs.map(item => renderAssetTreeBranch(item)).join('')}
+                    ${libs.length ? libs.map(item => renderAssetTreeBranch(item)).join('') : '<div class="nav-empty">当前空间暂无资产库</div>'}
                 </div>
             </div>
         </aside>
@@ -1654,11 +1873,11 @@ function renderAssetManager(){
                     <div class="asset-tools">
                         <button class="asset-btn" type="button" data-asset-select-all ${items.length ? '' : 'disabled'}><i data-lucide="check-square"></i><span>全选</span></button>
                         <button class="asset-btn" type="button" data-asset-clear-selection ${selectedAssetIds.size ? '' : 'disabled'}><i data-lucide="square"></i><span>清空</span></button>
-                        <button class="asset-btn" type="button" data-asset-cut-selected ${selectedAssetIds.size ? '' : 'disabled'}><i data-lucide="scissors"></i><span>剪切</span></button>
+                        ${canManageStruct ? `<button class="asset-btn" type="button" data-asset-cut-selected ${selectedAssetIds.size ? '' : 'disabled'}><i data-lucide="scissors"></i><span>剪切</span></button>` : ''}
                         <button class="asset-btn" type="button" data-asset-copy-selected ${selectedAssetIds.size ? '' : 'disabled'}><i data-lucide="copy"></i><span>复制</span></button>
                         <button class="asset-btn" type="button" data-asset-download-selected ${selectedAssetIds.size ? '' : 'disabled'}><i data-lucide="download"></i><span>下载所选</span></button>
                         <button class="asset-btn" type="button" data-asset-copy-to-canvas ${selectedAssetIds.size ? '' : 'disabled'}><i data-lucide="clipboard-paste"></i><span>复制到画布</span></button>
-                        <button class="asset-btn danger" type="button" data-asset-delete-selected ${selectedAssetIds.size ? '' : 'disabled'}><i data-lucide="trash-2"></i><span>删除所选</span></button>
+                        ${canAppendAsset ? `<button class="asset-btn danger" type="button" data-asset-delete-selected ${selectedAssetIds.size ? '' : 'disabled'}><i data-lucide="trash-2"></i><span>删除所选</span></button>` : ''}
                     </div>
                 </div>
                 <div class="manage-group manage-ai-group">
@@ -1668,9 +1887,9 @@ function renderAssetManager(){
             </div>
             <div class="content-scroll">
                 <div class="asset-grid">
-                    ${activeAssetClassFilter ? '' : renderUploadCard(cat)}
+                    ${activeAssetClassFilter || !canAppendAsset ? '' : renderUploadCard(cat)}
                     ${items.map(item => renderAssetCard(item)).join('')}
-                    ${items.length ? '' : '<div class="empty-state">当前分组还没有素材，可以上传，或从智能画布输出保存到素材库。</div>'}
+                    ${items.length ? '' : '<div class="empty-state">当前分组还没有素材，可以上传，或从普通/智能画布归档保存到素材库。</div>'}
                 </div>
             </div>
         </section>
@@ -1784,29 +2003,32 @@ function renderWorkflowCard(item){
         <div class="asset-thumb">${workflowThumb(item)}</div>
         <div class="asset-card-body">
             <div class="asset-card-name" title="${escapeAttr(item.name || '')}">${escapeHtml(item.name || 'workflow')}</div>
+            <div class="workflow-kind-row">${workflowCanvasKindBadge(item)}</div>
             <div class="asset-card-meta">${escapeHtml(workflowKindLabel(item))} · ${escapeHtml(formatDate(item.created_at))}</div>
         </div>
     </article>`;
 }
 function renderWorkflowDetail(item){
     if(!item) return `<div class="panel-head"><div class="panel-title"><strong>工作流详情</strong><span>选择一个工作流查看详情</span></div></div><div class="detail-scroll"><div class="detail-empty"><i data-lucide="workflow"></i><span>暂无工作流</span></div></div>`;
+    const canEditWf = item.can_edit !== false && canAppendInScope();
+    const canDeleteWf = item.can_delete !== false && canAppendInScope();
     return `
         <div class="panel-head">
             <div class="panel-title"><strong>工作流详情</strong><span>${escapeHtml(workflowKindLabel(item))}</span></div>
             <div class="panel-actions">
                 <button class="asset-icon-btn" type="button" data-workflow-download="${escapeAttr(item.id)}" title="导出工作流"><i data-lucide="download"></i></button>
-                <button class="asset-icon-btn" type="button" data-workflow-rename="${escapeAttr(item.id)}" title="重命名"><i data-lucide="pencil"></i></button>
-                <button class="asset-icon-btn danger ${pendingDeleteAssetId === item.id ? 'detail-confirm' : ''}" type="button" data-workflow-delete="${escapeAttr(item.id)}" title="${pendingDeleteAssetId === item.id ? '再次点击确认删除' : '删除'}"><i data-lucide="trash-2"></i></button>
+                ${canEditWf ? `<button class="asset-icon-btn" type="button" data-workflow-rename="${escapeAttr(item.id)}" title="重命名"><i data-lucide="pencil"></i></button>` : ''}
+                ${canDeleteWf ? `<button class="asset-icon-btn danger ${pendingDeleteAssetId === item.id ? 'detail-confirm' : ''}" type="button" data-workflow-delete="${escapeAttr(item.id)}" title="${pendingDeleteAssetId === item.id ? '再次点击确认删除' : '删除'}"><i data-lucide="trash-2"></i></button>` : ''}
             </div>
         </div>
         <div class="detail-scroll">
             <div class="detail-media"><div class="detail-media-frame">${workflowThumb(item)}</div></div>
             <div class="detail-body">
-                <input class="detail-name-input" data-workflow-inline-name="${escapeAttr(item.id)}" type="text" value="${escapeAttr(item.name || 'workflow')}" title="直接修改名称">
+                <input class="detail-name-input" data-workflow-inline-name="${escapeAttr(item.id)}" type="text" value="${escapeAttr(item.name || 'workflow')}" ${canEditWf ? '' : 'readonly'} title="${canEditWf ? '直接修改名称' : '只读'}">
                 <div class="detail-meta-grid">
-                    <div class="detail-meta"><span>类型</span><strong>${escapeHtml(workflowKindLabel(item))}</strong></div>
+                    <div class="detail-meta"><span>适用画布</span><strong>${escapeHtml(workflowCanvasKindLabel(item))}</strong></div>
+                    <div class="detail-meta"><span>格式</span><strong>${escapeHtml(workflowKindLabel(item))}</strong></div>
                     <div class="detail-meta"><span>创建时间</span><strong>${escapeHtml(formatDate(item.created_at))}</strong></div>
-                    <div class="detail-meta"><span>位置</span><strong>工作流库</strong></div>
                     <div class="detail-meta"><span>分组</span><strong>${escapeHtml(activeWorkflowCategory()?.name || '工作流')}</strong></div>
                 </div>
                 <div class="detail-url">${escapeHtml(item.url || '')}</div>
@@ -1879,6 +2101,8 @@ function renderAssetTreeBranch(lib){
     </div>`;
 }
 function renderAssetTreeActionBar(kind){
+    const lib = activeAssetLibrary();
+    if(!canManageStructureInScope() || (lib && lib.can_manage_structure === false)) return '';
     const editHtml = renderAssetTreeInlineEdit(kind);
     if(editHtml) return editHtml;
     const deleteKey = kind === 'library' ? `asset-lib:${activeAssetLibraryId}` : `asset-cat:${activeAssetCategoryId}`;
@@ -2014,24 +2238,29 @@ function renderAssetDetail(item){
             </div>
         `;
     }
+    const canEditItem = item.can_edit !== false && canAppendInScope();
+    const canDeleteItem = item.can_delete !== false && canAppendInScope();
     return `
         <div class="panel-head">
             <div class="panel-title"><strong>素材预览</strong><span>${escapeHtml(assetKindLabel(item))}</span></div>
             <div class="panel-actions">
+                <button class="asset-icon-btn" type="button" data-asset-promote="${escapeAttr(item.id)}" title="归档 / 沉淀到素材库或另存副本"><i data-lucide="folder-up"></i></button>
                 <button class="asset-icon-btn" type="button" data-asset-download="${escapeAttr(item.id)}" title="下载素材"><i data-lucide="download"></i></button>
-                <button class="asset-icon-btn" type="button" data-asset-edit-start="${escapeAttr(item.id)}" title="编辑"><i data-lucide="pencil"></i></button>
-                <button class="asset-icon-btn danger ${pendingDeleteAssetId === item.id ? 'detail-confirm' : ''}" type="button" data-asset-delete="${escapeAttr(item.id)}" title="${pendingDeleteAssetId === item.id ? '再次点击确认删除' : '删除'}"><i data-lucide="trash-2"></i></button>
+                ${canEditItem ? `<button class="asset-icon-btn" type="button" data-asset-edit-start="${escapeAttr(item.id)}" title="编辑"><i data-lucide="pencil"></i></button>` : ''}
+                ${canDeleteItem ? `<button class="asset-icon-btn danger ${pendingDeleteAssetId === item.id ? 'detail-confirm' : ''}" type="button" data-asset-delete="${escapeAttr(item.id)}" title="${pendingDeleteAssetId === item.id ? '再次点击确认删除' : '删除'}"><i data-lucide="trash-2"></i></button>` : ''}
             </div>
         </div>
         <div class="detail-scroll">
             <div class="detail-media"><button class="detail-media-frame detail-media-zoomable" type="button" data-asset-preview="${escapeAttr(item.id)}" title="点击放大预览">${assetThumb(item)}</button></div>
             <div class="detail-body">
-                <input class="detail-name-input" data-asset-inline-name="${escapeAttr(item.id)}" type="text" value="${escapeAttr(item.name || 'asset')}" title="直接修改名称">
+                <input class="detail-name-input" data-asset-inline-name="${escapeAttr(item.id)}" type="text" value="${escapeAttr(item.name || 'asset')}" ${canEditItem ? '' : 'readonly'} title="${canEditItem ? '直接修改名称' : '只读'}">
                 <div class="detail-meta-grid">
                     <div class="detail-meta"><span>类型</span><strong>${escapeHtml(assetKindLabel(item))}</strong></div>
                     <div class="detail-meta"><span>创建时间</span><strong>${escapeHtml(formatDate(item.created_at))}</strong></div>
                     <div class="detail-meta"><span>资产库</span><strong>${escapeHtml(activeAssetLibrary()?.name || '资产库')}</strong></div>
                     <div class="detail-meta"><span>分组</span><strong>${escapeHtml(activeAssetCategory()?.name || '分组')}</strong></div>
+                    ${item.enterprise_contributor_name || item.enterprise_owner_name ? `<div class="detail-meta"><span>归属 / 贡献者</span><strong>${escapeHtml(item.enterprise_contributor_name || item.enterprise_owner_name)}</strong></div>` : ''}
+                    <div class="detail-meta"><span>空间</span><strong>${scopeBadgeHtml(item)}</strong></div>
                 </div>
                 <div class="detail-url">${escapeHtml(item.url || '')}</div>
                 ${isImage ? `<div class="detail-caption-card">
@@ -2047,25 +2276,28 @@ function renderPromptManager(){
     normalizePromptState();
     const libs = promptLibraries();
     const lib = activePromptLibrary();
-    const readonly = Boolean(lib?.readonly);
+    const readonly = Boolean(lib?.readonly) || !canAppendInScope() || (lib && lib.can_append_archive === false && lib.can_edit === false);
+    const canManagePromptStruct = canManageStructureInScope() && (!lib || lib.can_manage_structure !== false);
     const cats = activePromptCategories();
     const items = currentPromptItems();
     const detail = promptCreateMode ? null : selectedPrompt();
-    const promptEmptyText = (lib?.items || []).length
-        ? '当前条件下没有提示词。可以切换分类或清空搜索条件。'
-        : `${lib?.name || '当前提示词库'} 暂无提示词，点击「新增」添加。`;
+    const promptEmptyText = !lib
+        ? '当前空间暂无提示词库。'
+        : (lib?.items || []).length
+            ? '当前条件下没有提示词。可以切换分类或清空搜索条件。'
+            : `${lib?.name || '当前提示词库'} 暂无提示词${readonly ? '' : '，点击「新增」添加'}。`;
     root.innerHTML = `
         <aside class="asset-panel asset-nav">
             <div class="panel-head">
                 <div class="panel-title"><strong>提示词库</strong><span>可创建多个词库</span></div>
                 <div class="panel-actions compact-actions">
-                    ${promptTreeEdit?.placement === 'head' ? '' : '<button class="asset-icon-btn" type="button" data-prompt-lib-new title="新建提示词库"><i data-lucide="plus"></i></button>'}
+                    ${promptTreeEdit?.placement === 'head' || !canManageStructureInScope() ? '' : '<button class="asset-icon-btn" type="button" data-prompt-lib-new title="新建提示词库"><i data-lucide="plus"></i></button>'}
                     ${renderHeadTreeInlineEdit(promptTreeEdit, 'promptTreeEditInput', 'data-prompt-tree-edit-save', 'data-prompt-tree-edit-cancel')}
                 </div>
             </div>
             <div class="nav-scroll">
                 <div class="nav-tree">
-                    ${libs.map(item => renderPromptTreeBranch(item)).join('')}
+                    ${libs.length ? libs.map(item => renderPromptTreeBranch(item)).join('') : '<div class="nav-empty">当前空间暂无提示词库</div>'}
                 </div>
             </div>
         </aside>
@@ -2132,10 +2364,11 @@ function renderPromptTreeBranch(lib){
     </div>`;
 }
 function renderPromptTreeActionBar(kind){
+    const lib = activePromptLibrary();
+    if(!canManageStructureInScope() || (lib && lib.can_manage_structure === false)) return '';
     const editHtml = renderPromptTreeInlineEdit(kind);
     if(editHtml) return editHtml;
     if(kind === 'library'){
-        const lib = activePromptLibrary();
         const isSystem = isSystemPromptLibrary(lib);
         const deleteKey = `prompt-lib:${lib?.id || ''}`;
         return `<div class="tree-action-bar library-actions">
@@ -2216,12 +2449,15 @@ function renderPromptDetail(item, readonly){
         `;
     }
     const params = item.params && typeof item.params === 'object' ? Object.entries(item.params) : [];
+    const canEditPrompt = !readonly && item.can_edit !== false;
+    const canDeletePrompt = !readonly && item.can_delete !== false;
     return `
         <div class="panel-head">
             <div class="panel-title"><strong>提示词预览</strong><span>${escapeHtml(promptCategoryLabel(item.category || 'custom'))}</span></div>
             <div class="panel-actions">
-                <button class="asset-icon-btn" type="button" data-prompt-edit-start="${escapeAttr(item.id)}" ${readonly ? 'disabled' : ''} title="编辑"><i data-lucide="pencil"></i></button>
-                <button class="asset-icon-btn danger ${pendingDeletePromptId === item.id ? 'detail-confirm' : ''}" type="button" data-prompt-delete="${escapeAttr(item.id)}" ${readonly ? 'disabled' : ''} title="${pendingDeletePromptId === item.id ? '再次点击确认删除' : '删除'}"><i data-lucide="trash-2"></i></button>
+                <button class="asset-icon-btn" type="button" data-prompt-promote="${escapeAttr(item.id)}" title="归档 / 沉淀提示词或另存副本"><i data-lucide="folder-up"></i></button>
+                <button class="asset-icon-btn" type="button" data-prompt-edit-start="${escapeAttr(item.id)}" ${canEditPrompt ? '' : 'disabled'} title="编辑"><i data-lucide="pencil"></i></button>
+                <button class="asset-icon-btn danger ${pendingDeletePromptId === item.id ? 'detail-confirm' : ''}" type="button" data-prompt-delete="${escapeAttr(item.id)}" ${canDeletePrompt ? '' : 'disabled'} title="${pendingDeletePromptId === item.id ? '再次点击确认删除' : '删除'}"><i data-lucide="trash-2"></i></button>
             </div>
         </div>
         <div class="detail-scroll">
@@ -2240,6 +2476,189 @@ function renderPromptDetail(item, readonly){
             ${params.length ? `<div class="params-list">${params.map(([key, value]) => `<div class="param-row"><strong>${escapeHtml(key)}</strong><span>${escapeHtml(value)}</span></div>`).join('')}</div>` : ''}
         </div>
     `;
+}
+// ---------------- 角色资产（第 6 个页签：个人 / 部门公共 / 公司公共三层统一管理） ----------------
+const CHAR_GENDER_MAP = { unspecified:'未指定', female:'女性', male:'男性', neutral:'中性', other:'其他' };
+const CHAR_AGE_MAP = { unspecified:'未指定', child:'儿童', teen:'少年', young:'青年', adult:'成年', middle:'中年', senior:'老年' };
+const CHAR_REGION_MAP = { unspecified:'未指定', east_asia:'东亚', south_asia:'南亚', europe:'欧洲', africa:'非洲', americas:'美洲', middle_east:'中东', other:'其他' };
+
+function filteredCharacterAssets(){
+    const q = String(characterQuery || '').trim().toLowerCase();
+    return (characterAssets || []).filter(item => {
+        const archived = Boolean(item?.archived);
+        if(characterArchiveFilter === 'active' && archived) return false;
+        if(characterArchiveFilter === 'archived' && !archived) return false;
+        if(!q) return true;
+        return [item.name, item.description, item.enterprise_owner_name, item.enterprise_department_name]
+            .filter(Boolean).join(' ').toLowerCase().includes(q);
+    });
+}
+function findCharacterAsset(id){
+    return (characterAssets || []).find(c => c.id === id) || null;
+}
+function renderCharacterAssetsManager(){
+    const items = filteredCharacterAssets();
+    if(selectedCharacterId && !items.some(c => c.id === selectedCharacterId)) selectedCharacterId = '';
+    if(!selectedCharacterId && items.length) selectedCharacterId = items[0].id;
+    const detail = findCharacterAsset(selectedCharacterId);
+    const activeCount = (characterAssets || []).filter(c => !c.archived).length;
+    const archivedCount = (characterAssets || []).filter(c => c.archived).length;
+    root.innerHTML = `
+        <aside class="asset-panel asset-nav">
+            <div class="panel-head">
+                <div class="panel-title"><strong>角色资产</strong><span>三层空间统一角色资产库</span></div>
+            </div>
+            <div class="nav-scroll">
+                <div class="nav-tree">
+                    <button class="tree-row tree-parent ${characterArchiveFilter === 'all' ? 'active' : ''}" type="button" data-char-filter="all">
+                        <span class="tree-row-icon"><i data-lucide="users"></i></span>
+                        <span class="tree-row-name">全部角色</span>
+                        <span class="tree-row-count">${(characterAssets || []).length}</span>
+                    </button>
+                    <button class="tree-row tree-parent ${characterArchiveFilter === 'active' ? 'active' : ''}" type="button" data-char-filter="active">
+                        <span class="tree-row-icon"><i data-lucide="user-check"></i></span>
+                        <span class="tree-row-name">启用中角色</span>
+                        <span class="tree-row-count">${activeCount}</span>
+                    </button>
+                    <button class="tree-row tree-parent ${characterArchiveFilter === 'archived' ? 'active' : ''}" type="button" data-char-filter="archived">
+                        <span class="tree-row-icon"><i data-lucide="archive"></i></span>
+                        <span class="tree-row-name">已归档角色</span>
+                        <span class="tree-row-count">${archivedCount}</span>
+                    </button>
+                </div>
+                <div class="nav-hint">在画布角色工作台创建的角色会自动同步到这里，可一键沉淀为部门公共角色或公司标准角色，也可在普通/智能画布中直接调用。</div>
+            </div>
+        </aside>
+        <section class="asset-panel asset-content">
+            <div class="content-toolbar">
+                <div class="content-heading">
+                    <strong>${characterArchiveFilter === 'archived' ? '已归档角色' : characterArchiveFilter === 'all' ? '全部角色资产' : '启用中角色'}</strong>
+                    <span>共 ${items.length} 个角色</span>
+                </div>
+                <div class="asset-tools">
+                    <label class="asset-search-wrap"><i data-lucide="search"></i><input id="characterSearch" class="asset-search" type="search" value="${escapeAttr(characterQuery)}" placeholder="搜索角色名称或描述"></label>
+                    <button class="asset-btn" type="button" data-char-refresh><i data-lucide="refresh-cw"></i><span>刷新</span></button>
+                </div>
+            </div>
+            <div class="content-scroll">
+                <div class="asset-grid">
+                    ${items.map(item => {
+                        const cover = item.cover_url || (item.images && item.images[0]) || '';
+                        const refCount = Array.isArray(item.images) ? item.images.length : 0;
+                        const hasVoice = Boolean(item.voice && item.voice.url);
+                        return `<article class="asset-card ${item.id === selectedCharacterId ? 'active' : ''}" data-char-card="${escapeAttr(item.id)}">
+                            <div class="asset-thumb">${cover ? `<img src="${escapeAttr(assetPreviewUrl(cover, 256))}" alt="${escapeAttr(item.name || '角色')}" loading="lazy" decoding="async">` : '<div class="asset-file-icon"><i data-lucide="user-round"></i><span>角色</span></div>'}</div>
+                            <div class="asset-card-body">
+                                <div class="asset-card-name" title="${escapeAttr(item.name || '')}">${escapeHtml(item.name || '未命名角色')}</div>
+                                <div class="char-card-badges">
+                                    ${scopeBadgeHtml(item)}
+                                    ${hasVoice ? '<span class="ws-scope-badge personal">含声线</span>' : ''}
+                                </div>
+                                <div class="asset-card-meta">${refCount} 张参考图${item.enterprise_owner_name ? ` · ${escapeHtml(item.enterprise_owner_name)}` : ''}</div>
+                            </div>
+                        </article>`;
+                    }).join('')}
+                    ${items.length ? '' : '<div class="empty-state">当前空间暂无角色资产。可在画布中打开「角色库 / 角色工坊」创建角色，或从其他空间另存副本/沉淀到此空间。</div>'}
+                </div>
+            </div>
+        </section>
+        <aside class="asset-panel asset-detail">
+            ${renderCharacterDetail(detail)}
+        </aside>
+    `;
+}
+function renderCharacterDetail(item){
+    if(!item){
+        return `<div class="panel-head"><div class="panel-title"><strong>角色详情</strong><span>选择一个角色查看多视图与声线</span></div></div><div class="detail-scroll"><div class="detail-empty"><i data-lucide="user-round"></i><span>暂无角色资产</span></div></div>`;
+    }
+    const cover = item.cover_url || (item.images && item.images[0]) || '';
+    const allRefs = [];
+    const seen = new Set();
+    (item.images || []).forEach(u => { if(u && !seen.has(u)){ seen.add(u); allRefs.push({ url: u, label: '参考图' }); } });
+    Object.entries(item.assets || {}).forEach(([k, u]) => { if(u && !seen.has(u)){ seen.add(u); allRefs.push({ url: u, label: k }); } });
+    const canDeleteChar = item.can_delete !== false && canAppendInScope();
+    return `
+        <div class="panel-head">
+            <div class="panel-title"><strong>角色详情</strong><span>${escapeHtml(item.name || '角色')}</span></div>
+            <div class="panel-actions">
+                <button class="asset-icon-btn" type="button" data-char-copy-personal="${escapeAttr(item.id)}" title="另存为我的角色副本"><i data-lucide="copy-plus"></i></button>
+                <button class="asset-icon-btn" type="button" data-char-promote="${escapeAttr(item.id)}" title="沉淀到部门 / 公司公共角色库"><i data-lucide="folder-up"></i></button>
+                ${canDeleteChar ? `<button class="asset-icon-btn danger ${pendingDeleteCharacterId === item.id ? 'detail-confirm' : ''}" type="button" data-char-delete="${escapeAttr(item.id)}" title="${pendingDeleteCharacterId === item.id ? '再次点击确认删除' : '删除角色'}"><i data-lucide="trash-2"></i></button>` : ''}
+            </div>
+        </div>
+        <div class="detail-scroll">
+            ${cover ? `<div class="detail-media"><button class="detail-media-frame detail-media-zoomable" type="button" data-char-ref-open="${escapeAttr(cover)}" title="新窗口查看原图"><img src="${escapeAttr(assetPreviewUrl(cover, 512))}" alt="${escapeAttr(item.name || '')}"></button></div>` : ''}
+            <div class="detail-body">
+                <div class="detail-name">${escapeHtml(item.name || '未命名角色')}</div>
+                <div class="char-card-badges">${scopeBadgeHtml(item)}${item.archived ? '<span class="ws-scope-badge readonly">已归档</span>' : ''}</div>
+                ${item.description ? `<div class="prompt-detail-scene" style="margin-top:6px;">${escapeHtml(item.description)}</div>` : ''}
+                <div class="detail-meta-grid" style="margin-top:8px;">
+                    <div class="detail-meta"><span>性别</span><strong>${escapeHtml(CHAR_GENDER_MAP[item.gender] || '未指定')}</strong></div>
+                    <div class="detail-meta"><span>年龄段</span><strong>${escapeHtml(CHAR_AGE_MAP[item.age_group] || '未指定')}</strong></div>
+                    <div class="detail-meta"><span>地区特征</span><strong>${escapeHtml(CHAR_REGION_MAP[item.region] || '未指定')}</strong></div>
+                    <div class="detail-meta"><span>归属 / 贡献者</span><strong>${escapeHtml(item.enterprise_contributor_name || item.enterprise_owner_name || '本人')}</strong></div>
+                </div>
+                <div class="asset-tools" style="margin-top:10px;">
+                    <button class="asset-btn primary" type="button" data-char-copy-to-canvas="${escapeAttr(item.id)}" ${allRefs.length ? '' : 'disabled'}><i data-lucide="clipboard-paste"></i><span>复制参考图到画布</span></button>
+                    <button class="asset-btn" type="button" data-char-promote="${escapeAttr(item.id)}"><i data-lucide="folder-up"></i><span>沉淀 / 复制角色</span></button>
+                </div>
+                ${item.voice?.url ? `<div class="char-audio-box">
+                    <strong style="font-size:11.5px;">绑定声线${item.voice.label ? `：${escapeHtml(item.voice.label)}` : ''}</strong>
+                    <audio controls preload="none" src="${escapeAttr(item.voice.url)}"></audio>
+                </div>` : ''}
+                ${allRefs.length ? `<div class="detail-caption-card" style="margin-top:10px;">
+                    <div class="detail-caption-head"><strong>多视图参考图（${allRefs.length}）</strong></div>
+                    <div class="char-ref-grid">
+                        ${allRefs.map(r => `<button type="button" class="char-ref-thumb" data-char-ref-open="${escapeAttr(r.url)}" title="点击查看原图"><img src="${escapeAttr(assetPreviewUrl(r.url, 256))}" alt="${escapeAttr(r.label)}" loading="lazy"></button>`).join('')}
+                    </div>
+                </div>` : ''}
+            </div>
+        </div>
+    `;
+}
+async function deleteCharacterAsset(id){
+    const item = findCharacterAsset(id);
+    if(!item) return;
+    if(pendingDeleteCharacterId !== id){
+        pendingDeleteCharacterId = id;
+        render();
+        setStatus('再次点击确认删除该角色');
+        return;
+    }
+    const sc = item.enterprise_scope || assetScopeState.scope || 'personal';
+    const deptId = item.enterprise_department_id || assetScopeState.departmentId || '';
+    await apiJson(`/enterprise/api/me/characters/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            expected_revision: Number(item.revision || 1),
+            scope: sc,
+            department_id: sc === 'department' ? deptId : '',
+        }),
+    });
+    pendingDeleteCharacterId = '';
+    selectedCharacterId = '';
+    await loadCharacterAssets();
+    render();
+    setStatus('角色已删除');
+}
+function copyCharacterRefsToCanvas(id){
+    const item = findCharacterAsset(id);
+    if(!item) return;
+    const urls = [...new Set([...(item.images || []), ...Object.values(item.assets || {})].filter(Boolean))];
+    if(!urls.length){ setStatus('该角色暂无可复制的参考图'); return; }
+    const payload = {
+        items: urls.map((url, idx) => ({ url, name: `${item.name || '角色'}-${idx + 1}`, kind: 'image' })),
+        ts: Date.now(),
+    };
+    try {
+        localStorage.setItem(SMART_CANVAS_ASSET_INBOX_KEY, JSON.stringify(payload));
+        localStorage.setItem(CLASSIC_CANVAS_ASSET_INBOX_KEY, JSON.stringify(payload));
+    } catch(err){
+        setStatus('复制失败：' + (err?.message || err));
+        return;
+    }
+    setStatus(`已复制 ${urls.length} 张角色参考图，去普通画布或智能画布按 Ctrl+V 粘贴`);
 }
 async function uploadFiles(files){
     const cat = activeAssetCategory();
@@ -2364,8 +2783,12 @@ function downloadAssetItem(id){
     setStatus('已开始下载');
 }
 const SMART_CANVAS_ASSET_INBOX_KEY = 'smart_canvas_asset_inbox';
+const CLASSIC_CANVAS_ASSET_INBOX_KEY = 'canvas_asset_inbox';
 function canvasInboxAssetFromItem(item){
     const out = {url:item?.url || '', name:item?.name || '素材', kind:item?.kind || ''};
+    if(item?.registrations && typeof item.registrations === 'object'){
+        out.registrations = item.registrations;
+    }
     ['natural_w','natural_h','width','height','w','h','layout_w','layout_h'].forEach(key => {
         const n = Number(item?.[key]);
         if(Number.isFinite(n) && n > 0) out[key] = n;
@@ -2379,13 +2802,15 @@ function copySelectedAssetsToCanvas(){
         .map(canvasInboxAssetFromItem);
     if(!items.length){ setStatus('没有可复制的素材'); return; }
     try {
-        // 写入跨页剪贴板，画布页按 Ctrl+V 读取并批量粘贴
-        localStorage.setItem(SMART_CANVAS_ASSET_INBOX_KEY, JSON.stringify({items, ts: Date.now()}));
+        // 写入跨页剪贴板，普通画布与智能画布均可按 Ctrl+V 读取并批量粘贴
+        const payload = JSON.stringify({items, ts: Date.now()});
+        localStorage.setItem(SMART_CANVAS_ASSET_INBOX_KEY, payload);
+        localStorage.setItem(CLASSIC_CANVAS_ASSET_INBOX_KEY, payload);
     } catch(err){
         setStatus('复制失败：' + (err?.message || err));
         return;
     }
-    setStatus(`已复制 ${items.length} 个素材，去智能画布按 Ctrl+V 粘贴`);
+    setStatus(`已复制 ${items.length} 个素材，去普通画布或智能画布按 Ctrl+V 粘贴`);
 }
 async function downloadSelectedAssets(){
     const items = [...selectedAssetIds].map(id => findAssetItem(id)).filter(it => it?.url);
@@ -2448,12 +2873,14 @@ function copySelectedLocalUploadsToCanvas(){
     const items = [...selectedLocalUploadIds].map(id => findLocalUpload(id)).filter(it => it?.url).map(canvasInboxAssetFromItem);
     if(!items.length){ setStatus('没有可复制的素材'); return; }
     try {
-        localStorage.setItem(SMART_CANVAS_ASSET_INBOX_KEY, JSON.stringify({items, ts: Date.now()}));
+        const payload = JSON.stringify({items, ts: Date.now()});
+        localStorage.setItem(SMART_CANVAS_ASSET_INBOX_KEY, payload);
+        localStorage.setItem(CLASSIC_CANVAS_ASSET_INBOX_KEY, payload);
     } catch(err){
         setStatus('复制失败：' + (err?.message || err));
         return;
     }
-    setStatus(`已复制 ${items.length} 个素材，去智能画布按 Ctrl+V 粘贴`);
+    setStatus(`已复制 ${items.length} 个素材，去普通画布或智能画布按 Ctrl+V 粘贴`);
 }
 function renderLocalUploadClipboardBar(){
     if(!localUploadClipboard?.ids?.length) return '';
@@ -2645,7 +3072,7 @@ async function createLocalUploadFolder(){
         const data = await apiJson('/api/local-assets/folders', {
             method:'POST',
             headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({parent:activeLocalUploadFolder || '', name})
+            body:JSON.stringify({parent:activeLocalUploadFolder || '', name, ...currentWriteScopePayload()})
         });
         localAssets = Array.isArray(data.items) ? data.items : localAssets;
         localUploadTree = data.tree || localUploadTree;
@@ -2949,8 +3376,133 @@ async function handleClick(event){
         }
     }
     const tabBtn = target.closest?.('[data-tab]');
-    if(tabBtn){ activeTab = tabBtn.dataset.tab || 'assets'; selectedAssetIds.clear(); selectedWorkflowIds.clear(); selectedPromptIds.clear(); selectedLocalIds.clear(); selectedLocalUploadIds.clear(); selectedCanvasAssetIds.clear(); render(); return; }
-    if(target.closest?.('#refreshBtn')){ await loadAll(); return; }
+    if(tabBtn){ activeTab = tabBtn.dataset.tab || 'assets'; selectedAssetIds.clear(); selectedWorkflowIds.clear(); selectedPromptIds.clear(); selectedLocalIds.clear(); selectedLocalUploadIds.clear(); selectedCanvasAssetIds.clear(); refreshAssetOrgTree().catch(() => {}); render(); return; }
+    if(target.closest?.('#refreshBtn')){ await loadAll({ preserveSelection: true }); return; }
+
+    // 跨空间归档 / 沉淀操作（图片资产 / 画布资产 / 本地上传 / 提示词）
+    const assetPromote = target.closest?.('[data-asset-promote]');
+    if(assetPromote && window.WorkspaceScopeUI){
+        const item = findAssetItem(assetPromote.dataset.assetPromote || '');
+        if(item){
+            window.WorkspaceScopeUI.openPromoteAssetDialog({
+                url: item.url,
+                name: item.name || '素材',
+                kind: assetKind(item),
+                sourceItemId: item.id,
+                registrations: item.registrations || null,
+                classification: item.classification || null,
+                defaultScope: assetScopeState.scope === 'personal' ? 'department' : 'personal',
+                onDone: () => { setStatus('已归档独立副本到目标素材库'); loadAll({ preserveSelection: true }).catch(() => {}); },
+            });
+        }
+        return;
+    }
+    const canvasAssetPromote = target.closest?.('[data-canvas-asset-promote]');
+    if(canvasAssetPromote && window.WorkspaceScopeUI){
+        const item = findCanvasAssetItem(canvasAssetPromote.dataset.canvasAssetPromote || '');
+        if(item){
+            window.WorkspaceScopeUI.openPromoteAssetDialog({
+                url: item.url,
+                name: item.name || '画布素材',
+                kind: assetKind(item),
+                defaultScope: assetScopeState.scope === 'personal' ? 'personal' : 'department',
+                onDone: () => { setStatus('已归档画布资产到目标素材库'); loadAll({ preserveSelection: true }).catch(() => {}); },
+            });
+        }
+        return;
+    }
+    const localUpPromote = target.closest?.('[data-localup-promote]');
+    if(localUpPromote && window.WorkspaceScopeUI){
+        const item = findLocalUpload(localUpPromote.dataset.localupPromote || '');
+        if(item){
+            window.WorkspaceScopeUI.openPromoteAssetDialog({
+                url: item.url,
+                name: item.name || '本地素材',
+                kind: assetKind(item),
+                classification: item.classification || null,
+                defaultScope: assetScopeState.scope === 'personal' ? 'department' : 'personal',
+                onDone: () => { setStatus('已归档本地素材到目标素材库'); loadAll({ preserveSelection: true }).catch(() => {}); },
+            });
+        }
+        return;
+    }
+    const promptPromote = target.closest?.('[data-prompt-promote]');
+    if(promptPromote && window.WorkspaceScopeUI){
+        const item = findPromptItem(promptPromote.dataset.promptPromote || '');
+        if(item){
+            window.WorkspaceScopeUI.openPromotePromptDialog({
+                name: item.name || '提示词',
+                positive: item.positive || '',
+                negative: item.negative || '',
+                description: item.scene || '',
+                params: item.params || {},
+                defaultScope: assetScopeState.scope === 'personal' ? 'department' : 'personal',
+                onDone: () => { setStatus('已归档提示词副本到目标空间'); loadAll({ preserveSelection: true }).catch(() => {}); },
+            });
+        }
+        return;
+    }
+
+    // 角色资产页签交互
+    const charFilter = target.closest?.('[data-char-filter]');
+    if(charFilter){
+        characterArchiveFilter = charFilter.dataset.charFilter || 'active';
+        selectedCharacterId = '';
+        pendingDeleteCharacterId = '';
+        render();
+        return;
+    }
+    if(target.closest?.('[data-char-refresh]')){
+        await loadCharacterAssets();
+        render();
+        setStatus('角色资产已刷新');
+        return;
+    }
+    const charCopyPersonal = target.closest?.('[data-char-copy-personal]');
+    if(charCopyPersonal && window.WorkspaceScopeUI){
+        const item = findCharacterAsset(charCopyPersonal.dataset.charCopyPersonal || '');
+        if(item){
+            window.WorkspaceScopeUI.openPromoteCharacterDialog({
+                characterId: item.id,
+                name: `${item.name || '角色'}（副本）`,
+                sourceScope: item.enterprise_scope || assetScopeState.scope || 'personal',
+                sourceDepartmentId: item.enterprise_department_id || assetScopeState.departmentId || '',
+                sourceOwnerId: item.enterprise_owner_id || '',
+                defaultScope: 'personal',
+                onDone: () => { setStatus('已另存为我的角色副本'); loadCharacterAssets().then(render); },
+            });
+        }
+        return;
+    }
+    const charPromote = target.closest?.('[data-char-promote]');
+    if(charPromote && window.WorkspaceScopeUI){
+        const item = findCharacterAsset(charPromote.dataset.charPromote || '');
+        if(item){
+            window.WorkspaceScopeUI.openPromoteCharacterDialog({
+                characterId: item.id,
+                name: item.name || '角色',
+                sourceScope: item.enterprise_scope || assetScopeState.scope || 'personal',
+                sourceDepartmentId: item.enterprise_department_id || assetScopeState.departmentId || '',
+                sourceOwnerId: item.enterprise_owner_id || '',
+                defaultScope: assetScopeState.scope === 'personal' ? 'department' : 'personal',
+                onDone: () => { setStatus('角色副本已保存到目标空间'); loadCharacterAssets().then(render); },
+            });
+        }
+        return;
+    }
+    const charDelete = target.closest?.('[data-char-delete]');
+    if(charDelete){ await deleteCharacterAsset(charDelete.dataset.charDelete || ''); return; }
+    const charCopyToCanvas = target.closest?.('[data-char-copy-to-canvas]');
+    if(charCopyToCanvas){ copyCharacterRefsToCanvas(charCopyToCanvas.dataset.charCopyToCanvas || ''); return; }
+    const charRefOpen = target.closest?.('[data-char-ref-open]');
+    if(charRefOpen){ const u = charRefOpen.dataset.charRefOpen || ''; if(u) window.open(u, '_blank', 'noopener'); return; }
+    const charCard = target.closest?.('[data-char-card]');
+    if(charCard){
+        selectedCharacterId = charCard.dataset.charCard || '';
+        pendingDeleteCharacterId = '';
+        render();
+        return;
+    }
     const assetPreview = target.closest?.('[data-asset-preview]');
     if(assetPreview){ showDetailPreview('asset', assetPreview.dataset.assetPreview || ''); return; }
     const canvasAssetPreview = target.closest?.('[data-canvas-asset-preview]');
@@ -3632,12 +4184,12 @@ function endMarqueeSelection(){
 async function createAssetLibrary(){
     const name = window.prompt('资产库名称', '新资产库');
     if(!String(name || '').trim()) return;
-    const data = await apiJson('/api/asset-library/libraries', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name})});
+    const data = await apiJson('/api/asset-library/libraries', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name, ...currentWriteScopePayload()})});
     assetLibrary = data.library || assetLibrary;
     activeAssetLibraryId = data.asset_library?.id || activeAssetLibraryId;
     activeAssetCategoryId = '';
     selectedAssetId = '';
-    render();
+    await loadAll({ preserveSelection: true });
 }
 async function saveAssetTreeEdit(){
     if(!assetTreeEdit) return;
@@ -3648,11 +4200,15 @@ async function saveAssetTreeEdit(){
     }
     let data = null;
     if(assetTreeEdit.kind === 'library-new'){
-        data = await apiJson('/api/asset-library/libraries', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name})});
-        assetLibrary = data.library || assetLibrary;
+        data = await apiJson('/api/asset-library/libraries', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name, ...currentWriteScopePayload()})});
         activeAssetLibraryId = data.asset_library?.id || activeAssetLibraryId;
         activeAssetClassFilter = '';
         assetTreeFocus = 'library';
+        assetTreeEdit = null;
+        pendingTreeDelete = '';
+        await loadAll({ preserveSelection: true });
+        setStatus('已保存');
+        return;
     } else if(assetTreeEdit.kind === 'library-rename'){
         const lib = activeAssetLibrary();
         if(!lib) return;
@@ -4050,12 +4606,11 @@ function openLocalItem(id){
 async function createPromptLibrary(){
     const name = window.prompt('提示词库名称', '新提示词库');
     if(!String(name || '').trim()) return;
-    const data = await apiJson('/api/prompt-libraries', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name})});
-    promptLibrary = data.library || promptLibrary;
+    const data = await apiJson('/api/prompt-libraries', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name, ...currentWriteScopePayload()})});
     activePromptLibraryId = data.prompt_library?.id || activePromptLibraryId;
     activePromptCategory = 'all';
     selectedPromptId = '';
-    render();
+    await loadAll({ preserveSelection: true });
 }
 async function savePromptTreeEdit(){
     if(!promptTreeEdit) return;
@@ -4066,11 +4621,15 @@ async function savePromptTreeEdit(){
     }
     let data = null;
     if(promptTreeEdit.kind === 'library-new'){
-        data = await apiJson('/api/prompt-libraries', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name})});
-        promptLibrary = data.library || promptLibrary;
+        data = await apiJson('/api/prompt-libraries', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name, ...currentWriteScopePayload()})});
         activePromptLibraryId = data.prompt_library?.id || activePromptLibraryId;
         activePromptCategory = 'all';
         promptTreeFocus = 'library';
+        promptTreeEdit = null;
+        pendingTreeDelete = '';
+        await loadAll({ preserveSelection: true });
+        setStatus('已保存');
+        return;
     } else if(promptTreeEdit.kind === 'library-rename'){
         const lib = activePromptLibrary();
         if(!lib) return;
@@ -4397,11 +4956,36 @@ document.querySelectorAll('[data-tab]').forEach(btn => {
         selectedLocalIds.clear();
         selectedLocalUploadIds.clear();
         selectedCanvasAssetIds.clear();
+        refreshAssetOrgTree().catch(() => {});
         render();
     });
 });
-refreshBtn?.addEventListener('click', () => loadAll().catch(err => setStatus(err.message || '加载失败')));
+refreshBtn?.addEventListener('click', () => loadAll({ preserveSelection: true }).catch(err => setStatus(err.message || '加载失败')));
 window.addEventListener('message', event => {
     if(event.data?.type === 'studio-theme') window.StudioTheme?.apply?.(event.data.theme);
 });
-document.addEventListener('DOMContentLoaded', () => loadAll().catch(err => setStatus(err.message || '加载失败')));
+if(window.WorkspaceScopeUI){
+    window.WorkspaceScopeUI.onWorkspaceEvent(evt => {
+        clearTimeout(workspaceEventRefreshTimer);
+        workspaceEventRefreshTimer = setTimeout(() => {
+            const t = evt?.type || '';
+            if(t === 'character_library_updated'){
+                loadCharacterAssets().then(render).catch(() => {});
+            } else if(t === 'local_assets_updated'){
+                loadLocalAssets().then(render).catch(() => {});
+            } else if(t === 'canvas_updated'){
+                if(activeTab === 'canvas-assets') refreshCanvasAssets().catch(() => {});
+            } else {
+                loadAll({ preserveSelection: true }).catch(() => {});
+            }
+        }, 360);
+    });
+}
+document.addEventListener('DOMContentLoaded', async () => {
+    try {
+        await initAssetWorkspaceScope();
+        await loadAll();
+    } catch(err) {
+        setStatus(err.message || '加载失败');
+    }
+});

@@ -73,6 +73,7 @@ from enterprise.character_api import create_router as create_character_router
 from enterprise.generation_task_api import router as generation_task_router
 from enterprise.comfy_queue_api import router as comfy_queue_router
 from enterprise.department_api import create_router as create_department_router
+from enterprise.workspace_api import create_router as create_workspace_router
 from enterprise.update_api import router as update_router
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.concurrency import run_in_threadpool
@@ -290,6 +291,7 @@ app.include_router(create_character_router(), prefix="/enterprise")
 app.include_router(generation_task_router, prefix="/enterprise")
 app.include_router(comfy_queue_router, prefix="/enterprise")
 app.include_router(create_department_router(), prefix="/enterprise")
+app.include_router(create_workspace_router(), prefix="/enterprise")
 app.include_router(update_router, prefix="/enterprise")
 
 # 共享业务代理客户端（保持连接池）。健康探测不复用该连接池，避免长请求或
@@ -490,6 +492,15 @@ def _build_enterprise_shell_guard(user: dict) -> str:
   let installed = false;
 
   function byId(id){ return document.getElementById(id); }
+  function setAttr(el, name, val){
+    if(!el) return;
+    const next = String(val);
+    if(el.getAttribute(name) !== next) el.setAttribute(name, next);
+  }
+  function removeAttr(el, name){
+    if(!el) return;
+    if(el.hasAttribute(name)) el.removeAttribute(name);
+  }
   function setText(el, text){
     if(!el) return;
     if(el.textContent !== text) el.textContent = text;
@@ -516,12 +527,14 @@ def _build_enterprise_shell_guard(user: dict) -> str:
     setAppInfoRepo();
     const btn = byId('github-entry-btn');
     if(!btn) return;
-    btn.classList.remove('update-available');
+    if(btn.classList.contains('update-available')) btn.classList.remove('update-available');
     const english = localStorage.getItem('studio_lang') === 'en';
     const label = english ? 'Enterprise project homepage' : '企业版项目主页';
-    btn.disabled = !cfg.canOpenProject;
-    btn.title = cfg.canOpenProject ? label : (english ? 'Project homepage is disabled by the administrator' : '管理员已关闭项目主页跳转');
-    btn.setAttribute('aria-label', btn.title);
+    const nextDisabled = !cfg.canOpenProject;
+    if(btn.disabled !== nextDisabled) btn.disabled = nextDisabled;
+    const nextTitle = cfg.canOpenProject ? label : (english ? 'Project homepage is disabled by the administrator' : '管理员已关闭项目主页跳转');
+    if(btn.title !== nextTitle) btn.title = nextTitle;
+    setAttr(btn, 'aria-label', nextTitle);
     const openRepo = function(){ if(cfg.canOpenProject) window.open(cfg.repoUrl, '_blank', 'noopener'); return false; };
     btn.onclick = function(){
       return openRepo();
@@ -541,14 +554,15 @@ def _build_enterprise_shell_guard(user: dict) -> str:
     const currentVersion = label.replace(/^v/, '');
     if(badge.dataset.currentVersion !== currentVersion) badge.dataset.currentVersion = currentVersion;
     if(!cfg.updateEnabled) {
-      badge.classList.remove('checking');
-      badge.removeAttribute('onclick');
-      badge.removeAttribute('onkeydown');
-      badge.setAttribute('role', 'status');
-      badge.setAttribute('tabindex', '-1');
-      badge.title = '当前企业版版本';
+      if(badge.classList.contains('checking')) badge.classList.remove('checking');
+      removeAttr(badge, 'onclick');
+      removeAttr(badge, 'onkeydown');
+      setAttr(badge, 'role', 'status');
+      setAttr(badge, 'tabindex', '-1');
+      if(badge.title !== '当前企业版版本') badge.title = '当前企业版版本';
     } else {
-      badge.title = '当前企业版版本，管理员可检查企业版受控更新';
+      const adminTitle = '当前企业版版本，管理员可检查企业版受控更新';
+      if(badge.title !== adminTitle) badge.title = adminTitle;
     }
   }
   async function enterpriseVersionOnly(){
@@ -577,20 +591,21 @@ def _build_enterprise_shell_guard(user: dict) -> str:
     });
     const entry = byId('github-entry-btn');
     if(entry) {
-      entry.classList.remove('update-available');
-      delete entry.dataset.remoteVersion;
+      if(entry.classList.contains('update-available')) entry.classList.remove('update-available');
+      if('remoteVersion' in entry.dataset) delete entry.dataset.remoteVersion;
     }
   }
   function relabelAdminUpdate(){
     if(!cfg.isAdmin) return;
     const entry = byId('github-entry-btn');
     const remote = entry?.dataset?.remoteVersion || '';
-    if(entry) entry.classList.remove('update-available');
+    if(entry && entry.classList.contains('update-available')) entry.classList.remove('update-available');
     const btn = byId('update-now-btn');
     const text = byId('update-now-text');
     if(btn) {
-      btn.title = remote ? ('企业版受控更新到 ' + versionLabel(remote)) : '企业版受控更新';
-      btn.setAttribute('aria-label', btn.title);
+      const nextTitle = remote ? ('企业版受控更新到 ' + versionLabel(remote)) : '企业版受控更新';
+      if(btn.title !== nextTitle) btn.title = nextTitle;
+      setAttr(btn, 'aria-label', nextTitle);
     }
     if(text) {
       setText(text, remote ? ('企业版更新到 ' + versionLabel(remote)) : '企业版更新');
@@ -708,10 +723,10 @@ def _build_enterprise_shell_guard(user: dict) -> str:
         revealSettingsTarget(target);
         return;
       }
-      target.hidden = true;
-      target.setAttribute('aria-hidden', 'true');
-      target.setAttribute('tabindex', '-1');
-      target.dataset.enterpriseSettingsHidden = 'true';
+      if(!target.hidden) target.hidden = true;
+      setAttr(target, 'aria-hidden', 'true');
+      setAttr(target, 'tabindex', '-1');
+      if(target.dataset.enterpriseSettingsHidden !== 'true') target.dataset.enterpriseSettingsHidden = 'true';
       if(target.style.display !== 'none') target.style.display = 'none';
     });
   }
@@ -723,8 +738,8 @@ def _build_enterprise_shell_guard(user: dict) -> str:
   }
   function revealSettingsTarget(target){
     if(!target) return;
-    target.hidden = false;
-    target.removeAttribute('aria-hidden');
+    if(target.hidden) target.hidden = false;
+    removeAttr(target, 'aria-hidden');
     if(target.dataset?.enterpriseSettingsHidden) delete target.dataset.enterpriseSettingsHidden;
     if(target.getAttribute('tabindex') === '-1') target.removeAttribute('tabindex');
     if(target.style?.display === 'none') target.style.display = '';
@@ -773,9 +788,9 @@ def _build_enterprise_shell_guard(user: dict) -> str:
         entry.innerHTML = def.icon + '<span class="side-pill-text">' + def.label + '</span>';
         group.appendChild(entry);
       }
-      entry.title = def.title;
-      entry.setAttribute('aria-label', def.title);
-      entry.dataset.enterpriseSettingsKind = kind;
+      if(entry.title !== def.title) entry.title = def.title;
+      setAttr(entry, 'aria-label', def.title);
+      if(entry.dataset.enterpriseSettingsKind !== kind) entry.dataset.enterpriseSettingsKind = kind;
       entry.onclick = function(event){
         event?.preventDefault?.();
         event?.stopPropagation?.();
@@ -805,13 +820,20 @@ def _build_enterprise_shell_guard(user: dict) -> str:
       if(!frame) return;
       if(canAccessSettingsKind(settingsKindFromFrameId(id))) return;
       if(frame.classList.contains('active')) blockedActive = true;
-      frame.removeAttribute('src');
-      frame.removeAttribute('data-src');
-      frame.srcdoc = settingsDeniedSrcDoc;
-      frame.dataset.enterpriseBlocked = 'true';
-      frame.hidden = true;
+      const alreadyBlocked = frame.dataset.enterpriseBlocked === 'true'
+        && !frame.hasAttribute('src')
+        && !frame.hasAttribute('data-src')
+        && frame.getAttribute('srcdoc') === settingsDeniedSrcDoc;
+      if(!alreadyBlocked) {
+        removeAttr(frame, 'src');
+        removeAttr(frame, 'data-src');
+        // 仅在首次封禁或属性被恢复时写入 srcdoc，避免重复赋值导致 Chromium 每 1.5s 强制重载隐藏 iframe 引发 DevTools 持续刷新
+        frame.srcdoc = settingsDeniedSrcDoc;
+        frame.dataset.enterpriseBlocked = 'true';
+      }
+      if(!frame.hidden) frame.hidden = true;
       if(frame.style.display !== 'none') frame.style.display = 'none';
-      frame.classList.remove('active');
+      if(frame.classList.contains('active')) frame.classList.remove('active');
     });
     try {
       const activePage = localStorage.getItem('studio_active_page');
@@ -973,12 +995,20 @@ def _build_enterprise_shell_guard(user: dict) -> str:
     ensureStatsWebSocket();
     const target = document.body || document.documentElement;
     if(target) {
-      new MutationObserver(function(){ applyGovernance(); }).observe(target, {
+      let govTimer = null;
+      const scheduleGovernance = function(){
+        if(govTimer) return;
+        govTimer = setTimeout(function(){
+          govTimer = null;
+          applyGovernance();
+        }, 120);
+      };
+      new MutationObserver(scheduleGovernance).observe(target, {
         subtree:true,
         childList:true
       });
     }
-    window.setInterval(applyGovernance, 1500);
+    window.setInterval(applyGovernance, 3000);
     window.setInterval(ensureStatsWebSocket, 5000);
   }
   if(document.readyState === 'loading') {
@@ -1369,6 +1399,7 @@ async def reverse_proxy(path: str, request: Request):
         user,
         query_params=request.query_params,
         body=body,
+        headers=request.headers,
     )
     if err:
         return err

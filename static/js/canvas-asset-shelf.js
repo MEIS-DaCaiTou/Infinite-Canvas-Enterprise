@@ -41,7 +41,12 @@
             const who=await this.request('/enterprise/api/me');
             if(this.actor && this.actor!==who.user_id){this.pending.clear();this.cancelItems();this.page={rows:[],cursor:null,total:0,loading:false,error:''};this.library=null;this.libraries=[];this.selectedId='';this.actor=who.user_id;throw new Error('账号已变化，请重新打开资产整理');}
             this.actor=who.user_id;
-            const data=await this.request('/api/asset-library'+(catalog?'?catalog=1':''));
+            const wantPublic = typeof root !== 'undefined' && Boolean(root.WorkspaceScopeUI);
+            const qs = new URLSearchParams();
+            if(wantPublic) qs.set('include_public','1');
+            if(catalog) qs.set('catalog','1');
+            const qsStr = qs.toString();
+            const data=await this.request(qsStr ? '/api/asset-library?'+qsStr : '/api/asset-library');
             this.libraries=data.library?.libraries || [];
             this.library=this.selectedId?this.libraries.find(row=>row.id===this.selectedId):this.libraries.find(row=>row.reference_shelf_owner===this.actor);
             if(this.selectedId && !this.library)throw new Error('资产库已删除或权限已变化，请重新选择');
@@ -124,7 +129,7 @@
             const duplicate=await this.lookup({category_id:cat.id,match_url:item.url});
             if(duplicate)return{label:'已保存在 '+folder.name,item:duplicate};
             const key=cat.id+'\n'+item.url;
-            if(!this.pending.has(key))this.pending.set(key,root.crypto.randomUUID());
+            if(!this.pending.has(key))this.pending.set(key,root.CanvasTaskQuery.requestId());
             const data=await this.request('/api/asset-library/items','POST',{library_id:libraryId,category_id:cat.id,url:item.url,name:item.name,classify:false,collect_request_id:this.pending.get(key)});
             this.adopt(data);this.pending.delete(key);
             return{label:'已保存到 '+folder.name,item:data.item,undo:data.already_saved?null:{kind:'collect',libraryId,id:data.item.id,to:cat.id}};
@@ -299,11 +304,32 @@
         function render(){
             viewController.abort();viewController=new AbortController();
             const options=model.libraries.slice();
-            if(!model.library && !options.some(row=>row.id===''))options.unshift({id:'',name:'我的参考库（首次保存时创建）'});
+            if(!model.library && !options.some(row=>row.id===''))options.unshift({id:'',name:'我的参考库（首次保存时创建）',enterprise_scope:'personal'});
             librarySelect.replaceChildren();
-            for(const row of options){const option=element('option','',row.name || '未命名资产库');option.value=row.id;librarySelect.append(option);}
+            const hasScoped=options.some(row=>row.enterprise_scope && row.enterprise_scope!=='personal');
+            if(hasScoped){
+                const groups=[['personal','我的资产库'],['department','部门公共（可追加归档）'],['company','公司公共']];
+                for(const [sc,label] of groups){
+                    const rows=options.filter(row=>(row.enterprise_scope || 'personal')===sc);
+                    if(!rows.length)continue;
+                    const grp=document.createElement('optgroup');grp.label=label;
+                    for(const row of rows){const option=element('option','',row.name || '未命名资产库');option.value=row.id;grp.append(option);}
+                    librarySelect.append(grp);
+                }
+            }else{
+                for(const row of options){const option=element('option','',row.name || '未命名资产库');option.value=row.id;librarySelect.append(option);}
+            }
             librarySelect.value=model.library?.id || '';
-            privacy.textContent=!model.library || model.library.reference_shelf_owner===model.actor?'个人资产':'按权限访问';
+            const curScope=model.library?.enterprise_scope || 'personal';
+            const canAppend=!model.library || model.library.can_append_archive!==false;
+            const canManageStruct=!model.library || model.library.can_manage_structure!==false;
+            if(curScope==='department'){
+                privacy.textContent=canManageStruct?'部门公共 · 可维护':'部门公共 · 可追加归档';
+            }else if(curScope==='company'){
+                privacy.textContent=canAppend?'公司公共 · 可维护':'公司公共 · 仅只读复用';
+            }else{
+                privacy.textContent=!model.library || model.library.reference_shelf_owner===model.actor?'个人资产':'按权限访问';
+            }
             folderGrid.replaceChildren();
             for(const folder of folders()){
                 const target=element('button','reference-shelf-folder'+(active===folder.key && view==='saved'?' is-selected':''));
@@ -314,7 +340,9 @@
                 target.append(preview,element('span','reference-shelf-folder-name',folder.name),element('span','reference-shelf-folder-count',String(folder.category?.item_count ?? folder.category?.items?.length ?? 0)));
                 listenView(target,'click',()=>{if(Date.now()<suppressClickUntil)return;active=folder.key;view='saved';loadSaved();});folderGrid.append(target);
             }
-            const create=element('button','reference-shelf-new');create.type='button';create.append(icon('folder-plus'),element('span','','新建文件夹'));listenView(create,'click',()=>newName('folder'));folderGrid.append(create);
+            if(canManageStruct){
+                const create=element('button','reference-shelf-new');create.type='button';create.append(icon('folder-plus'),element('span','','新建文件夹'));listenView(create,'click',()=>newName('folder'));folderGrid.append(create);
+            }
             canvasTab.setAttribute('aria-selected',String(view==='canvas'));savedTab.setAttribute('aria-selected',String(view==='saved'));
             const query=search.value.trim().toLocaleLowerCase();
             const available=items().filter(row=>safeMedia(row.url) && ['image','video','audio'].includes(mediaKind(row)) && (view==='saved' || !query || String(row.name || '').toLocaleLowerCase().includes(query)));
@@ -344,11 +372,17 @@
         });
         listen(gallery,'click',event=>{
             const card=event.target.closest('[data-shelf-card]');
-            if(card && event.target.closest('.reference-shelf-insert') && Date.now()>=suppressClickUntil)insert(card._shelfItem);
+            if(card && event.target.closest('.reference-shelf-insert') && Date.now()>=suppressClickUntil){
+                if(window.__iceCanvasReadOnly){notify('当前画布为只读预览，请点击左上角「一键做同款」后再插入素材',true);window.WorkspaceScopeUI?.notifyReadOnlyEdit?.();return;}
+                insert(card._shelfItem);
+            }
         });
         listen(gallery,'dblclick',event=>{
             const card=event.target.closest('[data-shelf-card]');
-            if(card?._shelfOrigin==='library' && !event.target.closest('video,audio') && Date.now()>=suppressClickUntil)insert(card._shelfItem);
+            if(card?._shelfOrigin==='library' && !event.target.closest('video,audio') && Date.now()>=suppressClickUntil){
+                if(window.__iceCanvasReadOnly){notify('当前画布为只读预览，请点击左上角「一键做同款」后再插入素材',true);window.WorkspaceScopeUI?.notifyReadOnlyEdit?.();return;}
+                insert(card._shelfItem);
+            }
         });
         function newName(type){
             panel.querySelector('.reference-shelf-create-form')?.remove();
@@ -392,11 +426,17 @@
             if(media.length && trigger.contains(hit) && !open)show(true);
             clearDrop();const target=dropTarget(event);
             if(!media.length || !target)return false;
+            if(model.library && model.library.can_append_archive===false){
+                hint.textContent='当前为只读公共库，请切换至个人或部门公共库归档';return true;
+            }
             panel.classList.add('is-dragging');target.el.classList.add('is-drop');hint.textContent='松开保存到「'+target.folder.name+'」';return true;
         }
         function dropNodeDrag(event,media){
             const target=dropTarget(event);clearDrop();
             if(!target || !media.length)return false;
+            if(model.library && model.library.can_append_archive===false){
+                notify('当前公共库仅支持只读复用，请切到「我的」或「部门公共」库归档',true);return true;
+            }
             suppressClickUntil=Date.now()+250;saveItems(media,target.folder);return true;
         }
         function accept(event){return [...(event.dataTransfer?.types || [])].some(type=>['application/x-canvas-asset','application/x-canvas-output-image'].includes(type));}
@@ -424,7 +464,10 @@
             clearPointer();if(!current.active)return;event.preventDefault();event.stopPropagation();suppressClickUntil=Date.now()+250;
             const intent=dropIntent(current.item.origin,target?.type || (hit && canvasTarget(hit)?'canvas':''));
             if(intent==='collect')saveItems([current.item],target.folder);
-            else if(intent==='insert')insert(current.item,{x:event.clientX,y:event.clientY});
+            else if(intent==='insert'){
+                if(window.__iceCanvasReadOnly){notify('当前画布为只读预览，请点击左上角「一键做同款」后再插入素材',true);window.WorkspaceScopeUI?.notifyReadOnlyEdit?.();}
+                else insert(current.item,{x:event.clientX,y:event.clientY});
+            }
         },{capture:true});
         listen(window,'pointercancel',clearPointer);listen(window,'blur',clearPointer);
         listen(panel,'dragover',event=>{if(!accept(event))return;event.preventDefault();event.stopPropagation();event.dataTransfer.dropEffect='copy';const item=read(event);previewNodeDrag(event,[item || {}]);});

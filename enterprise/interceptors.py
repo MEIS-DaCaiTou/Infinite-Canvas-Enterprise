@@ -34,6 +34,8 @@ from enterprise import collection_query
 from enterprise import local_uploads
 from enterprise.history_query_index import HistoryQueryCache, HistoryQueryIndex
 from enterprise.resource_index import ResourceReferenceIndex
+from enterprise.policies import workspace_scope as ws_scope
+from enterprise.policies import scope_filters
 from enterprise.config import (
     ENTERPRISE_HIDE_UPSTREAM_AUTHOR,
     ENTERPRISE_HISTORY_QUERY_INDEX_ENABLED,
@@ -316,11 +318,17 @@ def _deny_forbidden(message: str = "无权限访问") -> JSONResponse:
 
 
 def can_access_canvas(user: dict, canvas_id: str) -> bool:
-    """管理员可访问全部；普通用户只允许访问归属自己的画布。"""
+    """管理员可访问全部；Schema v5 启用后按三层空间与部门管理员策略判定读权限。"""
     if _is_admin(user):
         return True
     owner = edb.get_canvas_owner(canvas_id)
-    return bool(owner and owner == _user_id(user))
+    if owner and owner == _user_id(user):
+        return True
+    if ws_scope.is_v5_ready():
+        actor = ws_scope.resolve_actor_context(user)
+        meta = ws_scope.get_canvas_scope(canvas_id)
+        return ws_scope.can_read(actor, meta)
+    return False
 
 
 def can_access_conversation(user: dict, conversation_id: str) -> bool:
@@ -332,13 +340,19 @@ def can_access_conversation(user: dict, conversation_id: str) -> bool:
 
 
 def can_access_project(user: dict, project_id: str) -> bool:
-    """普通用户可访问自己的项目以及每人独立呈现的默认项目视图。"""
+    """普通用户可访问自己的项目、默认项目视图，以及 Schema v5 授权的部门/公司公共项目。"""
     project_id = str(project_id or "").strip()
     if not project_id:
         return False
-    if _is_admin(user) or project_id == DEFAULT_PROJECT_ID:
+    if _is_admin(user) or project_id == DEFAULT_PROJECT_ID or project_id.startswith(("__dept_default__", "__company_default__")):
         return True
-    return edb.get_project_owner(project_id) == _user_id(user)
+    if edb.get_project_owner(project_id) == _user_id(user):
+        return True
+    if ws_scope.is_v5_ready():
+        actor = ws_scope.resolve_actor_context(user)
+        meta = ws_scope.get_project_scope(project_id)
+        return ws_scope.can_read(actor, meta)
+    return False
 
 
 def _query_get(query_params: Optional[Mapping[str, Any]], key: str) -> str:
@@ -747,9 +761,23 @@ def _can_manage_resource(user: dict, resource_url: str) -> bool:
     if _is_admin(user):
         return True
     user_id = _user_id(user)
+    if ws_scope.is_v5_ready() and normalized.startswith("/assets/uploads/"):
+        rel = normalized[len("/assets/uploads/"):]
+        folder_meta = ws_scope.infer_local_path_scope(rel)
+        if folder_meta.scope in {"department", "company"}:
+            actor = ws_scope.resolve_actor_context(user)
+            owner = edb.get_resource_owner(normalized) or folder_meta.contributor_user_id
+            effective = ws_scope.ScopeMeta(
+                scope=folder_meta.scope,
+                department_id=folder_meta.department_id,
+                contributor_user_id=owner,
+            )
+            return ws_scope.can_write(actor, effective, action="edit")
     if edb.get_resource_owner(normalized) == user_id:
         return True
-    return edb.get_asset_item_owner_by_resource(normalized) == user_id
+    if edb.get_asset_item_owner_by_resource(normalized) == user_id:
+        return True
+    return False
 
 
 def _audit_local_asset_operation(user: dict, path: str, method: str, resources: set[str]) -> None:
@@ -909,7 +937,7 @@ def _is_system_asset_category(library_id: str, category_id: str, ownership=None)
     )
 
 
-def _can_use_asset_library_target(user: dict, library_id: str = "", category_id: str = "") -> bool:
+def _can_use_asset_library_target(user: dict, library_id: str = "", category_id: str = "", *, action: str = "append_archive") -> bool:
     if _is_admin(user):
         return True
     data = _asset_library_data()
@@ -920,6 +948,9 @@ def _can_use_asset_library_target(user: dict, library_id: str = "", category_id:
     if not library_id and not category_id:
         return True
 
+    v5_ready = ws_scope.is_v5_ready()
+    actor = ws_scope.resolve_actor_context(user) if v5_ready else None
+
     if library_id:
         if not _find_asset_library_library(data, library_id):
             return False
@@ -927,7 +958,12 @@ def _can_use_asset_library_target(user: dict, library_id: str = "", category_id:
             _asset_library_object_owned_by_user("library", library_id, user_id)
             or _is_system_asset_library(library_id)
         ):
-            return False
+            if v5_ready and actor is not None:
+                lib_meta = ws_scope.get_asset_scope("library", library_id)
+                if not ws_scope.can_write(actor, lib_meta, action=action):
+                    return False
+            else:
+                return False
 
     if category_id:
         cat_library_id, category = _find_asset_library_category(data, category_id, library_id)
@@ -937,15 +973,30 @@ def _can_use_asset_library_target(user: dict, library_id: str = "", category_id:
             _asset_library_object_owned_by_user("category", category_id, user_id)
             or _is_system_asset_category(cat_library_id, category_id)
         ):
-            return False
+            if v5_ready and actor is not None:
+                cat_meta = ws_scope.get_asset_scope("category", category_id)
+                if cat_meta.unowned and cat_library_id and not _is_system_asset_library(cat_library_id):
+                    cat_meta = ws_scope.get_asset_scope("library", cat_library_id)
+                if not ws_scope.can_write(actor, cat_meta, action=action):
+                    return False
+            else:
+                return False
 
     return True
 
 
-def _can_manage_asset_library_item(user: dict, item: Any) -> bool:
+def _can_manage_asset_library_item(user: dict, item: Any, *, action: str = "edit") -> bool:
     if _is_admin(user):
         return True
-    return _asset_library_item_owner(item) == _user_id(user)
+    if _asset_library_item_owner(item) == _user_id(user):
+        return True
+    if ws_scope.is_v5_ready() and isinstance(item, dict):
+        item_id = str(item.get("id") or "").strip()
+        if item_id:
+            actor = ws_scope.resolve_actor_context(user)
+            meta = ws_scope.get_asset_scope("item", item_id)
+            return ws_scope.can_write(actor, meta, action=action)
+    return False
 
 
 def _asset_library_item_ids_from_payload(payload: Mapping[str, Any]) -> set[str]:
@@ -1003,15 +1054,15 @@ def _asset_library_denial_for_user(
     def deny() -> JSONResponse:
         return _deny_not_found("素材不存在或无权限访问")
 
-    def require_target(lib_id: str = "", cat_id: str = "") -> Optional[JSONResponse]:
-        if not _can_use_asset_library_target(user, lib_id, cat_id):
+    def require_target(lib_id: str = "", cat_id: str = "", action: str = "append_archive") -> Optional[JSONResponse]:
+        if not _can_use_asset_library_target(user, lib_id, cat_id, action=action):
             return deny()
         return None
 
-    def require_items(ids: set[str], lib_id: str = "") -> Optional[JSONResponse]:
+    def require_items(ids: set[str], lib_id: str = "", action: str = "edit") -> Optional[JSONResponse]:
         for item_id in ids:
             _lib_id, _cat_id, item = _find_asset_library_item(data, item_id, lib_id)
-            if not item or not _can_manage_asset_library_item(user, item):
+            if not item or not _can_manage_asset_library_item(user, item, action=action):
                 return deny()
             resource_url = _asset_library_item_resource_url(item)
             if resource_url:
@@ -1022,44 +1073,64 @@ def _asset_library_denial_for_user(
     parts = path.split("/")
 
     if path == "api/canvas-workflows/export-to-library" and method == "POST":
-        response = require_target(library_id, category_id)
+        response = require_target(library_id, category_id, "append_archive")
     elif path == "api/asset-library/libraries" and method == "POST":
-        response = None
+        if ws_scope.is_v5_ready():
+            req_scope, req_dept = scope_filters._scope_from_request(payload, query_params)
+            if req_scope != "personal" or req_dept:
+                try:
+                    actor = ws_scope.resolve_actor_context(user)
+                    ws_scope.resolve_target_scope(actor, req_scope, req_dept, action="manage_structure")
+                except ws_scope.WorkspaceScopeError as exc:
+                    response = JSONResponse({"error": exc.message, "code": exc.code}, status_code=exc.status_code)
     elif len(parts) >= 4 and parts[:3] == ["api", "asset-library", "libraries"]:
         object_id = parts[3]
         if method in {"PATCH", "DELETE"}:
-            if not is_admin and not _asset_library_object_owned_by_user("library", object_id, _user_id(user)):
+            can_struct = is_admin or _asset_library_object_owned_by_user("library", object_id, _user_id(user))
+            if not can_struct and ws_scope.is_v5_ready():
+                actor = ws_scope.resolve_actor_context(user)
+                can_struct = ws_scope.can_write(actor, ws_scope.get_asset_scope("library", object_id), action="manage_structure")
+            if not can_struct:
                 response = deny()
             elif method == "DELETE":
-                response = require_items({str(item.get("id") or "") for item in _asset_library_items_for_library(data, object_id)}, object_id)
+                response = require_items({str(item.get("id") or "") for item in _asset_library_items_for_library(data, object_id)}, object_id, "delete")
     elif path == "api/asset-library/categories" and method == "POST":
-        response = require_target(library_id, "")
+        response = require_target(library_id, "", "manage_structure")
     elif len(parts) >= 4 and parts[:3] == ["api", "asset-library", "categories"]:
         object_id = parts[3]
         cat_library_id, _category = _find_asset_library_category(data, object_id, library_id)
         if method in {"PATCH", "DELETE"}:
-            if not is_admin and not _asset_library_object_owned_by_user("category", object_id, _user_id(user)):
+            can_struct = is_admin or _asset_library_object_owned_by_user("category", object_id, _user_id(user))
+            if not can_struct and ws_scope.is_v5_ready():
+                actor = ws_scope.resolve_actor_context(user)
+                cmeta = ws_scope.get_asset_scope("category", object_id)
+                if cmeta.unowned and cat_library_id and not _is_system_asset_library(cat_library_id):
+                    cmeta = ws_scope.get_asset_scope("library", cat_library_id)
+                can_struct = ws_scope.can_write(actor, cmeta, action="manage_structure")
+            if not can_struct:
                 response = deny()
             elif method == "DELETE":
                 category_items = _asset_library_items_for_category(data, object_id, cat_library_id)
                 if category_items:
                     response = deny()
                 else:
-                    response = require_items(set(), cat_library_id)
+                    response = require_items(set(), cat_library_id, "delete")
     elif path in {"api/asset-library/items", "api/asset-library/items/batch"} and method == "POST":
-        response = require_target(library_id, category_id)
+        response = require_target(library_id, category_id, "append_archive")
     elif path == "api/asset-library/workflows/upload" and method == "POST":
-        response = require_target(library_id, category_id)
-    elif path in {"api/asset-library/items/delete", "api/asset-library/items/classify"} and method == "POST":
-        response = require_items(_asset_library_item_ids_from_payload(payload), library_id)
+        response = require_target(library_id, category_id, "append_archive")
+    elif path == "api/asset-library/items/delete" and method == "POST":
+        response = require_items(_asset_library_item_ids_from_payload(payload), library_id, "delete")
+    elif path == "api/asset-library/items/classify" and method == "POST":
+        response = require_items(_asset_library_item_ids_from_payload(payload), library_id, "edit")
     elif path in {"api/asset-library/items/move", "api/asset-library/items/crop"} and method == "POST":
-        response = require_items(_asset_library_item_ids_from_payload(payload), library_id)
+        response = require_items(_asset_library_item_ids_from_payload(payload), library_id, "edit")
         if response is None:
-            response = require_target(target_library_id or library_id, target_category_id)
+            response = require_target(target_library_id or library_id, target_category_id, "append_archive")
     else:
         item_id = _asset_library_item_id_from_path(path)
         if item_id and method in {"PATCH", "DELETE", "POST"}:
-            response = require_items({item_id}, library_id)
+            response = require_items({item_id}, library_id, "delete" if method == "DELETE" else "edit")
 
     if response is None and is_admin and method != "GET":
         _audit_asset_library_business_operation(user, path, method, payload, touched_resources)
@@ -1509,7 +1580,17 @@ def handle_collection_query(user, path, params):
             filter_history_list(user, rows, history_ids=[identities[row['_query_position']] for row in rows],
                                 owners=owners, users=users)
         else:
-            if _is_admin(user):
+            has_scope_param = any(
+                k in params for k in ("scope", "view_mode", "department_id", "member_id", "include_public", "unowned", "inactive", "unassigned")
+            )
+            use_scoped = has_scope_param and ws_scope.is_v5_ready()
+            if use_scoped:
+                data = {'library': copy.deepcopy(document)}
+                try:
+                    scope_filters.filter_asset_library_with_scope(user, data, params)
+                except ws_scope.WorkspaceScopeError as exc:
+                    return JSONResponse({'error': exc.message, 'code': exc.code}, status_code=exc.status_code)
+            elif _is_admin(user):
                 data = {'library': dict(document)}
             else:
                 lookup = _COLLECTION_QUERIES.library_lookup(document, _asset_library_item_resource_url)
@@ -1519,7 +1600,16 @@ def handle_collection_query(user, path, params):
             if 'catalog' in params:
                 if str(params['catalog']).lower() not in {'1', 'true'}:
                     raise collection_query.QueryError(400, '目录投影参数无效。')
-                return JSONResponse({'library': collection_query.library_catalog(data['library']), 'projection': 'catalog'})
+                catalog = collection_query.library_catalog(data['library'])
+                if use_scoped:
+                    by_id = {str(lib.get('id') or ''): lib for lib in data['library'].get('libraries', []) if isinstance(lib, dict)}
+                    for entry in catalog.get('libraries') or []:
+                        src = by_id.get(str(entry.get('id') or ''))
+                        if src:
+                            for k, v in src.items():
+                                if k.startswith(('enterprise_', 'can_')):
+                                    entry[k] = v
+                return JSONResponse({'library': catalog, 'projection': 'catalog'})
             rows = list(collection_query.library_items(data['library']))
         result = collection_query.page(rows, params, actor=_user_id(user), source=source, revision=revision)
         if source == 'history' and _HISTORY_QUERIES is not None:
@@ -1714,6 +1804,11 @@ def can_access_resource(user: dict, resource_url: str) -> bool:
 
     if _resource_in_user_conversation_scope(user_id, normalized):
         return True
+
+    if ws_scope.is_v5_ready():
+        actor = ws_scope.resolve_actor_context(user)
+        if ws_scope.can_access_resource_via_scope(actor, normalized):
+            return True
 
     if owner:
         return False
@@ -1964,6 +2059,19 @@ def upstream_conversation_user_id(path: str, body: bytes | None, user: dict) -> 
     return edb.get_conversation_file_owner(conversation_id) or edb.get_conversation_owner(conversation_id)
 
 
+def _header_get(headers: Optional[Mapping[str, Any]], name: str) -> str:
+    """大小写无关读取请求头值。"""
+    if not headers:
+        return ""
+    target = str(name or "").strip().lower()
+    if not target:
+        return ""
+    for k, v in headers.items():
+        if str(k or "").strip().lower() == target:
+            return str(v or "").strip()
+    return ""
+
+
 # ── 前置拦截：访问控制 ────────────────────────────────────
 
 async def pre_process(
@@ -1972,10 +2080,11 @@ async def pre_process(
     user: dict,
     query_params: Optional[Mapping[str, Any]] = None,
     body: bytes | None = None,
+    headers: Optional[Mapping[str, str]] = None,
 ) -> Optional[JSONResponse]:
     # These checks do synchronous SQLite and filesystem/JSON work. Keep that
     # work off the ASGI loop without caching the authorization decision.
-    return await run_in_threadpool(_pre_process_sync, path, method, user, query_params, body)
+    return await run_in_threadpool(_pre_process_sync, path, method, user, query_params, body, headers)
 
 
 def _pre_process_sync(
@@ -1984,6 +2093,7 @@ def _pre_process_sync(
     user: dict,
     query_params: Optional[Mapping[str, Any]] = None,
     body: bytes | None = None,
+    headers: Optional[Mapping[str, str]] = None,
 ) -> Optional[JSONResponse]:
     """
     返回 None 表示放行；返回 JSONResponse 表示拒绝并直接响应。
@@ -2036,12 +2146,42 @@ def _pre_process_sync(
         if str(query_params['catalog']).lower() not in {'1', 'true'}:
             return JSONResponse({'message': '目录投影参数无效。'}, status_code=400)
 
+    # ── Schema v5 三层空间列表查询参数前置鉴权（Fail-Closed） ──
+    if method.upper() == "GET" and path in {
+        "api/projects",
+        "api/canvases",
+        "api/canvases/trash",
+        "api/canvas-assets",
+        "api/asset-library",
+        "api/local-assets",
+        "api/prompt-libraries",
+    } and query_params and ws_scope.is_v5_ready():
+        try:
+            actor_for_query = ws_scope.resolve_actor_context(user)
+            ws_scope.parse_scope_query(actor_for_query, query_params)
+        except ws_scope.WorkspaceScopeError as exc:
+            return JSONResponse({"error": exc.message, "code": exc.code}, status_code=exc.status_code)
+
+    if path == "api/projects" and method.upper() == "POST" and ws_scope.is_v5_ready():
+        req_scope, req_dept = scope_filters._scope_from_request(_json_from_body(body), query_params)
+        if req_scope != "personal" or req_dept:
+            try:
+                actor_for_proj = ws_scope.resolve_actor_context(user)
+                ws_scope.resolve_target_scope(actor_for_proj, req_scope, req_dept, action="manage_structure")
+            except ws_scope.WorkspaceScopeError as exc:
+                return JSONResponse({"error": exc.message, "code": exc.code}, status_code=exc.status_code)
+
     project_id = _project_id_from_path(path)
     if project_id:
         if project_id == DEFAULT_PROJECT_ID and not is_admin:
             return _deny_not_found("项目不存在或无权限访问")
         if not can_access_project(user, project_id):
             return _deny_not_found("项目不存在或无权限访问")
+        if method.upper() in {"POST", "PUT", "PATCH", "DELETE"} and ws_scope.is_v5_ready() and project_id != DEFAULT_PROJECT_ID:
+            actor_for_proj = ws_scope.resolve_actor_context(user)
+            pmeta = ws_scope.get_project_scope(project_id)
+            if not ws_scope.can_write(actor_for_proj, pmeta, action="manage_structure"):
+                return _deny_forbidden("无权限修改或删除该项目")
         if method.upper() == "DELETE" and not is_admin and _project_contains_foreign_canvas(_user_id(user), project_id):
             return _deny_not_found("项目不存在或无权限访问")
 
@@ -2049,9 +2189,48 @@ def _pre_process_sync(
     if requested_project_id and not can_access_project(user, requested_project_id):
         return _deny_not_found("项目不存在或无权限访问")
 
+    if path == "api/canvases" and method.upper() == "POST" and ws_scope.is_v5_ready():
+        req_scope, req_dept = scope_filters._scope_from_request(_json_from_body(body), query_params)
+        if req_scope != "personal" or req_dept:
+            try:
+                actor_for_canvas = ws_scope.resolve_actor_context(user)
+                ws_scope.resolve_target_scope(actor_for_canvas, req_scope, req_dept, action="append_archive")
+            except ws_scope.WorkspaceScopeError as exc:
+                return JSONResponse({"error": exc.message, "code": exc.code}, status_code=exc.status_code)
+
     canvas_id = _canvas_id_from_path(path)
-    if canvas_id and not can_access_canvas(user, canvas_id):
-        return _deny_not_found("画布不存在或无权限访问")
+    if canvas_id:
+        if not can_access_canvas(user, canvas_id):
+            return _deny_not_found("画布不存在或无权限访问")
+        if method.upper() in {"POST", "PUT", "PATCH", "DELETE"} and ws_scope.is_v5_ready():
+            actor_for_canvas = ws_scope.resolve_actor_context(user)
+            cmeta = ws_scope.get_canvas_scope(canvas_id)
+            is_personal_owner = (
+                cmeta.scope == "personal" and cmeta.owner_user_id == actor_for_canvas.user_id
+            )
+            # 非本人私有画布打开时的 touch 行为静默忽略，避免污染公共模板访问时间或误报 403
+            if path == f"api/canvases/{canvas_id}/touch" and method.upper() == "POST" and not is_personal_owner:
+                return JSONResponse({"ok": True, "readonly_noop": True}, status_code=200)
+            write_action = "delete" if (method.upper() == "DELETE" or path.endswith("/purge")) else "edit"
+            if not ws_scope.can_write(actor_for_canvas, cmeta, action=write_action):
+                return _deny_forbidden("当前画布为只读模式，请另存为我的副本后编辑")
+            # 公共模板或他人私有画布的内容覆盖写入（PUT），即使操作者具备维护/代管权限，也必须显式携带解锁头
+            if path == f"api/canvases/{canvas_id}" and method.upper() == "PUT" and not is_personal_owner:
+                if _header_get(headers, "x-enterprise-edit-unlock") != "1":
+                    return _deny_forbidden("当前画布处于只读保护模式，请点击「一键做同款」创建个人副本后编辑")
+
+    if path == "api/prompt-libraries" or path.startswith("api/prompt-libraries/"):
+        prompt_denial = scope_filters.prompt_library_denial(user, path, method, _json_from_body(body), query_params)
+        if prompt_denial is not None:
+            return JSONResponse({"error": prompt_denial[1], "code": prompt_denial[0]}, status_code=prompt_denial[0])
+
+    if path == "api/local-assets/folders" and method.upper() in {"POST", "PATCH"}:
+        feature_denial = _feature_denial(user, FEATURE_LOCAL_ASSET_MANAGE)
+        if feature_denial is not None:
+            return feature_denial
+        folder_denial = scope_filters.local_folder_denial(user, path, method, _json_from_body(body), query_params)
+        if folder_denial is not None:
+            return JSONResponse({"error": folder_denial[1], "code": folder_denial[0]}, status_code=folder_denial[0])
 
     conversation_id = _conversation_id_from_path(path) or _conversation_id_from_body(path, body)
     if conversation_id and not can_access_conversation(user, conversation_id):
@@ -2737,14 +2916,43 @@ def _record_asset_library_object_owners_from_response(
     library_data = data.get("library") if isinstance(data.get("library"), dict) else data
     source = f"{path}:{method.lower()}"
 
+    v5_ready = ws_scope.is_v5_ready()
+    actor = ws_scope.resolve_actor_context(user) if v5_ready else None
+
     if path == "api/asset-library/libraries" and method.upper() == "POST":
         library = data.get("asset_library")
         if isinstance(library, dict):
             library_id = str(library.get("id") or "").strip()
             if library_id:
-                edb.record_asset_object_owner(user_id, "library", library_id, source=source)
-                for category in library.get("categories") or []:
-                    _record_asset_library_category_owner_safe(user_id, category, library_id, source)
+                req_scope, req_dept = scope_filters._scope_from_request(payload, None)
+                if req_scope == "department" and not req_dept and actor is not None:
+                    req_dept = actor.department_id
+                if req_scope == "personal":
+                    edb.record_asset_object_owner(user_id, "library", library_id, source=source)
+                    for category in library.get("categories") or []:
+                        _record_asset_library_category_owner_safe(user_id, category, library_id, source)
+                if v5_ready:
+                    ws_scope.set_asset_scope(
+                        "library",
+                        library_id,
+                        scope=req_scope,
+                        department_id=req_dept,
+                        owner_user_id=user_id if req_scope == "personal" else "",
+                        contributor_user_id=user_id,
+                        source=source,
+                    )
+                    for category in library.get("categories") or []:
+                        if isinstance(category, dict) and category.get("id"):
+                            ws_scope.set_asset_scope(
+                                "category",
+                                str(category["id"]),
+                                scope=req_scope,
+                                department_id=req_dept,
+                                owner_user_id=user_id if req_scope == "personal" else "",
+                                contributor_user_id=user_id,
+                                parent_library_id=library_id,
+                                source=source,
+                            )
         return
 
     if path == "api/asset-library/categories" and method.upper() == "POST":
@@ -2752,12 +2960,26 @@ def _record_asset_library_object_owners_from_response(
         library_id = str(payload.get("library_id") or "").strip()
         if not library_id and isinstance(category, dict):
             library_id, _category = _find_asset_library_category(library_data, str(category.get("id") or ""))
-        _record_asset_library_category_owner_safe(user_id, category, library_id, source)
+        lib_meta = ws_scope.get_asset_scope("library", library_id) if (v5_ready and library_id and not _is_system_asset_library(library_id)) else ws_scope.ScopeMeta(scope="personal", owner_user_id=user_id)
+        if lib_meta.scope == "personal":
+            _record_asset_library_category_owner_safe(user_id, category, library_id, source)
+        if v5_ready and isinstance(category, dict) and category.get("id"):
+            ws_scope.set_asset_scope(
+                "category",
+                str(category["id"]),
+                scope=lib_meta.scope,
+                department_id=lib_meta.department_id,
+                owner_user_id=lib_meta.owner_user_id if lib_meta.scope == "personal" else "",
+                contributor_user_id=user_id,
+                parent_library_id=library_id,
+                source=source,
+            )
         return
 
     if path == "api/asset-library/items/move" and method.upper() == "POST":
         target_library_id = str(payload.get("target_library_id") or payload.get("library_id") or "").strip()
         target_category_id = str(payload.get("target_category_id") or "").strip()
+        target_lib_meta = ws_scope.get_asset_scope("library", target_library_id) if (v5_ready and target_library_id and not _is_system_asset_library(target_library_id)) else ws_scope.ScopeMeta(scope="personal", owner_user_id=user_id)
         for item_id in _asset_library_item_ids_from_payload(payload):
             library_id = target_library_id
             category_id = target_category_id
@@ -2771,24 +2993,44 @@ def _record_asset_library_object_owners_from_response(
                 parent_library_id=library_id,
                 parent_category_id=category_id,
             )
+            if v5_ready:
+                ws_scope.set_asset_scope(
+                    "item",
+                    item_id,
+                    scope=target_lib_meta.scope,
+                    department_id=target_lib_meta.department_id,
+                    owner_user_id=user_id if target_lib_meta.scope == "personal" else "",
+                    contributor_user_id=user_id,
+                    parent_library_id=library_id,
+                    parent_category_id=category_id,
+                    source=source,
+                )
         return
 
     if path in {"api/asset-library/items/delete"} and method.upper() == "POST":
         for item_id in _asset_library_item_ids_from_payload(payload):
             edb.remove_asset_object_mapping("item", item_id)
+            if v5_ready:
+                ws_scope.delete_asset_scope("item", item_id)
         return
 
     item_id = _asset_library_item_id_from_path(path)
     if item_id and method.upper() == "DELETE":
         edb.remove_asset_object_mapping("item", item_id)
+        if v5_ready:
+            ws_scope.delete_asset_scope("item", item_id)
         return
 
     parts = path.split("/")
     if len(parts) >= 4 and parts[:3] == ["api", "asset-library", "categories"] and method.upper() == "DELETE":
         edb.remove_asset_object_mapping("category", parts[3])
+        if v5_ready:
+            ws_scope.delete_asset_scope("category", parts[3])
         return
     if len(parts) >= 4 and parts[:3] == ["api", "asset-library", "libraries"] and method.upper() == "DELETE":
         edb.remove_asset_object_mapping("library", parts[3])
+        if v5_ready:
+            ws_scope.delete_asset_scope("library", parts[3])
         return
 
     for item in _asset_library_new_items_from_response(path, data):
@@ -2799,7 +3041,25 @@ def _record_asset_library_object_owners_from_response(
             found_library, found_category = _asset_library_parent_for_item(library_data, item_id)
             library_id = library_id or found_library
             category_id = category_id or found_category
-        _record_asset_library_item_owner_safe(user_id, item, library_id, category_id, source)
+        target_meta = ws_scope.get_asset_scope("library", library_id) if (v5_ready and library_id and not _is_system_asset_library(library_id)) else ws_scope.ScopeMeta(scope="personal", owner_user_id=user_id)
+        if target_meta.scope == "personal":
+            _record_asset_library_item_owner_safe(user_id, item, library_id, category_id, source)
+        if v5_ready and item_id:
+            res_url = _asset_library_item_resource_url(item)
+            ws_scope.set_asset_scope(
+                "item",
+                item_id,
+                scope=target_meta.scope,
+                department_id=target_meta.department_id,
+                owner_user_id=user_id if target_meta.scope == "personal" else "",
+                contributor_user_id=user_id,
+                parent_library_id=library_id,
+                parent_category_id=category_id,
+                resource_url=res_url,
+                source=source,
+            )
+            if target_meta.scope in {"department", "company"} and res_url:
+                ws_scope.grant_resource_scope([res_url], target_meta.scope, department_id=target_meta.department_id, granted_by=user_id)
 
 
 def _record_asset_library_response_resources(user: dict, path: str, method: str, body: bytes | None, data: Any) -> bool:
@@ -3054,7 +3314,14 @@ async def post_process(
     # WebSocket sends belong to the original ASGI loop, not the worker thread.
     for kind, payload in notifications:
         if kind == "asset_library":
-            await enterprise_ws.broadcast_asset_library_updated(user, payload)
+            if isinstance(payload, tuple):
+                updated_at_val, b_scope, b_dept = payload
+                await enterprise_ws.broadcast_asset_library_updated(user, updated_at_val, scope=b_scope, department_id=b_dept)
+            else:
+                await enterprise_ws.broadcast_asset_library_updated(user, payload)
+        elif kind == "workspace_event":
+            ev_type, b_scope, b_dept = payload
+            await enterprise_ws.broadcast_workspace_event(ev_type, user=user, scope=b_scope, department_id=b_dept)
         else:
             await enterprise_ws.broadcast_new_image(user, payload)
     return result
@@ -3131,8 +3398,29 @@ def _post_process_sync(
         canvas_obj = data.get("canvas") if isinstance(data, dict) else None
         if isinstance(canvas_obj, dict) and "id" in canvas_obj:
             try:
-                edb.record_canvas_owner(_user_id(user), canvas_obj["id"])
-                edb.log_action(_user_id(user), "create_canvas", canvas_obj["id"])
+                req_payload = _json_from_body(request_body)
+                req_scope, req_dept = scope_filters._scope_from_request(req_payload, query_params)
+                cid = str(canvas_obj["id"])
+                if ws_scope.is_v5_ready():
+                    actor = ws_scope.resolve_actor_context(user)
+                    if req_scope == "personal":
+                        proj_id = str(canvas_obj.get("project") or "")
+                        if proj_id and proj_id != DEFAULT_PROJECT_ID:
+                            pmeta = ws_scope.get_project_scope(proj_id)
+                            if pmeta.scope in {"department", "company"}:
+                                req_scope, req_dept = pmeta.scope, pmeta.department_id
+                    if req_scope == "department" and not req_dept:
+                        req_dept = actor.department_id
+                    ws_scope.set_canvas_scope(
+                        cid,
+                        scope=req_scope,
+                        department_id=req_dept,
+                        owner_user_id=_user_id(user) if req_scope == "personal" else "",
+                        contributor_user_id=_user_id(user),
+                    )
+                else:
+                    edb.record_canvas_owner(_user_id(user), cid)
+                edb.log_action(_user_id(user), "create_canvas", cid)
             except Exception as exc:
                 print(f"[企业版] 记录画布归属失败: user={_user_id(user)} canvas={canvas_obj.get('id')} error={exc}")
 
@@ -3140,14 +3428,33 @@ def _post_process_sync(
         project_obj = data.get("project") if isinstance(data, dict) else None
         if isinstance(project_obj, dict) and project_obj.get("id"):
             try:
-                edb.record_project_owner(_user_id(user), str(project_obj["id"]))
-                edb.log_action(_user_id(user), "project_created", str(project_obj["id"]))
+                pid = str(project_obj["id"])
+                req_payload = _json_from_body(request_body)
+                req_scope, req_dept = scope_filters._scope_from_request(req_payload, query_params)
+                if ws_scope.is_v5_ready():
+                    actor = ws_scope.resolve_actor_context(user)
+                    if req_scope == "department" and not req_dept:
+                        req_dept = actor.department_id
+                    ws_scope.set_project_scope(
+                        pid,
+                        scope=req_scope,
+                        department_id=req_dept,
+                        owner_user_id=_user_id(user) if req_scope == "personal" else "",
+                        contributor_user_id=_user_id(user),
+                    )
+                else:
+                    edb.record_project_owner(_user_id(user), pid)
+                edb.log_action(_user_id(user), "project_created", pid)
             except Exception as exc:
                 print(f"[enterprise] record project owner failed: user={_user_id(user)} project={project_obj.get('id')} error={exc}")
 
     deleted_project_id = _project_id_from_path(path)
     if deleted_project_id and method == "DELETE" and status_code in (200, 201, 204):
-        edb.remove_project_mapping(deleted_project_id)
+        ws_scope.delete_project_scope(deleted_project_id)
+
+    purged_canvas_id = _canvas_id_from_path(path)
+    if purged_canvas_id and path.endswith("/purge") and method == "DELETE" and status_code in (200, 201, 204):
+        ws_scope.delete_canvas_scope(purged_canvas_id)
 
     # ── 记录新对话的归属 ──────────────────────────────────
     # POST /api/conversations / api/chat* → {"conversation": {"id": "..."}}
@@ -3201,7 +3508,59 @@ def _post_process_sync(
         record_resources_from_data(user, path, method, data, request_body)
         record_generated_history_for_user(user, path, method, data)
         if enterprise_ws.is_asset_library_write(path, method):
-            notifications.append(("asset_library", _asset_library_updated_at(data)))
+            b_scope, b_dept = "personal", ""
+            if ws_scope.is_v5_ready():
+                req_payload = _json_from_body(request_body)
+                b_scope, b_dept = scope_filters._scope_from_request(req_payload, query_params)
+                if b_scope == "personal" and isinstance(req_payload, dict):
+                    lib_ref = str(req_payload.get("target_library_id") or req_payload.get("library_id") or "")
+                    if lib_ref and not _is_system_asset_library(lib_ref):
+                        lmeta = ws_scope.get_asset_scope("library", lib_ref)
+                        b_scope, b_dept = lmeta.scope, lmeta.department_id
+            notifications.append(("asset_library", (_asset_library_updated_at(data), b_scope, b_dept)))
+        if (path == "api/prompt-libraries" or path.startswith("api/prompt-libraries/")) and method in {"POST", "PATCH", "DELETE"}:
+            p_scope, p_dept = scope_filters.record_prompt_library_write(user, path, method, _json_from_body(request_body), query_params, data)
+            notifications.append(("workspace_event", ("prompt_library_updated", p_scope, p_dept)))
+        if path == "api/local-assets/folders" and method in {"POST", "PATCH"} and ws_scope.is_v5_ready():
+            req_payload = _json_from_body(request_body) or {}
+            if method == "POST":
+                created_path = str(data.get("path") or data.get("folder") or req_payload.get("path") or "")
+                if not created_path and isinstance(req_payload, dict):
+                    parent = ws_scope.normalize_local_folder_path(str(req_payload.get("parent") or ""))
+                    fname = str(req_payload.get("name") or "").strip("/")
+                    created_path = f"{parent}/{fname}".strip("/") if fname else parent
+                f_scope, f_dept = scope_filters._scope_from_request(req_payload, query_params)
+                actor_f = ws_scope.resolve_actor_context(user)
+                if created_path:
+                    inferred = ws_scope.infer_local_path_scope(created_path)
+                    if inferred.scope in {"department", "company"}:
+                        f_scope, f_dept = inferred.scope, inferred.department_id
+                    elif f_scope == "department" and not f_dept:
+                        f_dept = actor_f.department_id
+                    ws_scope.set_local_folder_scope(
+                        created_path,
+                        scope=f_scope,
+                        department_id=f_dept,
+                        owner_user_id=_user_id(user) if f_scope == "personal" else "",
+                        contributor_user_id=_user_id(user),
+                    )
+                notifications.append(("workspace_event", ("local_assets_updated", f_scope, f_dept)))
+            else:
+                old_p = str(req_payload.get("path") or req_payload.get("folder") or "")
+                new_p = str(data.get("path") or data.get("new_path") or "")
+                if old_p and new_p:
+                    ws_scope.rename_local_folder_scope(old_p, new_p)
+                inferred = ws_scope.infer_local_path_scope(new_p or old_p)
+                notifications.append(("workspace_event", ("local_assets_updated", inferred.scope, inferred.department_id)))
+        if path in {"api/local-assets/upload", "api/local-assets/import-urls", "api/local-assets/delete", "api/local-assets/move", "api/local-assets/items"} and method in {"POST", "PATCH"} and ws_scope.is_v5_ready():
+            urls = [u for u in _extract_local_resource_urls(data) if u.startswith("/assets/uploads/")]
+            b_scope, b_dept = "personal", ""
+            for u in urls:
+                im = ws_scope.infer_local_path_scope(u[len("/assets/uploads/"):])
+                if im.scope in {"department", "company"}:
+                    ws_scope.grant_resource_scope([u], im.scope, department_id=im.department_id, granted_by=_user_id(user))
+                    b_scope, b_dept = im.scope, im.department_id
+            notifications.append(("workspace_event", ("local_assets_updated", b_scope, b_dept)))
         if enterprise_ws.is_generation_response(path, method, data):
             notifications.append(("generation", copy.deepcopy(data)))
 
@@ -3214,23 +3573,40 @@ def _post_process_sync(
     # ── 过滤画布列表 ──────────────────────────────────────
     # GET /api/canvases → {"canvases": [...]}
     if path == "api/canvases" and method == "GET":
-        modified = filter_canvas_list(user, data) or modified
+        scoped_result = scope_filters.filter_canvases_with_scope(user, data, query_params)
+        modified = (filter_canvas_list(user, data) if scoped_result is None else scoped_result) or modified
 
     # ── 过滤项目列表及项目下画布计数 ───────────────────────
     elif path == "api/projects" and method == "GET":
-        modified = filter_project_list(user, data) or modified
+        scoped_result = scope_filters.filter_projects_with_scope(user, data, query_params, canvas_dir=_CANVAS_DATA_DIR)
+        modified = (filter_project_list(user, data) if scoped_result is None else scoped_result) or modified
 
     # ── 过滤回收站画布列表 ────────────────────────────────
     # GET /api/canvases/trash → {"canvases": [...], "retention_days": 30}
     elif path == "api/canvases/trash" and method == "GET":
-        modified = filter_canvas_list(user, data) or modified
+        scoped_result = scope_filters.filter_canvases_with_scope(user, data, query_params)
+        modified = (filter_canvas_list(user, data) if scoped_result is None else scoped_result) or modified
 
     elif path.startswith("api/canvases/") and method in {"GET", "POST", "PUT"}:
         modified = _normalize_canvas_project_for_user(user, data) or modified
+        if method == "GET" and canvas_id_for_reconcile and path == f"api/canvases/{canvas_id_for_reconcile}" and ws_scope.is_v5_ready() and isinstance(data, dict):
+            actor_c = ws_scope.resolve_actor_context(user)
+            users_c, udept_c, dnames_c = ws_scope.load_directory_maps()
+            cmeta = ws_scope.get_canvas_scope(canvas_id_for_reconcile)
+            data["enterprise_access"] = {
+                **ws_scope.build_enterprise_metadata(actor_c, cmeta, users=users_c, user_dept=udept_c, dept_names=dnames_c, is_canvas=True),
+                **ws_scope.canvas_access_profile(actor_c, cmeta),
+            }
+            modified = True
 
     # ── 过滤画布资产索引 ──────────────────────────────────
     elif path == "api/canvas-assets" and method == "GET":
-        modified = filter_canvas_assets(user, data) or modified
+        scoped_result = scope_filters.filter_canvas_assets_with_scope(user, data, query_params)
+        modified = (filter_canvas_assets(user, data) if scoped_result is None else scoped_result) or modified
+
+    # ── 过滤提示词库（Schema v5 三层隔离） ────────────────
+    elif path == "api/prompt-libraries" or path.startswith("api/prompt-libraries/"):
+        modified = scope_filters.filter_prompt_libraries_with_scope(user, data, query_params) or modified
 
     # ── 过滤对话列表 ──────────────────────────────────────
     elif path == "api/conversations" and method == "GET":
@@ -3242,14 +3618,19 @@ def _post_process_sync(
 
     # ── 过滤本地上传资源集合 ──────────────────────────────
     elif path == 'api/local-assets' and method == 'GET' and data.get('projection') == 'upload-picker':
-        owned_urls = None if _is_admin(user) else edb.get_user_resource_urls(_user_id(user))
+        use_public_uploads = ws_scope.is_v5_ready() and query_params and any(
+            k in query_params for k in ("scope", "include_public", "department_id")
+        )
+        owned_urls = None if (_is_admin(user) or use_public_uploads) else edb.get_user_resource_urls(_user_id(user))
         if data.get('source') == 'canvas-inputs-v1':
             try:
                 uploads = local_uploads.metadata_items(PATH_ROOTS.UPLOAD_ROOT / 'assets' / 'uploads', owned_urls)
             except OSError as exc:
                 raise HTTPException(503, '上传素材暂时无法读取，请重试；原文件保留。') from exc
             data['items'] = uploads + data['items']
-        if not _is_admin(user):
+        if use_public_uploads:
+            scope_filters.filter_local_assets_with_scope(user, data, query_params)
+        elif not _is_admin(user):
             owned_canvases = edb.get_user_canvas_ids(_user_id(user))
             data['items'] = [row for row in data['items'] if
                              (row.get('canvas_id') in owned_canvases if row.get('canvas_id') else
@@ -3257,7 +3638,8 @@ def _post_process_sync(
         data = collection_query.page(data['items'], query_params or {}, actor=_user_id(user), source='uploads', revision=['uploads-live-v1'])
         modified = True
     elif path == "api/local-assets" or path.startswith("api/local-assets/"):
-        modified = filter_local_assets(user, data) or modified
+        scoped_result = scope_filters.filter_local_assets_with_scope(user, data, query_params)
+        modified = (filter_local_assets(user, data) if scoped_result is None else scoped_result) or modified
 
     # ── 过滤通用素材集合 ──────────────────────────────────
     elif (
@@ -3265,7 +3647,8 @@ def _post_process_sync(
         or path.startswith("api/asset-library/")
         or path in {"api/shared-folders/import", "api/canvas-workflows/export-to-library"}
     ):
-        modified = filter_asset_library(user, data) or modified
+        scoped_result = scope_filters.filter_asset_library_with_scope(user, data, query_params)
+        modified = (filter_asset_library(user, data) if scoped_result is None else scoped_result) or modified
 
     if enterprise_ws.is_asset_library_write(path, method) and query_params and str(query_params.get('catalog', '')).lower() in {'1', 'true'}:
         if isinstance(data, dict) and isinstance(data.get('library'), dict):
