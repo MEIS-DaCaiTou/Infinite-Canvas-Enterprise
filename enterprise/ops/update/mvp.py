@@ -42,7 +42,7 @@ from enterprise.migrations.versioned import (
     verify_database_backup,
 )
 from enterprise.migrations.sqlite_existing import open_existing_sqlite
-from enterprise.migrations.workspace_scope_v5 import release_registry
+from enterprise.migrations.media_cas_v6 import release_registry
 from enterprise.paths import PathRoots, validate_release_component
 from enterprise.path_safety import PathSafetyError, assert_no_reparse_ancestors, assert_path_within_root
 from enterprise.release.current_release import (

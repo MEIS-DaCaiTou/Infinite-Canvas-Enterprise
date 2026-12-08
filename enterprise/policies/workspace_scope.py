@@ -1843,6 +1843,40 @@ def resource_public_ref_count(resource_url: str, *, conn: sqlite3.Connection | N
             db_conn.close()
 
 
+def has_explicit_resource_grant(
+    actor: ActorContext,
+    resource_url: str,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> bool:
+    """仅核验 resource_scope_grants 中对操作者生效的显式公共授权或个人副本授权（不含原所有权回落）。"""
+    url = _normalize_grant_url(resource_url)
+    if not url or not actor.user_id or not actor.is_active:
+        return False
+    own_conn = conn is None
+    db_conn = edb.get_db() if own_conn else conn
+    try:
+        if not is_workspace_scope_schema_ready(db_conn):
+            return False
+        row = db_conn.execute(
+            """
+            SELECT 1 FROM resource_scope_grants
+            WHERE resource_url = ? AND ref_count > 0
+              AND (
+                    scope = 'company'
+                 OR (scope = 'department' AND department_id = ?)
+                 OR (scope = 'personal' AND department_id = ?)
+              )
+            LIMIT 1
+            """,
+            (url, actor.department_id or "__none__", actor.user_id),
+        ).fetchone()
+        return row is not None
+    finally:
+        if own_conn:
+            db_conn.close()
+
+
 def can_access_resource_via_scope(
     actor: ActorContext,
     resource_url: str,

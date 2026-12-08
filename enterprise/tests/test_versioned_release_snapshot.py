@@ -15,7 +15,7 @@ from enterprise.migrations.versioned import (
 )
 from enterprise.release.release_builder_v2 import _database_snapshot, _versioned_database_snapshot
 from enterprise.security_audit import ensure_security_audit_schema_in_transaction
-from enterprise.migrations.workspace_scope_v5 import release_registry
+from enterprise.migrations.media_cas_v6 import release_registry
 from enterprise.migrations.versioned import migration_registry_sha256
 
 

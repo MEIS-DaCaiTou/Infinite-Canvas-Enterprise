@@ -2,6 +2,11 @@
 
 更新时间：2026-12-08
 
+**2026-12-08 v5 合流隔离页面复验完成（记为「部分可用」），Schema v6 第一阶段（上传去重、旧素材兼容、升级与恢复）本地完成并通过 Python `3.14.6` 与隔离页面验收（第一阶段记为「部分可用」，第二阶段大包迁移与中断恢复记为「未开始」）。**
+- **WS-v5（状态：部分可用；基线 `feat/integrate-workspace-v5-pr219` @ `5098fb3` 待最终合流发版）**：完成合流核对（0 冲突、完整保留 PR #219 能力）及隔离浏览器实测，确认公共画布正文图作封面后清空／重复清空／替换不裂图且跨部门隔离严格生效。
+- **MEDIA-CAS-v6 Phase 1（状态：部分可用；分支 `feat/media-cas-v6-phase1` 待复核后衔接 Phase 2，不强制发布中间版本）**：完成 `enterprise/migrations/media_cas_v6.py` 与 6 处目标注册表对齐、独立共享媒体包 `enterprise/media/`、全量双栈读入口 R1–R9（含 `Range 206`、共享缩略图缓存、防写 `.blobs/`）、上传与小包工作流导入去重 W1/W2、多层 `/.blobs/` 硬阻断及 v5+v6 联合生命周期保护。Python `3.14.6` 共 **452 项通过（0 失败）**，含 A1–A4、B1–B2、C1–C3 及 Windows NTFS 10 并发上传与路径写入审计；由 `11.3 (v4)` 连续升至 `v6` 的隔离实例经真实浏览器验证双用户上传同图物理精确 1 份且多租户与旧图兼容无误。详见[集成修复记录](../ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#media-cas-v6-phase1-and-v5-qa-20261208)。
+- **MEDIA-CAS-v6 Phase 2（状态：未开始）**：跨环境流式 ZIP64 全量导出（缺失资源硬失败 409）、`16 MiB` 分片导入、`finalizing` 提交屏障与 `cancel_requested_at` 中断／取消恢复状态机、站内引用显式标示及约 `4.83 GB` 真实规模大包实测，待 Phase 1 确认通过后启动。
+
 **2026-12-08 三层空间 v5 封面共图授权回归修复完成（仍记为「部分可用」），Schema v6 完成 v2.2 取消屏障与取消意图持久化修订（记为「未开始」）。**
 - **WS-v5（状态：部分可用；待 Codex 复核本轮窄范围交接包及后续正式合流发版）**：在 `46932ad` 基础上修复公共画布「正文图片同时用作封面，公开后再清空封面误撤正文图访问权」回归——`enterprise/workspace_api.py` 统一按整张画布有效本地媒体集合（排除瞬态 `logs`/`active_tasks`/`pending_tasks`）在 `document_lock` 内执行前后差量授权同步，并补测共图清封面、query 变体、smart-group 产物、替换封面与重复清空全场景；Python `3.14.6` 共 **348/348 项测试通过**。详见[本轮窄范围修复记录](../ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#workspace-v5-cover-sync-and-v6-v22-20261208)。
 - **MEDIA-CAS-v6（状态：未开始；修订版 v2.2 设计待 Codex 复核）**：补清「画布已写入后」的取消规则与取消意图保留——在写画布 JSON 前引入持久化不可逆提交屏障 `committing → finalizing`（条件 `cancel_requested_at IS NULL`）与表级 `CHECK` 互斥约束，进入 `finalizing` 及画布已写入后 `DELETE` 一律返回 `409`（杜绝先报告取消、重启后又完成），崩溃恢复保留 `cancel_requested_at` 不将 `cancelling` 覆写为 `interrupted` 丢意图，确保 `cancelling` 崩溃后确定性收敛为 `aborted`。其余既定方向（共享媒体模块、完整导出、站内引用、旧 ZIP 兼容、`8 GiB`/`12 GiB` 默认动态上限与 `4.83 GB` 大包实测、本批不增抢救性部分导出）保持不变。

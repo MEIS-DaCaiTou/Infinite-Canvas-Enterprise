@@ -2,6 +2,22 @@
 
 更新时间：2026-12-08
 
+## 2026-12-08 v5 隔离页面复验与 v6 第一阶段（上传去重、旧素材双栈兼容、升级恢复）本地完成：v5 部分可用；v6 第一阶段部分可用／第二阶段未开始
+
+按负责人推进顺序，先确认 `feat/integrate-workspace-v5-pr219`（`5098fb3`，完整保留 Codex `e28c074` 全部能力且 `0` 冲突标记）并在隔离 CPython `3.14.6` 实例完成 v5 真实页面复验，再切出分支 `feat/media-cas-v6-phase1` 按 v2.2 设计完成 **Schema v6 第一阶段**代码实现、Python `3.14.6` 回归与隔离页面实测。本轮未推送 GitHub、未合并 `main`、未提升 `VERSION`（保持 `2026.11.3`）、未发布正式版、未操作生产数据、0 付费模型调用。
+
+1. **三层空间 v5 合流整理与隔离页面复验（状态：部分可用；待合流发版）**：
+   - 在隔离实例（`127.0.0.1:8012`）实操验证：`deptmgr` 对「正文图同时用作封面」的部门公共画布清空、重复清空、切回正文图再清空封面全部 HTTP `200`；`member_b` 只读打开智能画布，两张正文图片（蓝／绿）均以 HTTP `200` 完整渲染、0 `PUT`、0 裂图、外部封面拒绝（HTTP `404`）；`sysadmin` 清空公司公共画布封面后跨部门成员 `member_c` 仍正常查看公司正文图（HTTP `200`）且跨部门设计部图片被拒绝（HTTP `404`）；全程 0 控制台异常。
+2. **Schema v6 第一阶段：上传去重、旧素材双栈兼容、连续升级与恢复（状态：部分可用，待复核后启动第二阶段；第二阶段大包流式迁移：未开始）**：
+   - **Schema v6 连续迁移与 6 处注册表统一接线**：新增 `enterprise/migrations/media_cas_v6.py`（`ice_media_cas_v6`，新增 `media_blobs`、`media_logical_refs`、`archive_import_sessions` 及 7 个索引含 v2.2 `CHECK` 互斥约束，不改动 `v1..v5` 任何 DDL 与校验和）；同步对齐 `fresh_install.py`、`ops/update/mvp.py`、`install_upgrade.py`、`release_builder_v2.py`、`tools/build_release_manifest_v2.py` 与 `tools/check_development_runtime.py`。验证全新 v6 安装、`11.3 (v4) → v5 → v6` 两步预置连续升级与 `v5 → v6` 升级 `schema_sha256` 100% 一致，普通启动零静默改表，迁移／启动／健康失败均字节级还原 `v4` 并拉起原版本。
+   - **独立共享媒体核心包 `enterprise/media/` 与全量双栈读取（R1–R9）**：新建 `paths.py`、`drivers.py`（`LocalCasDriver`，`.blobs/.tmp/*.part` 流式算 SHA-256 + Windows NTFS `os.link` 原子去重发布）、`resolver.py`（`CasFallbackStaticFiles` + 双栈解析器，保留 `Range 206`/`HEAD`/`ETag`）与 `ingest.py`；`main.py` 与 `enterprise/gateway.py` / `interceptors.py` 仅作薄装配，覆盖 R1–R9 全部读入口与 `convert_output_to_jpg` 防写 `.blobs/` 保护，存量旧目录、AI 生成产物与可变本地素材目录零破坏。
+   - **上传与工作流导入去重（W1/W2）及多租户生命周期保护**：`/api/ai/upload`、`/api/ai/upload-base64`、`/api/ai/import-local-image` 与 `/api/canvas-workflows/import` 接入 CAS 去重；多租户保持独立 `logical_url` 严格隔离，逻辑软删绝不删物理块且不破坏已有合法个人副本／公共模板；网关入口、`interceptors` 与静态挂载三重硬阻断 `/.blobs/`（含编码变体，管理员亦返 404）；`admin_handover_user` 同步转移 `media_logical_refs`。
+   - **Python `3.14.6` 与隔离浏览器实测**：`tools/check_development_runtime.py` 通过、`tools/check_docs.py` 0 错误、**452 项 Python 测试通过（0 失败，3 跳过；含新增 A1–C3 共 9 项、NTFS 10 并发同文件上传 0 `PermissionError`／0 `.part` 残留及路径写入审计）**；在由 `11.3 (v4)` 连续升至 `v6` 的隔离实例（`127.0.0.1:8013`）经真实浏览器验证：旧 `11.3` 图片正常渲染（200），`member_a` 与 `member_b` 上传完全相同的 PNG 生成独立 `logical_url` 且磁盘 `.blobs/` 精确仅 1 份（`assets/input/` 0 份）、跨租户访问 404、`sysadmin` 直访 `/.blobs/` 404、0 控制台异常。
+3. **剩余差距与下一步**：
+   - v6 **第二阶段（跨环境流式 ZIP64 导出、16 MiB 分片导入、约 `4.83 GB` 大包实测及 `finalizing`/中断恢复状态机）** 当前为 **未开始**，待第一阶段复核通过后继续推进，不强制逐个发布中间版本。
+
+详见[集成修复记录](ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#media-cas-v6-phase1-and-v5-qa-20261208)。本地开发：`feat/integrate-workspace-v5-pr219`（`5098fb3`，v5 部分可用）与 `feat/media-cas-v6-phase1`（v6 第一阶段部分可用／第二阶段未开始）；GitHub：本轮未推送、PR #219 未合并；正式版：仍为 `v2026.11.3`；生产：本轮未操作。
+
 ## 2026-12-08 三层空间 v5 封面共图授权回归修复与 v6 设计 v2.2 修订：v5 部分可用；v6 未开始
 
 承接 Codex 本机 Python `3.14.6` 复验反馈（原四项修复与 347 项检查、66 个 Node 脚本全部通过，但新发现一处公共画布「正文图片同时用作封面，公开后再清空封面误撤正文图访问权」回归，并要求补清 v6「画布已写入后」的取消规则与取消意图保留），本轮在集成分支 `feat/integrate-workspace-v5-pr219` 完成两项窄范围修订与 Python `3.14.6` 复验。在 Codex 终审与后续正式合流发版前，**v5 仍记为「部分可用」，v6 记为「未开始」**。

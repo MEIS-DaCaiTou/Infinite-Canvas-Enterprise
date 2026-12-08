@@ -1349,10 +1349,16 @@ async def ws_proxy(websocket: WebSocket, path: str):
     include_in_schema=False,
 )
 async def reverse_proxy(path: str, request: Request):
-    # ── 1. 企业专用路径已由上方路由处理，此处跳过 ──────────
+    # ── 1. 企业专用路径与不可变 CAS 物理目录拦截 ────────────
     if path.startswith("enterprise"):
         return Response(status_code=404)
     if path.startswith("_enterprise_internal/"):
+        return Response(status_code=404)
+    from enterprise.media.paths import is_forbidden_blob_url
+
+    if is_forbidden_blob_url("/" + path.lstrip("/")) or (
+        request.url.query and is_forbidden_blob_url("/?" + request.url.query)
+    ):
         return Response(status_code=404)
 
     # ── 2. 上游设置管理页：企业层先做角色门禁，再决定是否透传 ─────

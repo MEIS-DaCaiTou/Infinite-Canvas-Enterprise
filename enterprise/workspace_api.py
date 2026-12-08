@@ -1183,6 +1183,13 @@ def create_router() -> APIRouter:
                         (to_uid, to_uid, now, from_uid),
                     )
                     ws_scope.transfer_personal_resource_grants(from_uid, to_uid, conn=conn)
+                from enterprise.migrations.media_cas_v6 import is_media_cas_schema_ready
+
+                if is_media_cas_schema_ready(conn):
+                    conn.execute(
+                        "UPDATE media_logical_refs SET owner_user_id = ?, updated_at = ? WHERE scope = 'personal' AND owner_user_id = ?",
+                        (to_uid, now, from_uid),
+                    )
                 conn.commit()
             finally:
                 conn.close()

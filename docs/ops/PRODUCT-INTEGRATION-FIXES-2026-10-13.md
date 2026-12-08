@@ -1,5 +1,31 @@
 # 产品集成修复：供应商图像适配、个人模型与企业入口
 
+<a id="media-cas-v6-phase1-and-v5-qa-20261208"></a>
+## 2026-12-08 v5 合流隔离页面验收与 Schema v6 第一阶段（上传去重、旧素材双栈兼容、升级恢复）实现
+
+**状态：三层空间 v5 记为「部分可用」（本地合流基线 `feat/integrate-workspace-v5-pr219` @ `5098fb3` 隔离页面复验全绿）；Schema v6 第一阶段记为「部分可用」（本地分支 `feat/media-cas-v6-phase1` 实现与双端验收通过，待复核），第二阶段（大包流式迁移与中断恢复）记为「未开始」。** 本轮未推送 GitHub、未合并 `main`、未提升 `VERSION`（`2026.11.3`）、未发布正式版、未操作生产数据、0 付费模型调用、0 自动物理删除媒体。
+
+**一、v5 合流核对与隔离页面复验（`feat/integrate-workspace-v5-pr219` @ `5098fb3`）。**
+- 核对相对 `e28c074` 全部改动文件清单与合并历史，确认 0 冲突标记、完整保留 Codex PR #219 营销／图层／视频能力。
+- 在隔离 CPython `3.14.6` 实例（`127.0.0.1:8012` / 上游 `3012`）实操验收：① `deptmgr` 清空并重复清空与正文共图的部门公共画布封面、切回正文图再清空均 HTTP `200`；② `member_b` 只读打开部门公共智能画布（0 `PUT`），两张正文图片（蓝／绿）均以 HTTP `200` 完整渲染，外部封面拒绝（HTTP `404`）；③ `sysadmin` 清空公司公共画布封面后跨部门成员 `member_c` 仍正常查看公司正文图（HTTP `200`）且设计部图片返回 `404`；④ 核对隔离库最终态三张正文图 `ref_count` 均为 `1`，全程 0 控制台异常。
+
+**二、Schema v6 第一阶段核心实现（基于 `5098fb3` 切出分支 `feat/media-cas-v6-phase1`）。**
+1. **连续版本化迁移与 6 处注册表统一对齐**：新建 `enterprise/migrations/media_cas_v6.py`（`ice_media_cas_v6`，`5 → 6`，创建 `media_blobs`、`media_logical_refs`、`archive_import_sessions` 及 7 个索引，内嵌 v2.2 表级 `CHECK (NOT (status IN ('finalizing', 'completed') AND cancel_requested_at IS NOT NULL))`；绝不修改 `v1..v5` 校验和），同步对齐 `enterprise/fresh_install.py`、`enterprise/ops/update/mvp.py`、`enterprise/install_upgrade.py`、`enterprise/release/release_builder_v2.py`、`tools/build_release_manifest_v2.py` 与 `tools/check_development_runtime.py`。
+2. **独立共享媒体核心包 `enterprise/media/`**：
+   - `paths.py`：统一逻辑 URL 规范化、目录穿越与 Windows 设备名拦截、单／二次编码 `/.blobs/` 硬拦截与 `.blobs` 路径判定；
+   - `drivers.py`：`BlobStorageDriver` 协议与 `LocalCasDriver`（不可变 `UPLOAD_ROOT/assets/.blobs/h01/h23/<sha256><ext>`，流式 `.blobs/.tmp/*.part` 算 SHA-256 + `fsync` + 按哈希分片锁 + Windows NTFS 创建型 `os.link` 原子发布，`finally` 零 `.part` 残留）；
+   - `resolver.py`：双栈只读解析（`media_logical_refs JOIN media_blobs` 优先，支持软删但保留有效 `resource_scope_grants` 副本可读，未命中安全回落既有目录，未升 v6 绝不静默建表）+ `CasFallbackStaticFiles`（保留 `Range 206`/`HEAD`/`ETag`）；
+   - `ingest.py`：流式去重入库（单 `BEGIN IMMEDIATE` 事务写 `media_blobs` + `media_logical_refs` + 兼容写 `user_resource_map`，未升 v6 平滑回落传统写盘）+ 逻辑软删除／恢复（0 物理删除）。
+3. **薄装配全量读入口（R1–R9）与上传／导入去重（W1/W2）及权限联动**：
+   - `main.py`：`/assets` 与 `/output` 改挂 `CasFallbackStaticFiles`；`output_file_from_url`、`runninghub_local_asset_path`、`local_media_file_by_basename`、`/api/view` 全部薄委托双栈解析（带动 `/api/media-preview` 同 Blob 共享缩略图缓存、`/api/image-jpeg`、`/api/download-output`、`/api/canvas-assets/check|download`、推理参考编码与 `VideoReferencePreparation` 全部兼容 CAS）；`convert_output_to_jpg` 禁止向 `.blobs/` 写入派生文件；`/api/ai/upload`、`/api/ai/upload-base64`、`/api/ai/import-local-image` 与 `/api/canvas-workflows/import` 接入 CAS 去重；AI 生成产物与可变目录 `assets/uploads/`、`assets/library/` 维持原有独立落盘。
+   - `enterprise/gateway.py`、`enterprise/interceptors.py`、`enterprise/policies/workspace_scope.py`、`enterprise/workspace_api.py`：三重硬阻断 `/.blobs/`（含管理员与编码变体）；`can_access_resource` 优先识别 `media_logical_refs` 独立生命周期并与 v5 `has_explicit_resource_grant` 协同；`admin_handover_user` 同步交接 `media_logical_refs`。
+
+**三、Python `3.14.6` 回归（452 项通过／0 失败）与 v6 隔离页面实测。**
+- `tools/check_development_runtime.py`：`Release-aligned development runtime: OK`；`tools/check_docs.py`：`ok: true`（0 错误）。
+- `enterprise/tests/test_media_cas_v6_phase1.py`（**9/9 通过**）：全项验证 A1–A4（全新 v6 安装、`v4→v5→v6` 连续升级、`v5→v6` 升级同 `schema_sha256`、未预置拒绝、普通启动零改表、迁移／启动／健康检查失败恢复 v4）、B1–B2（R1–R9 双栈含 `Range 206`、共享缩略图缓存、防写 `.blobs/` 与可变目录安全）、C1–C3（上传与工作流导入 6 次同图仅 1 物理块、多租户隔离、软删与恢复、v5+v6 个人副本联合留存、网关三重拦 `/.blobs/`、Windows NTFS 10 并发上传同 2 MiB 文件 0 `PermissionError`／0 `.part` 残留）。
+- 关联全量回归：**452 通过 / 0 失败 / 3 跳过**（运行与文档 22、三层空间与角色 49、安装升级恢复 175、网关与 PR #219 兼容 102、上传／素材隔离与路径写入审计 95 + 新增 v6 第一阶段 9）。
+- **隔离浏览器实测（`127.0.0.1:8013`，由 `11.3 v4` 连续升至 `v6`）**：`member_a` 打开 `11.3` 旧画布渲染存量旧图 HTTP `200`；`member_a` 与 `member_b` 先后通过真实页面上传完全相同的 PNG，分别生成独立 `logical_url`（`ai_ref_23636aa38bf6.png` 与 `ai_ref_661209ef6d44.png`）且均 HTTP `200` 渲染；`member_b` 访问 `member_a` 的地址被拒（HTTP `404`）；`sysadmin` 直访 `/assets/.blobs/...` 与 `/assets/%2eblobs/...` 均被拒（HTTP `404`）；实查隔离库与磁盘：`media_blobs` 精确 1 行、`media_logical_refs` 精确 2 行、`.blobs/` 精确 1 个物理文件（499 B）、`.tmp/` 0 残留、`assets/input/` 0 重复落盘，全程 0 控制台异常。
+
 <a id="workspace-v5-cover-sync-and-v6-v22-20261208"></a>
 ## 2026-12-08 三层空间 v5 封面共图授权回归窄范围修复与 v6 设计 v2.2 修订
 

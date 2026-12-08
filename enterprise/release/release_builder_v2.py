@@ -453,7 +453,7 @@ def _versioned_database_snapshot(repo: Path, destination: Path, *, schema_versio
     normal online route starts from the 09.8 bridge, while an independent
     controlled bridge handles the security-activated 09.6 variant.
     """
-    if type(schema_version) is not int or schema_version not in {2, 4, 5}:
+    if type(schema_version) is not int or schema_version not in {2, 4, 5, 6}:
         raise ReleaseManifestV2Error("RELEASE_DATABASE_SCHEMA_INVALID")
     script = r'''import json, os, sqlite3, sys
 from pathlib import Path
@@ -466,7 +466,7 @@ from enterprise.migrations.versioned import (
     preview_legacy_schema_enrollment, schema_objects, schema_snapshot_sha256,
     inspect_schema_metadata_connection,
 )
-from enterprise.migrations.workspace_scope_v5 import release_registry as current_release_registry
+from enterprise.migrations.media_cas_v6 import release_registry as current_release_registry
 from enterprise.security_audit import ensure_security_audit_schema_in_transaction
 from enterprise.migrations.sec_1b2_activation import ensure_bootstrap_lifecycle_schema_in_transaction
 root=Path(os.environ["ICE_DB_SNAPSHOT_ROOT"])
@@ -543,7 +543,7 @@ def build_release_v2(*, repo: Path, output_root: Path, runtime_root: Path, runti
     if output_root.exists(): raise ReleaseManifestV2Error("RELEASE_BUILD_OUTPUT_EXISTS")
     if database_contract_mode not in {"same-schema-no-migration", "versioned-forward-migration", "same-versioned-schema-no-migration"}:
         raise ReleaseManifestV2Error("RELEASE_DATABASE_MODE_INVALID")
-    if type(database_schema_version) is not int or database_schema_version not in {2, 4, 5}:
+    if type(database_schema_version) is not int or database_schema_version not in {2, 4, 5, 6}:
         raise ReleaseManifestV2Error("RELEASE_DATABASE_SCHEMA_INVALID")
     # A maintenance release preserves an already-versioned schema, rather than
     # silently publishing the legacy unversioned database evidence. This is a

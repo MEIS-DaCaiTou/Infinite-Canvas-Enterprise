@@ -1398,9 +1398,11 @@ def _resource_from_comfy_file_fields(value: Any) -> str:
 
 
 def normalize_resource_url(value: str) -> str:
-    """将本地资源 URL 规范化到 /assets/... 或 /output/...，远程 URL 返回空。"""
+    """将本地资源 URL 规范化到 /assets/... 或 /output/...，远程 URL 与 /.blobs/ 返回空。"""
+    from enterprise.media.paths import is_forbidden_blob_url
+
     text = str(value or "").strip()
-    if not text:
+    if not text or is_forbidden_blob_url(text):
         return ""
     if text.startswith("api/"):
         text = "/" + text
@@ -1784,14 +1786,40 @@ def _reconcile_canvas_resource_ownership(canvas_id: str, data: Any, source: str)
 
 
 def can_access_resource(user: dict, resource_url: str) -> bool:
-    """判断本地资源是否属于当前用户可访问的画布/对话/资源归属。"""
+    """判断本地资源是否属于当前用户可访问的画布/对话/资源归属（兼容 Schema v6 独立逻辑生命周期）。"""
+    from enterprise.media.paths import is_forbidden_blob_url
+    from enterprise.media.resolver import lookup_logical_ref
+
+    if is_forbidden_blob_url(resource_url):
+        return False
     normalized = normalize_resource_url(resource_url)
     if not _is_protected_resource(normalized):
         return True
+
+    user_id = _user_id(user)
+    logical_ref = lookup_logical_ref(normalized)
+    if logical_ref is not None:
+        if logical_ref.get("deleted_at") is not None:
+            # 原逻辑引用已软删除：不再凭个人原所有权放行，但保留仍持有有效公共授权或个人副本授权成员的只读访问
+            if ws_scope.is_v5_ready():
+                actor = ws_scope.resolve_actor_context(user)
+                if ws_scope.has_explicit_resource_grant(actor, normalized):
+                    return True
+            return False
+        if _is_admin(user):
+            return True
+        if logical_ref.get("owner_user_id") and logical_ref["owner_user_id"] == user_id:
+            return True
+        if logical_ref.get("scope") == "company":
+            return True
+        if logical_ref.get("scope") == "department" and logical_ref.get("department_id"):
+            actor = ws_scope.resolve_actor_context(user)
+            if actor.is_active and actor.department_id == logical_ref["department_id"]:
+                return True
+
     if _is_admin(user):
         return True
 
-    user_id = _user_id(user)
     owner = edb.get_resource_owner(normalized)
     if owner == user_id:
         return True
@@ -2098,6 +2126,15 @@ def _pre_process_sync(
     """
     返回 None 表示放行；返回 JSONResponse 表示拒绝并直接响应。
     """
+    from enterprise.media.paths import is_forbidden_blob_url
+
+    if is_forbidden_blob_url("/" + path.lstrip("/")):
+        return _deny_not_found("资源不存在或无权限访问")
+    if query_params:
+        for qk in ("url", "filename", "subfolder", "path"):
+            if is_forbidden_blob_url(_query_get(query_params, qk)):
+                return _deny_not_found("资源不存在或无权限访问")
+
     is_admin = _is_admin(user)
 
     # ── 上游原地更新接口：企业版一律禁用 ─────────────────────

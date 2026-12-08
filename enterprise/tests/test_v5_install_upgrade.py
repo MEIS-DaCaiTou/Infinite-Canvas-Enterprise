@@ -305,7 +305,8 @@ def test_normal_startup_never_silently_mutates_v4_database_and_cli_supports_v5(t
     dev_v4_db.write_bytes(_seed_11_3_v4_copy(copy_src, v5_snapshots[4]).read_bytes())
     v4_bytes_before_check = dev_v4_db.read_bytes()
     v4_check_errors = check_instance(dev_v4_root)
-    assert any("schema 5" in err for err in v4_check_errors)
+    expected_current_schema = RELEASE_MIGRATIONS[-1].to_version
+    assert any(f"schema {expected_current_schema}" in err for err in v4_check_errors)
     assert dev_v4_db.read_bytes() == v4_bytes_before_check
 
     dev_root = tmp_path / "dev-root"
@@ -316,7 +317,7 @@ def test_normal_startup_never_silently_mutates_v4_database_and_cli_supports_v5(t
     )
     initialize_instance(dev_root)
     assert check_instance(dev_root) == []
-    assert inspect_schema_metadata(dev_root / "data" / "enterprise.db")["schema_version"] == 5
+    assert inspect_schema_metadata(dev_root / "data" / "enterprise.db")["schema_version"] == expected_current_schema
 
     # 3. 发布构建 CLI 支持 --database-schema-version 5
     cli_path = Path(__file__).resolve().parents[2] / "tools" / "build_release_manifest_v2.py"
