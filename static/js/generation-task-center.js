@@ -1,15 +1,28 @@
 /* Personal durable receipts inside the existing canvas log panel. No generation endpoint. */
 (function(root){
     'use strict';
+    const tr=(zh,en)=>root.StudioI18n?.lang?.()==='en'?en:zh;
     const esc=value=>String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     const labels={queued:'排队中',running:'运行中',succeeded:'已完成',failed:'明确失败',cancelled:'已取消',unknown:'待核对',partial:'部分结果',unavailable:'记录不可读'};
     const attemptLabels={...labels,started:'平台已创建',submitting:'正在向供应商提交',accepted:'供应商已受理',generated:'待归档',querying:'核对中',manual:'需人工核对'};
     const label=value=>attemptLabels[value] || value;
+    function errorMessage(data){
+        const detail=data?.detail;
+        if(typeof detail==='string'&&detail)return detail;
+        const code=detail?.code||data?.code;
+        if(code==='DEPARTMENT_SCHEMA_UPGRADE_REQUIRED')return tr(
+            '开发实例数据库尚未完成版本迁移，请联系管理员完成迁移后再试。',
+            'The instance database needs a schema upgrade. Ask the administrator to complete it before retrying.');
+        if(typeof detail?.message==='string'&&detail.message)return detail.message;
+        if(typeof data?.error==='string'&&data.error)return data.error;
+        const message=tr('请求暂不可用，请稍后重试','The request is temporarily unavailable. Please try again.');
+        return typeof code==='string'&&/^[A-Z][A-Z0-9_]+$/.test(code)?message+' ('+code+')':message;
+    }
     async function json(url,options={}){
         const response=await fetch(url,{cache:'no-store',...options});
         if(!response.ok){
             if(response.status===401)throw new Error('请通过企业入口登录后查看生成任务');
-            const data=await response.json().catch(()=>({}));throw new Error(data.detail || '任务查询暂不可用，请稍后重试');
+            const data=await response.json().catch(()=>({}));throw new Error(errorMessage(data));
         }
         return response.json();
     }
@@ -25,7 +38,7 @@
         }
         return sourceRequests.get(providerId);
     }
-    root.CallSourceHint={async update(element, provider, silent=false){
+    root.CallSourceHint={preview:authorizedSource,async update(element, provider, silent=false){
         if(!element)return;
         element._sourceHintProvider=provider;sourceHints.add(element);
         const token=Symbol();element._sourceHintToken=token;
@@ -66,7 +79,7 @@
         logs.after(pane);
         const list=pane.querySelector('.generation-task-list'),notice=pane.querySelector('[role=status]'),more=pane.querySelector('.generation-task-more');
         const filters=pane.querySelectorAll('select'),details=new Map();
-        let rows=[],cursor=null,view='logs',epoch=0,timer=null,expanded='',loading=false,pending=false,openingView='logs';
+        let rows=[],cursor=null,view='logs',epoch=0,timer=null,expanded='',loading=false,pending=false,openingView='logs',linkedTask='';
         function stop(){clearTimeout(timer);timer=null;}
         function schedule(){
             stop();
@@ -84,7 +97,10 @@
             const token=epoch;
             try{
                 const data=await json('/enterprise/api/me/generation-tasks/'+encodeURIComponent(id));
-                if(token!==epoch)return;details.set(id,data);if(expanded===id)drawDetail(data);
+                if(token!==epoch)return;
+                details.set(id,data);
+                if(id===linkedTask && !rows.some(row=>row.id===id)){rows.unshift(data);draw();}
+                else if(expanded===id)drawDetail(data);
             }catch(error){if(token===epoch)notice.textContent=error.message;}
         }
         function drawDetail(data){
@@ -92,14 +108,30 @@
             const query=data.reconciliation;
             const automatic=data.auto_recovery;
             const autoLabels={querying:'自动续查中',waiting:'等待自动续查',manual:'自动续查已暂停，需要人工核对',complete:'自动续查已结束'};
+            const prepared=data.image_preparation;
+            const referenceDetails=(prepared?.items || []).map(item=>{
+                const dimensions=item.source_width && item.source_height && item.width && item.height;
+                const action=item.transport==='url' ? tr('远程 URL 直传，未读取尺寸','Remote URL; dimensions not inspected')
+                    : item.processing==='original' ? tr('原图直传','Original file')
+                    : item.processing==='resized' ? tr('超限缩小','Resized to input limits')
+                    : item.processing==='converted' ? tr('重新编码／方向校正，分辨率保持','Re-encoded/oriented; resolution retained')
+                    : dimensions && (item.source_width!==item.width || item.source_height!==item.height) ? tr('已缩小（历史记录）','Resized (historical record)')
+                    : dimensions ? tr('尺寸保持','Resolution retained') : tr('历史记录未提供尺寸','Dimensions not recorded');
+                const reasons={model_pixels:tr('模型输入总像素限制','Model input pixel limit'),model_edge:tr('模型输入边长限制','Model input edge limit'),model_file_bytes:tr('模型输入文件体积限制','Model input file limit'),format:tr('输入格式转换','Input format conversion'),orientation:tr('EXIF 方向校正','EXIF orientation correction')};
+                return `<div><span>${esc(tr('输入图','Input')+' '+(item.index+1)+' · '+action)}</span>
+                    ${dimensions?`<small>${esc(tr('原始','Original')+' '+item.source_width+' × '+item.source_height+' → '+tr('提交','Submitted')+' '+item.width+' × '+item.height)}${item.mime?' · '+esc(item.mime.replace('image/','').toUpperCase()):''}${item.alpha?' · Alpha':''}</small>`:''}
+                    ${item.reasons?.length?`<small>${item.reasons.map(reason=>esc(reasons[reason] || reason)).join(' · ')}</small>`:''}</div>`;
+            }).join('');
             const attempts=(data.attempts || []).map(item=>{
                 const usage=item.reported_usage || {};
                 const counts=Object.entries(usage).filter(([key])=>!['reported_cost','currency'].includes(key));
                 return `<div><span>子请求 ${item.index+1} · ${esc(label(item.status))}</span>
                     <small>${esc(item.provider || '')} · ${esc(item.model || '')}</small>
-                    <code>${esc(item.upstream_task_id || '未取得供应商任务 ID')}</code>
+                    <code>${esc(item.upstream_task_id ? '供应商任务 ID：'+item.upstream_task_id :
+                        data.type === 'online-image' && item.status === 'succeeded'
+                            ? '已返回图片；此回执未记录供应商异步任务 ID' : '未取得供应商任务 ID')}</code>
                     ${item.started_at?`<small>提交 ${esc(date(item.started_at))}${item.accepted_at?' · 受理 '+esc(date(item.accepted_at)):''}${item.finished_at?' · 结束 '+esc(date(item.finished_at)):''}</small>`:''}
-                    ${item.provider_request_id?`<code>供应商请求 ID：${esc(item.provider_request_id)}</code>`:''}
+                    ${item.provider_request_id?`<code>供应商请求追踪 ID：${esc(item.provider_request_id)}</code>`:''}
                     ${item.error?`<small>${esc(item.error)}</small>`:''}
                     ${counts.length?`<small>供应商报告用量：${counts.map(([key,value])=>`${esc(key)} ${esc(value)}`).join(' · ')}</small>`:''}
                     ${usage.reported_cost!==undefined?`<small>供应商报告费用 ${esc(usage.reported_cost)} ${esc(usage.currency || '（币种未提供）')}，尚非平台结算</small>`:''}</div>`;
@@ -107,6 +139,8 @@
             container.innerHTML=`<div class="generation-task-id">平台任务 ID：${esc(data.id)}</div>
                 ${data.queue_released?'<p class="generation-task-note">管理员已释放该任务占用名额，原任务记录仍保留。</p>':''}
                 <p class="generation-task-note">调用密钥：${data.call_source ? esc((data.call_source.scope === 'department' ? '部门专用' : '公司共享') + ' · ' + (data.call_source.source_name || '未命名来源')) : '未记录渠道密钥来源'}</p>
+                ${prepared?`<p class="generation-task-note">${esc(tr(`参考图 ${prepared.count} 张，原文件 ${(prepared.source_bytes/1048576).toFixed(2)} MiB → 提交副本 ${(prepared.prepared_bytes/1048576).toFixed(2)} MiB；原素材保留`,`References: ${prepared.count}; ${(prepared.source_bytes/1048576).toFixed(2)} MiB originals → ${(prepared.prepared_bytes/1048576).toFixed(2)} MiB submission copies; originals retained`))}</p>`:''}
+                ${referenceDetails?`<div class="generation-task-attempts generation-task-references">${referenceDetails}</div>`:''}
                 ${data.error?`<p class="generation-task-error">${esc(data.error)}</p>`:''}
                 <div class="generation-task-attempts">${attempts}</div>
                 <p class="generation-task-note">${esc(data.cost_note || '')}</p>
@@ -191,7 +225,7 @@
                 if(token!==epoch)return;
                 rows=append?[...rows,...data.items]:data.items;cursor=data.next_cursor;
                 notice.textContent=data.scan_limited?'已检索本批记录，可继续查看更早任务':'任务记录保存在服务器；查询不会重新生成';draw();
-                if(expanded && rows.some(row=>row.id===expanded))await detail(expanded);
+                if(expanded && (expanded===linkedTask || rows.some(row=>row.id===expanded)))await detail(expanded);
             }catch(error){if(token===epoch)notice.textContent=error.message;}
             finally{
                 loading=false;more.disabled=false;
@@ -208,12 +242,14 @@
         tabs.querySelectorAll('button').forEach(button=>button.onclick=()=>select(button.dataset.view));
         filters.forEach(filter=>filter.onchange=()=>{epoch++;expanded='';load();});
         pane.querySelector('[data-refresh]').onclick=()=>load();more.onclick=()=>load(true);
-        root.GenerationTaskCenter.openTasks=({kind=''}={})=>{
-            filters[0].value='';filters[1].value=kind;expanded='';
+        root.GenerationTaskCenter.openTasks=({kind='',taskId=''}={})=>{
+            filters[0].value='';filters[1].value=kind;expanded=linkedTask=taskId;
             if(modal.classList.contains('open'))select('tasks');
             else {openingView='tasks';modal.classList.add('open');}
         };
         new MutationObserver(()=>{if(!modal.classList.contains('open')){epoch++;stop();}else {select(openingView);openingView='logs';}}).observe(modal,{attributes:true,attributeFilter:['class']});
+        const reuseTask=canvasContext && new URLSearchParams(root.location.search).get('reuse_task');
+        if(reuseTask)root.GenerationTaskCenter.openTasks({kind:'canvas_image',taskId:reuseTask});
     }
     root.GenerationTaskCenter={attach};
 })(window);

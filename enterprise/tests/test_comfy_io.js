@@ -2,7 +2,8 @@
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),assert=require('node:assert/strict');
 const root=path.resolve(__dirname,'../..');
 const context=vm.createContext({structuredClone,URL,location:{href:'http://127.0.0.1/',origin:'http://127.0.0.1'},fetch:async()=>{throw new Error('unexpected fetch');}});
-for(const file of ['comfy-workflow-fields.js','comfy-outputs.js'])vm.runInContext(fs.readFileSync(path.join(root,'static/js',file),'utf8'),context);
+context.window=context;
+for(const file of ['comfy-workflow-fields.js','comfy-outputs.js','canvas-output-presentation.js'])vm.runInContext(fs.readFileSync(path.join(root,'static/js',file),'utf8'),context);
 const fields=context.ComfyWorkflowFields,outputs=context.ComfyOutputs;
 const plain=value=>JSON.parse(JSON.stringify(value));
 (async()=>{
@@ -37,7 +38,7 @@ const plain=value=>JSON.parse(JSON.stringify(value));
         return source.slice(start,end<0?undefined:end);
     };
     const sourceNode={id:'output',type:'output',images:[first,second],selectedResultId:first.result_id,selectedResult:first};
-    const readerContext=vm.createContext({ComfyOutputs:outputs,nodes:[sourceNode],connections:[{from:'output',to:'downstream'}]});
+    const readerContext=vm.createContext({ComfyOutputs:outputs,CanvasOutputPresentation:context.CanvasOutputPresentation,nodes:[sourceNode],connections:[{from:'output',to:'downstream'}]});
     vm.runInContext(extract('canvas.js','generatorSources'),readerContext);
     assert.equal(readerContext.generatorSources({id:'downstream'})[0].prompt,'first\nline');
     vm.runInContext(extract('canvas.js','outputUrlValue'),readerContext);

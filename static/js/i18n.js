@@ -1,5 +1,5 @@
 (function(){
-    const VERSION = '20261026.queue.1';
+    const VERSION = '20261126.video-compat';
     const scripts = [
         '/static/js/i18n-core.js',
         '/static/js/i18n/common.js',

@@ -79,6 +79,9 @@ def result_items(record, *, normalize_url=None):
 
 
 def describe_task(record, *, detail=False):
+    if record.get('type') == 'llm':
+        from enterprise.canvas_llm_tasks import recognition_view
+        record = recognition_view(record)
     state = task_state(record)
     comfy = record.get("comfy_receipt") or {}
     can_query = (can_reconcile_video(record) if record.get("type") == "video" else
@@ -93,8 +96,12 @@ def describe_task(record, *, detail=False):
             "created_at": record.get("created_at"), "updated_at": record.get("updated_at"),
             "provider": record.get("provider_id") or first.get("provider_id") or ("ComfyUI" if record.get("type") == "comfy" else ""),
             "model": record.get("model") or first.get("model") or "", "workflow": record.get("workflow_json") or "",
-            "output_count": len(items), "can_query": can_query,
+            "output_count": 0 if str(record.get('error_code', '')).startswith('IMAGE_TEXT_') else len(items), "can_query": can_query,
             "error": redact_text(record.get("error") or "")[:1200]}
+    if record.get("creation_title"):
+        data["creation_title"] = record["creation_title"]
+    if record.get("creation_settings"):
+        data["creation_settings"] = record["creation_settings"]
     if record.get('type') == 'comfy':
         from enterprise.canvas_comfy_recovery import public_comfy_task
         control = public_comfy_task(record)
@@ -108,6 +115,8 @@ def describe_task(record, *, detail=False):
         if state in {"succeeded", "failed", "partial", "cancelled"} and not recovery_candidate(record):
             data["auto_recovery"].update(status="complete", next_query_at=None, reason="")
     if detail:
+        if record.get('image_preparation'):
+            data['image_preparation'] = record['image_preparation']
         snapshot = (record.get('billing_context') or {}).get('snapshot')
         if snapshot:
             data['call_source'] = {key:snapshot.get(key) for key in (
