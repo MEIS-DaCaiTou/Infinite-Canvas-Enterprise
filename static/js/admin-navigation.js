@@ -2,7 +2,7 @@
 window.AdminNavigation = {
     group: 'members',
     titles: {users:['成员','管理企业成员及所属部门'],departments:['部门','管理部门及成员归属'],
-        projects:['资源归属','管理原有项目、画布与对话的归属'],canvases:['资源归属','管理原有项目、画布与对话的归属'],conversations:['资源归属','管理原有项目、画布与对话的归属'],
+        projects:['资源归属','管理原有项目、画布与对话的归属'],canvases:['资源归属','管理原有项目、画布与对话的归属'],conversations:['资源归属','管理原有项目、画布与对话的归属'],governance:['资源归属','认领历史未归属资产并执行离职成员批量交接'],
         credentials:['渠道密钥','管理公司共享与部门专用密钥'],features:['系统管理','管理平台权限与维护操作'],updates:['系统管理','管理平台权限与维护操作'],logs:['系统管理','查看成员账号的操作记录'],
         'comfy-queue':['算力与队列','管理 ComfyUI 算力、用户限额和工作流排队']},
     initialize(openTab) {

@@ -1553,11 +1553,32 @@ class RevalidatedHtmlStaticFiles(StaticFiles):
         return response
 
 
+from enterprise.media.resolver import CasFallbackStaticFiles
+
 app.mount("/static", RevalidatedHtmlStaticFiles(directory=STATIC_DIR), name="static")
 # External mutable roots are prepared by the explicit application capability
 # at startup.  Do not create them merely to satisfy an import-time mount.
-app.mount("/output", StaticFiles(directory=OUTPUT_DIR, check_dir=False), name="output")
-app.mount("/assets", StaticFiles(directory=ASSETS_DIR, check_dir=False), name="assets")
+# R1：统一薄装配双栈静态服务（CAS 优先 + 存量目录回落，硬拦截 /.blobs/，保留 Range/ETag/HEAD）
+app.mount(
+    "/output",
+    CasFallbackStaticFiles(
+        url_prefix="/output",
+        directory=OUTPUT_DIR,
+        upload_root_getter=lambda: Path(ASSETS_DIR).parent if Path(ASSETS_DIR).name.lower() == "assets" else _PATH_LAYOUT.UPLOAD_ROOT,
+        check_dir=False,
+    ),
+    name="output",
+)
+app.mount(
+    "/assets",
+    CasFallbackStaticFiles(
+        url_prefix="/assets",
+        directory=ASSETS_DIR,
+        upload_root_getter=lambda: Path(ASSETS_DIR).parent if Path(ASSETS_DIR).name.lower() == "assets" else _PATH_LAYOUT.UPLOAD_ROOT,
+        check_dir=False,
+    ),
+    name="assets",
+)
 
 # --- Pydantic 模型 ---
 
@@ -5964,32 +5985,10 @@ def output_path_for(filename, category="output"):
     return os.path.join(folder, filename)
 
 def output_file_from_url(url):
-    if isinstance(url, dict):
-        url = url.get("url", "")
-    if isinstance(url, str) and (url.startswith(('http://','https://','//'))):
-        # Resolve the complete local identity used by Gateway authorization,
-        # never a remote URL's basename. Relative references keep their contract.
-        from enterprise.interceptors import normalize_resource_url
-        url = normalize_resource_url(url)
-    if not url or not (url.startswith("/output/") or url.startswith("/assets/")):
-        return None
-    clean = urllib.parse.unquote(url.split("?", 1)[0]).replace("\\", "/")
-    if clean.startswith("/assets/"):
-        root = ASSETS_DIR
-        rel = clean[len("/assets/"):]
-    else:
-        root = OUTPUT_DIR
-        rel = clean[len("/output/"):]
-    rel = rel.lstrip("/")
-    if any(part in {".", ".."} for part in rel.split("/")):
-        return None
-    if not rel:
-        return None
-    path = os.path.abspath(os.path.join(root, rel))
-    output_root = os.path.abspath(root)
-    if os.path.commonpath([output_root, path]) != output_root or not os.path.exists(path):
-        return None
-    return path
+    """R2 统一双栈只读解析薄委托：优先查 Schema v6 CAS 逻辑表，未命中回落原目录并拦截 /.blobs/。"""
+    from enterprise.media.resolver import resolve_readable_file
+
+    return resolve_readable_file(url, assets_dir=ASSETS_DIR, output_dir=OUTPUT_DIR)
 
 def image_has_alpha(img: Image.Image) -> bool:
     if img.mode in ("RGBA", "LA"):
@@ -6171,6 +6170,11 @@ def local_media_file_by_basename(name: str):
         root_abs = os.path.abspath(root)
         if os.path.commonpath([root_abs, path]) == root_abs and os.path.isfile(path):
             return path
+    # 兼容仅存于 CAS 逻辑表的本地文件名查找
+    for sub in ("output", "input", "library"):
+        resolved = output_file_from_url(f"/assets/{sub}/{safe}")
+        if resolved and os.path.isfile(resolved):
+            return resolved
     return None
 
 def filename_from_media_url(url: str, fallback: str = "download.bin") -> str:
@@ -6239,7 +6243,7 @@ def normalize_local_image_path(value):
         return os.path.abspath(path)
     raise HTTPException(status_code=400, detail="只支持本机绝对图片路径")
 
-def import_local_image_file(path):
+def import_local_image_file(path, *, owner_user_id: str = ""):
     ext = os.path.splitext(path)[1].lower()
     if ext not in LOCAL_IMAGE_IMPORT_EXTS:
         raise HTTPException(status_code=400, detail="仅支持 PNG、JPG、JPEG、WEBP、GIF 图片")
@@ -6259,12 +6263,24 @@ def import_local_image_file(path):
     except Exception:
         raise HTTPException(status_code=400, detail="文件不是可识别的图片")
     filename = f"ai_ref_{uuid.uuid4().hex[:12]}{ext}"
-    dest = output_path_for(filename, "input")
+    logical_url = output_url_for(filename, "input")
+    from enterprise.media.ingest import ingest_media_file
+
     try:
-        shutil.copyfile(path, dest)
+        ingested = ingest_media_file(
+            path,
+            logical_url=logical_url,
+            ext=ext,
+            original_name=os.path.basename(path) or filename,
+            media_kind="image",
+            mime_type=content_type_for_path(path),
+            owner_user_id=owner_user_id,
+            source="api_ai_import_local_image",
+            assets_dir=ASSETS_DIR,
+        )
     except OSError:
         raise HTTPException(status_code=500, detail="导入本地图片失败")
-    return {"url": output_url_for(filename, "input"), "name": os.path.basename(path) or filename, "kind": "image"}
+    return {"url": ingested.logical_url, "name": os.path.basename(path) or filename, "kind": "image"}
 
 def default_asset_library():
     categories = [
@@ -7152,7 +7168,18 @@ def convert_output_to_jpg(url, quality=88):
     root, ext = os.path.splitext(path)
     if ext.lower() in [".jpg", ".jpeg"]:
         return url
-    jpg_path = f"{root}.jpg"
+    from enterprise.media.paths import is_path_inside_blobs
+
+    upload_root = Path(ASSETS_DIR).parent if Path(ASSETS_DIR).name.lower() == "assets" else _PATH_LAYOUT.UPLOAD_ROOT
+    if is_path_inside_blobs(path, upload_root):
+        # 严禁在不可变 .blobs/ 内生成派生文件或返回 /.blobs/ URL
+        conv_name = f"conv_{uuid.uuid4().hex[:12]}.jpg"
+        jpg_path = output_path_for(conv_name, "output")
+        os.makedirs(os.path.dirname(jpg_path), exist_ok=True)
+        converted_url = output_url_for(conv_name, "output")
+    else:
+        jpg_path = f"{root}.jpg"
+        converted_url = ""
     try:
         with Image.open(path) as img:
             if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
@@ -7162,6 +7189,8 @@ def convert_output_to_jpg(url, quality=88):
             else:
                 img = img.convert("RGB")
             img.save(jpg_path, "JPEG", quality=quality, optimize=True)
+        if converted_url:
+            return converted_url
         try:
             root = ASSETS_DIR if os.path.commonpath([os.path.abspath(ASSETS_DIR), os.path.abspath(jpg_path)]) == os.path.abspath(ASSETS_DIR) else OUTPUT_DIR
         except ValueError:
@@ -8978,29 +9007,15 @@ def runninghub_app_headers(json_body=True, use_wallet=False):
     return headers
 
 def runninghub_local_asset_path(url):
+    """R5 合并重复本地路径解析：统一薄委托给双栈 output_file_from_url。"""
     text = str(url or "").strip()
     if not text:
         return None
-    if text.startswith("/assets/input/") or text.startswith("/input/"):
-        clean = urllib.parse.unquote(text.split("?", 1)[0]).replace("\\", "/")
-        rel = clean[len("/assets/input/"):] if clean.startswith("/assets/input/") else clean[len("/input/"):]
-        root = OUTPUT_INPUT_DIR
-    elif text.startswith("/assets/output/"):
-        clean = urllib.parse.unquote(text.split("?", 1)[0]).replace("\\", "/")
-        rel = clean[len("/assets/output/"):]
-        root = OUTPUT_OUTPUT_DIR
-    elif text.startswith("/output/") or text.startswith("/assets/"):
-        return output_file_from_url(text)
-    else:
+    if text.startswith("/input/"):
+        text = "/assets" + text
+    if not text.startswith(("/assets/", "/output/")):
         return None
-    rel = rel.lstrip("/")
-    if not rel:
-        return None
-    path = os.path.abspath(os.path.join(root, rel))
-    root_abs = os.path.abspath(root)
-    if os.path.commonpath([root_abs, path]) != root_abs or not os.path.exists(path):
-        return None
-    return path
+    return output_file_from_url(text)
 
 def runninghub_output_ext(remote, content_type=""):
     tail = str(remote or "").split("?", 1)[0].split("#", 1)[0]
@@ -10518,6 +10533,15 @@ async def index():
 
 @app.get("/api/view")
 def view_image(filename: str, type: str = "input", subfolder: str = ""):
+    from enterprise.media.paths import has_unsafe_media_path_segment, is_forbidden_blob_url
+
+    if (
+        is_forbidden_blob_url(filename)
+        or is_forbidden_blob_url(subfolder)
+        or has_unsafe_media_path_segment(filename, check_query=False)
+        or (subfolder and has_unsafe_media_path_segment(subfolder, check_query=False))
+    ):
+        raise HTTPException(status_code=404, detail="Image not found on any available backend")
     # 先按原逻辑去各 ComfyUI 后端找
     for addr in COMFYUI_INSTANCES:
         try:
@@ -10528,14 +10552,13 @@ def view_image(filename: str, type: str = "input", subfolder: str = ""):
                 return Response(content=r.content, media_type=r.headers.get('Content-Type'))
         except Exception:
             continue
-    # 后端都拿不到时回退本地 assets/<input|output>/
-    # 适用场景：画布通过 /api/ai/upload 把参考图直接落到本地 assets/input/，
-    # 但 ComfyUI 的 input 可能因为重启/清理而丢失，导致 enhance/klein 等页面预览对比图 404
+    # 后端都拿不到时经双栈解析器回退本地 assets/<input|output>/（同时兼容 CAS 与存量目录）
     if not subfolder and type in ("input", "output"):
         safe_name = os.path.basename(filename or "")
         if safe_name:
-            local_path = output_path_for(safe_name, "input" if type == "input" else "output")
-            if os.path.isfile(local_path):
+            sub = "input" if type == "input" else "output"
+            local_path = output_file_from_url(f"/assets/{sub}/{safe_name}")
+            if local_path and os.path.isfile(local_path):
                 return FileResponse(local_path, media_type=content_type_for_path(local_path))
     raise HTTPException(status_code=404, detail="Image not found on any available backend")
 
@@ -10613,7 +10636,10 @@ async def upload_image(files: List[UploadFile] = File(...), workflow: str = "Z-I
     return {"files": uploaded}
 
 @app.post("/api/ai/upload")
-async def upload_ai_reference(files: List[UploadFile] = File(...)):
+async def upload_ai_reference(files: List[UploadFile] = File(...), request: Request = None):
+    from enterprise.media.ingest import ingest_media_bytes
+
+    owner_user_id = str(request.headers.get("x-enterprise-user-id") or "").strip() if request is not None else ""
     uploaded = []
     image_exts = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
     video_exts = {".mp4", ".webm", ".mov", ".m4v", ".flv"}
@@ -10650,10 +10676,19 @@ async def upload_ai_reference(files: List[UploadFile] = File(...)):
             if not ext:
                 ext = ".bin"
         filename = f"ai_ref_{uuid.uuid4().hex[:12]}{ext}"
-        path = output_path_for(filename, "input")
-        with open(path, "wb") as f:
-            f.write(content)
-        uploaded.append({"url": output_url_for(filename, "input"), "name": file.filename or filename, "kind": kind, "mime": content_type})
+        ingested = await asyncio.to_thread(
+            ingest_media_bytes,
+            content,
+            logical_url=output_url_for(filename, "input"),
+            ext=ext,
+            original_name=file.filename or filename,
+            media_kind=kind,
+            mime_type=content_type,
+            owner_user_id=owner_user_id,
+            source="api_ai_upload",
+            assets_dir=ASSETS_DIR,
+        )
+        uploaded.append({"url": ingested.logical_url, "name": file.filename or filename, "kind": kind, "mime": content_type})
     return {"files": uploaded}
 
 class Base64UploadRequest(BaseModel):
@@ -10677,9 +10712,12 @@ async def segment_image_foreground(payload: ImageSegmentationRequest):
         raise HTTPException(400, detail={'code': 'SEGMENTATION_IMAGE_INVALID', 'message': str(error)})
 
 @app.post("/api/ai/upload-base64")
-async def upload_ai_base64(payload: Base64UploadRequest):
-    """以 base64 JSON 方式上传字节到 assets/input，返回 /assets 地址。
+async def upload_ai_base64(payload: Base64UploadRequest, request: Request):
+    """以 base64 JSON 方式上传字节到逻辑 /assets/input（Schema v6 自动走 CAS 去重）。
     给不便用 multipart/FormData 的客户端（如 PS UXP 面板）用——UXP 的 fetch+FormData 经常发不出有效 multipart。"""
+    from enterprise.media.ingest import ingest_media_bytes
+
+    owner_user_id = str(request.headers.get("x-enterprise-user-id") or "").strip()
     raw = (payload.data or "").strip()
     ct = (payload.content_type or "").split(";", 1)[0].strip().lower()
     if raw.startswith("data:"):
@@ -10698,10 +10736,19 @@ async def upload_ai_base64(payload: Base64UploadRequest):
     if kind is None:
         kind, ext = "image", ".png"
     filename = f"ai_ref_{uuid.uuid4().hex[:12]}{ext}"
-    path = output_path_for(filename, "input")
-    with open(path, "wb") as f:
-        f.write(content)
-    return {"files": [{"url": output_url_for(filename, "input"), "name": payload.name or filename, "kind": kind}]}
+    ingested = await asyncio.to_thread(
+        ingest_media_bytes,
+        content,
+        logical_url=output_url_for(filename, "input"),
+        ext=ext,
+        original_name=payload.name or filename,
+        media_kind=kind,
+        mime_type=ct or "image/png",
+        owner_user_id=owner_user_id,
+        source="api_ai_upload_base64",
+        assets_dir=ASSETS_DIR,
+    )
+    return {"files": [{"url": ingested.logical_url, "name": payload.name or filename, "kind": kind}]}
 
 @app.post("/api/comfyui/upload-base64")
 async def upload_comfyui_base64(payload: Base64UploadRequest):
@@ -11339,7 +11386,17 @@ async def import_local_ai_reference(payload: LocalImageImportRequest, request: R
     requested = [p for p in requested if str(p or "").strip()][:20]
     if not requested:
         raise HTTPException(status_code=400, detail="没有可导入的本地图片")
-    return {"files": [import_local_image_file(normalize_local_image_path(path)) for path in requested]}
+    owner_user_id = str(request.headers.get("x-enterprise-user-id") or "").strip()
+    import inspect
+    accepts_owner = "owner_user_id" in inspect.signature(import_local_image_file).parameters
+    return {
+        "files": [
+            import_local_image_file(normalize_local_image_path(path), owner_user_id=owner_user_id)
+            if accepts_owner
+            else import_local_image_file(normalize_local_image_path(path))
+            for path in requested
+        ]
+    }
 
 @app.get("/api/runninghub/app-info")
 async def runninghub_app_info(webappId: str = ""):
@@ -14777,7 +14834,11 @@ async def upload_asset_library_workflows(
     return {"library": lib, "items": added}
 
 @app.post("/api/canvas-workflows/import")
-async def import_canvas_workflow(file: UploadFile = File(...)):
+async def import_canvas_workflow(file: UploadFile = File(...), request: Request = None):
+    from enterprise.media.ingest import ingest_media_stream
+    from enterprise.workflow_archive import MAX_EXPANDED, MAX_RESOURCE
+
+    owner_user_id = str(request.headers.get("x-enterprise-user-id") or "").strip() if request is not None else ""
     import_dir = None
     try:
         raw = await file.read(MAX_UPLOAD + 1)
@@ -14802,8 +14863,8 @@ async def import_canvas_workflow(file: UploadFile = File(...)):
                     if not isinstance(workflow, dict):
                         raise HTTPException(400, "压缩包工作流必须为JSON对象")
                     stamp = time.strftime("%Y%m%d-%H%M%S")
-                    import_dir = os.path.join(OUTPUT_INPUT_DIR, f"workflow_import_{stamp}_{uuid.uuid4().hex[:6]}")
-                    os.makedirs(import_dir, exist_ok=True)
+                    batch_subdir = f"workflow_import_{stamp}_{uuid.uuid4().hex[:6]}"
+                    import_dir = os.path.join(OUTPUT_INPUT_DIR, batch_subdir)
                     extracted = {}
                     expanded = 0
                     resources = workflow.get("resources") or []
@@ -14817,11 +14878,30 @@ async def import_canvas_workflow(file: UploadFile = File(...)):
                             continue
                         base = sanitize_export_filename(res.get("name") or os.path.basename(archive), os.path.basename(archive) or "resource.bin")
                         if archive not in extracted:
-                            target = os.path.join(import_dir, f"{uuid.uuid4().hex[:8]}_{base}")
-                            with zf.open(archive) as src, open(target, "xb") as dst:
-                                expanded = copy_resource(src, dst, expanded)
-                            rel = os.path.relpath(target, ASSETS_DIR).replace("\\", "/")
-                            extracted[archive] = f"/assets/{rel}"
+                            logical_rel = f"input/{batch_subdir}/{uuid.uuid4().hex[:8]}_{base}"
+                            logical_url = f"/assets/{logical_rel}"
+                            remaining = min(MAX_RESOURCE, max(0, MAX_EXPANDED - expanded))
+                            ext = os.path.splitext(base)[1].lower() or ".bin"
+                            with zf.open(archive) as src:
+                                try:
+                                    ingested = ingest_media_stream(
+                                        src,
+                                        logical_url=logical_url,
+                                        ext=ext,
+                                        original_name=base,
+                                        media_kind="video" if ext in {".mp4", ".webm", ".mov", ".m4v", ".avi", ".mkv"} else ("image" if ext in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"} else "file"),
+                                        mime_type=content_type_for_path(base),
+                                        owner_user_id=owner_user_id,
+                                        source="canvas_workflow_import",
+                                        max_bytes=remaining,
+                                        assets_dir=ASSETS_DIR,
+                                    )
+                                except ValueError as exc:
+                                    if str(exc) == "MEDIA_CAS_PAYLOAD_TOO_LARGE":
+                                        raise HTTPException(413, "工作流素材展开大小超限") from None
+                                    raise
+                            expanded += ingested.size_bytes
+                            extracted[archive] = ingested.logical_url
                         new_url = extracted[archive]
                         old_url = str(res.get("url") or "").strip()
                         if old_url:

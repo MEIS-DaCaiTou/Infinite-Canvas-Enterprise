@@ -32,6 +32,9 @@ _SENSITIVE_EVENT_TYPES = {
     "new_image",
     "asset_library_updated",
     "canvas_updated",
+    "prompt_library_updated",
+    "local_assets_updated",
+    "character_library_updated",
     "cloud_status",
     "history_updated",
     "task_updated",
@@ -345,11 +348,40 @@ def should_forward_ws_event(connection: EnterpriseWsConnection, message: Mapping
         if connection.is_admin:
             return True
         canvas_id = str(message.get("canvas_id") or "").strip()
-        return bool(canvas_id and edb.get_canvas_owner(canvas_id) == user_id)
+        if not canvas_id:
+            return False
+        if edb.get_canvas_owner(canvas_id) == user_id:
+            return True
+        try:
+            from enterprise.policies import workspace_scope as ws_scope
 
-    if event_type == "asset_library_updated":
+            if ws_scope.is_v5_ready():
+                actor = ws_scope.resolve_actor_context({"user_id": user_id, "is_admin": connection.is_admin})
+                meta = ws_scope.get_canvas_scope(canvas_id)
+                return ws_scope.can_read(actor, meta)
+        except Exception:
+            pass
+        return False
+
+    if event_type in {
+        "asset_library_updated",
+        "prompt_library_updated",
+        "local_assets_updated",
+        "character_library_updated",
+    }:
         if connection.is_admin:
             return True
+        event_scope = str(message.get("enterprise_scope") or "").strip().lower()
+        event_dept = str(message.get("enterprise_department_id") or "").strip()
+        if event_scope == "company":
+            return True
+        if event_scope == "department" and event_dept:
+            try:
+                from enterprise.policies import workspace_scope as ws_scope
+
+                return ws_scope.get_user_department_id(user_id) == event_dept
+            except Exception:
+                return False
         return str(message.get("enterprise_user_id") or "") == user_id
 
     if event_type == "new_image":
@@ -515,13 +547,98 @@ async def send_to_user(
     return sent
 
 
-async def broadcast_asset_library_updated(user: Mapping[str, Any], updated_at: Any = 0) -> int:
+async def broadcast_workspace_event(
+    event_type: str,
+    *,
+    user: Mapping[str, Any] | None = None,
+    scope: str = "personal",
+    department_id: str = "",
+    owner_user_id: str = "",
+    extra: Mapping[str, Any] | None = None,
+) -> int:
+    """按三层空间（personal / department / company）精准扇出工作区实时更新事件。"""
+    actor_uid = user_id_from_user(user)
+    target_owner = str(owner_user_id or actor_uid or "").strip()
+    norm_scope = str(scope or "personal").strip().lower() or "personal"
+    dept_id = str(department_id or "").strip() if norm_scope == "department" else ""
+    message: dict[str, Any] = {
+        "type": event_type,
+        "updated_at": int(time.time() * 1000),
+        "enterprise_synthetic": True,
+        "enterprise_user_id": target_owner,
+        "enterprise_scope": norm_scope,
+        "enterprise_department_id": dept_id,
+    }
+    if isinstance(extra, Mapping):
+        message.update(dict(extra))
+
+    dept_members: set[str] | None = None
+    owner_dept_id = ""
+    if norm_scope == "department" and dept_id:
+        try:
+            from enterprise.policies import workspace_scope as ws_scope
+
+            dept_members = ws_scope.list_department_member_ids(dept_id)
+        except Exception:
+            dept_members = set()
+    elif norm_scope == "personal" and target_owner:
+        try:
+            from enterprise.policies import workspace_scope as ws_scope
+
+            owner_dept_id = ws_scope.get_user_department_id(target_owner)
+        except Exception:
+            owner_dept_id = ""
+
+    sent = 0
+    for conn in active_connections():
+        allowed = False
+        if conn.is_admin:
+            allowed = True
+        elif norm_scope == "company":
+            allowed = True
+        elif norm_scope == "department":
+            allowed = bool(dept_members and conn.user_id in dept_members)
+        else:
+            if conn.user_id == target_owner:
+                allowed = True
+            elif owner_dept_id:
+                try:
+                    from enterprise.policies import workspace_scope as ws_scope
+
+                    c_actor = ws_scope.resolve_actor_context({"user_id": conn.user_id, "is_admin": False})
+                    allowed = bool(c_actor.is_dept_manager and c_actor.department_id == owner_dept_id)
+                except Exception:
+                    allowed = False
+        if allowed and await send_to_connection(conn, message):
+            sent += 1
+    return sent
+
+
+async def broadcast_asset_library_updated(
+    user: Mapping[str, Any],
+    updated_at: Any = 0,
+    *,
+    scope: str = "personal",
+    department_id: str = "",
+) -> int:
     user_id = user_id_from_user(user)
+    ts = int(float(updated_at or 0)) or int(time.time() * 1000)
+    if scope in {"department", "company"}:
+        return await broadcast_workspace_event(
+            "asset_library_updated",
+            user=user,
+            scope=scope,
+            department_id=department_id,
+            owner_user_id=user_id,
+            extra={"updated_at": ts},
+        )
     message = {
         "type": "asset_library_updated",
-        "updated_at": int(float(updated_at or 0)) or int(time.time() * 1000),
+        "updated_at": ts,
         "enterprise_synthetic": True,
         "enterprise_user_id": user_id,
+        "enterprise_scope": "personal",
+        "enterprise_department_id": "",
     }
     return await send_to_user(user_id, message, include_admin=True)
 

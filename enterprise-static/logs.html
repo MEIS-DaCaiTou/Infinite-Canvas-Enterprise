@@ -213,6 +213,12 @@
           <option value="settings_cli_status_checked">settings_cli_status_checked</option>
           <option value="settings_cli_help_viewed">settings_cli_help_viewed</option>
           <option value="settings_jimeng_accessed">settings_jimeng_accessed</option>
+          <option value="canvas_snapshot_cloned">canvas_snapshot_cloned（画布快照复制/归档）</option>
+          <option value="asset_promoted">asset_promoted（素材归档/沉淀）</option>
+          <option value="prompt_promoted">prompt_promoted（提示词归档/沉淀）</option>
+          <option value="character_promoted">character_promoted（角色复制/沉淀）</option>
+          <option value="admin_scope_assigned">admin_scope_assigned（管理员认领/分配归属）</option>
+          <option value="admin_user_assets_handover">admin_user_assets_handover（成员离职批量交接）</option>
         </select>
         <span class="filter-label">每页</span>
         <select id="pageSize" onchange="changePageSize()">
@@ -258,8 +264,8 @@
       if (!action) return 'badge-default';
       if (action === 'login') return 'badge-login';
       if (action.startsWith('login')) return 'badge-logout';
-      if (action.startsWith('canvas')) return 'badge-canvas';
-      if (action.startsWith('user') || action === 'role_changed') return 'badge-user';
+      if (action.startsWith('canvas') || action.endsWith('_promoted')) return 'badge-canvas';
+      if (action.startsWith('user') || action === 'role_changed' || action.startsWith('admin_')) return 'badge-user';
       if (action.includes('password')) return 'badge-password';
       return 'badge-default';
     }

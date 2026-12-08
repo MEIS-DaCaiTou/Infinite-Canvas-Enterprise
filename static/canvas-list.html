@@ -18,18 +18,22 @@
     </script>
     <script src="/static/vendor/js/tailwindcss-cdn.js?v=2026.07.5.1782696751"></script>
     <script src="/static/vendor/js/lucide.js?v=2026.07.5.1782696749"></script>
-    <script src="/static/js/theme.js?v=2026.07.5.1783117645"></script>
+    <script src="/static/js/theme.js?v=20261205.2"></script>
     <script src="/static/js/touch-mouse.js?v=2026.07.5.1783079819"></script>
     <script src="/static/js/i18n.js?v=20261025.1"></script>
     <link rel="stylesheet" href="/static/css/canvas-list.css?v=20261031.13">
+    <link rel="stylesheet" href="/static/css/workspace-scope-ui.css?v=20261207.2">
     <link rel="stylesheet" href="/static/css/theme.css?v=2026.07.5.1782696682">
   <link rel="stylesheet" href="/static/css/studio-select.css?v=20261103.8">
   <script src="/static/js/studio-select.js?v=20261103.8" defer></script>
+    <script src="/static/js/workspace-scope-ui.js?v=20261207.2"></script>
 </head>
 <body>
     <div id="workspace" class="workspace">
         <!-- LEFT: project sidebar -->
         <aside id="sidebar" class="ws-sidebar">
+            <div id="canvasScopeBar" style="padding:10px 10px 6px;"></div>
+            <div id="canvasOrgTree" hidden></div>
             <div class="ws-side-head">
                 <div class="ws-side-title">项目</div>
                 <button id="newProjectBtn" class="ws-side-add" type="button" title="新建项目" aria-label="新建项目">
@@ -60,7 +64,12 @@
                 </div>
                 <div class="ws-topbar-right">
                     <button id="pasteCanvasBtn" class="ws-paste-btn" type="button" title="粘贴到此项目" style="display:none"><i data-lucide="clipboard-paste" class="w-4 h-4"></i><span>粘贴到此项目</span></button>
-                    <button id="boardResetView" class="ws-icon-btn" type="button" title="重置视图" aria-label="重置视图"><i data-lucide="locate-fixed" class="w-4 h-4"></i></button>
+                    <div id="viewModeBar" class="ws-view-switch" role="group" aria-label="画布视图切换">
+                        <button type="button" class="ws-view-btn active" data-mode="gallery" title="画廊视图" aria-label="画廊视图"><i data-lucide="layout-grid" class="w-4 h-4"></i></button>
+                        <button type="button" class="ws-view-btn" data-mode="board" title="自由白板" aria-label="自由白板"><i data-lucide="workflow" class="w-4 h-4"></i></button>
+                        <button type="button" class="ws-view-btn" data-mode="list" title="明细列表" aria-label="明细列表"><i data-lucide="list" class="w-4 h-4"></i></button>
+                    </div>
+                    <button id="boardResetView" class="ws-icon-btn" type="button" title="重置视图" aria-label="重置视图" style="display:none"><i data-lucide="locate-fixed" class="w-4 h-4"></i></button>
                     <button id="boardRefresh" class="ws-icon-btn" type="button" title="刷新" aria-label="刷新"><i data-lucide="refresh-cw" class="w-4 h-4"></i></button>
                     <button id="newCanvasBtn" class="ws-primary-btn" type="button"><i data-lucide="plus" class="w-4 h-4"></i><span>新建画布</span></button>
                 </div>
@@ -69,6 +78,7 @@
             <!-- Board (pan/zoom) -->
             <div id="board" class="ws-board">
                 <div id="boardWorld" class="ws-board-world"></div>
+                <div id="canvasListView" class="ws-list-view-wrap" hidden></div>
                 <div id="boardLoadState" class="ws-load-state" role="status" aria-live="polite">
                     <span id="boardLoadMessage">正在加载项目与画布…</span>
                     <button id="boardLoadRetry" class="ws-mini-btn" type="button" hidden>重试</button>
@@ -96,6 +106,6 @@
             <div id="boardStatus" class="ws-status"></div>
         </main>
     </div>
-    <script src="/static/js/canvas-list.js?v=20261113.2"></script>
+    <script src="/static/js/canvas-list.js?v=20261207.5"></script>
 </body>
 </html>

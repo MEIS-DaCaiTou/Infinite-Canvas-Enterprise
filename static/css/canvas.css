@@ -203,6 +203,10 @@ body.canvas-board-pan * { cursor:grabbing !important; user-select:none !importan
 .links { position:absolute; inset:0; width:6000px; height:4000px; overflow:visible; pointer-events:none; z-index:1; }
 .link { stroke:var(--faint); stroke-width:2.5; fill:none; opacity:.82; pointer-events:none; }
 .link.link-active { stroke:var(--strong); opacity:1; }
+.link.link-ro-upstream { stroke:#3b82f6; stroke-width:2.8; opacity:1; filter:drop-shadow(0 0 5px rgba(59,130,246,.32)); }
+.link.link-ro-downstream { stroke:#38bdf8; stroke-width:2.1; stroke-dasharray:6 4; opacity:.88; }
+.link.link-ro-dim { opacity:.26; }
+.node.ro-upstream-source { box-shadow:0 0 0 2px rgba(59,130,246,.52), 0 16px 42px var(--shadow); }
 .link.temp { stroke:var(--strong); stroke-dasharray:6 6; }
 .link.knife-trail { stroke:#ef4444; stroke-width:2.4; stroke-dasharray:7 6; opacity:.88; filter:drop-shadow(0 0 6px rgba(239,68,68,.35)); }
 .link-hit { stroke:transparent; stroke-width:18; fill:none; pointer-events:stroke; }

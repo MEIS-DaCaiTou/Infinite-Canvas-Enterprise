@@ -1,5 +1,132 @@
 # 产品集成修复：供应商图像适配、个人模型与企业入口
 
+<a id="pr220-review-20261208"></a>
+## 2026-12-08 PR #220 源码复核、角色撤下与提示词恢复修复
+
+审查身份为 PR #220，Base `e28c0745dbde5c52803f9c4e312898f6e72b3833`，原 Head `6c40f90112f8879e4920781ffa4e2f8fb09b04a0`，目标分支 `feat/media-cas-v6-phase1`。该分支保留 #219 的累计营销与视频增量，本轮未合并 main、未发布、未部署、未执行收费模型或真实数据迁移。源码与检查在独立 Git 工作区执行，原开发目录的未提交资料保留。
+
+### 复核结论与修复范围
+
+- 原三项 v6 修复通过本机核心测试：Windows 尾点／空格、ADS、编码及真实路径别名阻断；同内容不同后缀并发只保留一份物理块、独立逻辑地址与授权；相对、回环、合规内网绝对地址及旧资源调用兼容。静态分段读取与原媒体转换边界保留。
+- v1–v4 迁移源码未变，v5 迁移与已审 `5098fb3` 一致；六处正式安装／升级／构建入口统一使用追加 v6 的注册表。合成旧库连续升级和失败恢复测试通过，不要求先安装 v5 业务中间版本。
+- 修复 `Characters.promote` 对已撤下角色仍允许新复制的问题：先核源记录未归档及当前媒体可读，再创建目标副本和授权。新增部门／公司撤下回归，确认既有个人副本继续可读，主动删除后不能借旧公共编号重新取得授权，失败不新增目标记录；另覆盖源记录仍在但媒体已撤权的拒绝路径。
+- 同步修复工作区画布克隆对 `deleted_at` 源文件的状态校验；两类公共范围的回收站画布拒绝新建副本，已保存个人快照内容与访问保持。
+- 修复智能画布提示词的存储 HTML 恢复：在惰性模板中解析，只保留安全文字、换行和由既有渲染器重建的合法媒体引用；只读回放、普通草稿及节点草稿统一使用，保留引用属性。新增语义回归，并将原 `test_canvas_readonly_mode.js` 接入 `test_character_frontend_suite.py`，保持现有 CI 作业和运行依赖。
+- 清除智能画布移动项目回调中对只读常量的无效赋值，继续使用已更新的 `canvas.project` 返回目标项目；同步前端缓存键。
+
+### 验证范围与限制
+
+本机使用项目固定 CPython 3.14.6、原锁定应用依赖及独立测试工具。原候选的 v5 工作区／安装及 v6 第一阶段三个模块 **27 项通过**；资源、引用、权限、图层和文字六模块 **129 项通过**；四个旧数据／发行／运行时兼容模块另 **32 项通过**。角色修复后的工作区、角色及媒体三模块 **59 项通过**，随后新增的现时媒体授权用例单独通过。计数范围存在重叠，不累加成一轮全量企业套件。最初一次核心测试因临时父目录缺失发生 27 项准备错误，创建自有临时父目录后原样复跑通过；撤下回归在修复前两项失败、修复后通过，保留原始记录。
+
+原 `6c40f90` 的远端 Enterprise #298 为 **2811 通过、53 跳过、3 失败、7 准备错误，另 12 subtests 通过**。逐项处理：上传入口恢复 `files` 首参并将 `Request` 置为可选注入；旧共享画布资源扫描遇到非法本地引用显式拒绝，避免新规范化器丢弃引用后复制反而成功；v6 测试夹具在首次导入 main 前显式安装并在结束后恢复自有进程根；CAS 写入和现有数据库连接登记至原 W13／W18 审计边界，重算固定调用清单摘要，不取消扫描或断言。上述旧失败、工作区新回归及现有前端入口组合 **65 项通过**。
+
+按原排序先路径根、再 v6 的独立复验为 **67 通过、3 跳过、零错误**；写入审计及其失效保护检查 **7 项通过**，549 个站点全部登记，未知写入／摘要漂移仍拒绝。文档契约 **17 项通过**，登记检查为 156 文档／882 本地链接／零错误；固定开发运行时检查通过。
+
+Browser plugin 未提供，使用现有 Playwright／Microsoft Edge 在 1280×800 的离线合成页面验证三个提示词恢复入口；活动标记不进入编辑器，正常文字、换行、媒体逻辑引用及 `asset_uris` 保留，页面错误为零。仅验证真实 DOM 与目标提示词交互，未启动产品服务或取得整套应用浏览器验收；证据在本机授权产物目录 `p220/prompt-browser.json` 与同名截图。
+
+远端 CI 以本轮修复后 PR 最新提交的实际运行结果为准，本段不预记未完成的运行。安全插件报告初始化返回 9009，本轮没有生成插件托管扫描报告；结论来自源码、隔离测试和实际 CI 回读。正式发行安装包、真实脱敏 11.3 数据副本及整套应用浏览器验收未在本轮执行；v6 第二阶段与约 4.83GB 大包仍未开始。源码复核不替代这些交付验收。
+
+下一顺序：完成 PR 最新 Head 检查回读；按 #219 → #220 处理依赖和最终 main 差量，负责人决定是否合并；后续按原路线推进第二阶段及实际发行验收。营销业务队列沿用原顺序。本地开发为隔离修复；GitHub 为 #220 分支；正式版仍为 2026.11.3；生产本轮未操作。
+
+<a id="media-cas-v6-phase1-fixes-r2-20261208"></a>
+## 2026-12-08 Schema v6 第一阶段复核三项修复与 Python 3.14.6 扩面回归
+
+**状态：三层空间 v5 仍记为「部分可用」；Schema v6 第一阶段记为「部分可用」（三项复核缺陷与两处既有单测兼容均已修复并完成 Python `3.14.6` 515 项扩面验证，待 Codex 复核）；Schema v6 第二阶段记为「未开始」。** 本轮未推送 GitHub、未合并 `main`、未改动 `VERSION`（`2026.11.3`）、未发布正式版、未触碰生产数据、0 付费模型调用、0 自动物理删除媒体。
+
+**一、三项复核缺陷与兼容修复清单（基于 `feat/media-cas-v6-phase1` @ `53ba109`）。**
+1. **Windows 媒体路径与文件名别名全链路加固**：
+   - `enterprise/media/paths.py`：引入迭代 URL 解码（上限 5 轮未收敛直接拒收）、单段安全检查（拦截目录穿越 `..`/`.`、反斜杠、控制字符、NTFS ADS 冒号 `:`、Windows 尾部点 `.` 与尾部空格、保留设备名、`/assets/` 与 `/output/` 及二级规范目录前缀大小写别名）；移除路径安全判定与 `/api/view` 解析前的 `.strip()`，避免末尾空格被静默裁剪；`is_forbidden_blob_url` 逐轮剥离 `:stream`、空白与尾部点后比对 `.blobs`；外部公网 URL 不受本地 ADS 规则误杀。
+   - `enterprise/media/resolver.py`：`_resolve_legacy_file` 在 `safe_join_under` 后显式校验 `is_path_inside_blobs` 并通过 `Path.resolve(strict=True)` 核对真实落盘段名与请求段名一致（受保护目录要求精确一致，公开 `/assets/images/` 要求小写一致），彻底阻断 Windows 8.3 短文件名别名（如实机 NTFS 卷上的 `BLOBS~1` 与长文件名短名）及符号链接跳转；`CasFallbackStaticFiles.get_response` 在 Starlette `get_path` 归一化前先校验原始 ASGI `raw_path`/`path`，并兼容 Windows 路径分隔符还原。
+   - `enterprise/route_policy.py`、`enterprise/gateway.py`、`enterprise/interceptors.py`、`main.py`：静态与受保护路径白名单、网关入口、前置拦截与 `/api/view` 统一接入别名校验；`interceptors._resource_urls_from_request` 与 `can_access_resource` 对 `/assets/` 下非公开白名单子目录实施统一 Fail-Closed 拦截（包括未登记子目录及 8.3 短名路径），媒体代理参数同步覆盖 `/api/image-jpeg`。
+2. **同内容不同扩展名并发去重修复**：
+   - `enterprise/media/drivers.py`：将 `_PUBLISH_LOCKS` 升级为可重入锁并导出 `stripe_lock(sha256_hex)`，新增 `LocalCasDriver.find_existing_blob_by_sha256` 扫描同 SHA-256 已有任意后缀不可变物理块并在 `publish_staged` 内优先复用。
+   - `enterprise/media/ingest.py`：保持 `stage_stream` 锁外并发流式写盘与算哈希，并将 `SELECT media_blobs → publish_staged → INSERT media_blobs / media_logical_refs / user_resource_map → COMMIT` 完整放入 `stripe_lock(sha256_hex)` 与 SQLite `BEGIN IMMEDIATE` 事务中，彻底消除 `.png`/`.jpg`/`.jpeg`/`.webp`/`.bin` 同内容并发上传落出孤立物理文件的竞态，同时覆盖磁盘已有同哈希物理块但数据库尚未登记的崩溃恢复复用。
+3. **内网／本机绝对媒体地址兼容与既有单测签名恢复**：
+   - `enterprise/media/paths.py` & `enterprise/interceptors.py`：统一下沉 `is_local_resource_host` 与 `is_local_absolute_url`，恢复对本机回环、本机主机名／网卡 IP、RFC1918 内网私有网段（`10/8`、`172.16/12`、`192.168/16`）、链路本地地址（`169.254/16`）以及协议相对地址（`//host[:port]/...`）的完整支持，端口严格限制为 `None` 或 `{GATEWAY_PORT, UPSTREAM_PORT}`，并拒绝非 HTTP(S) 协议、公网地址与非同服务端口；`interceptors.normalize_resource_url` 统一委托共享模块实现。
+   - `main.py`、`enterprise/media/ingest.py`、`enterprise/media/resolver.py`：恢复 `import_canvas_workflow(file: UploadFile = File(...), request: Request = None)` 首参签名并在内部直接按后缀判断媒体类型（实测 FastAPI HTTP POST 仍自动注入真实 `Request` 并写入 `owner_user_id`）；`import_local_ai_reference` 通过 `inspect.signature` 兼容单参测试回调；`ingest.py` 与 `resolver.py` 仅当 `eff_upload_root` 等于当前全局 `edb.PATH_ROOTS.UPLOAD_ROOT` 时自动连接全局 `DB_PATH`，保证独立临时目录单测零跨库污染。
+
+**二、定向补测（C4–C6）与 Python `3.14.6` 扩面回归汇总（`515` 通过 / `0` 失败 / `4` 跳过）。**
+- `tools/check_development_runtime.py`：`Release-aligned development runtime: OK`；`tools/check_docs.py`：`ok: true`（0 错误）。
+- `enterprise/tests/test_media_cas_v6_phase1.py`（**12/12 通过**）+ `enterprise/tests/test_convergence_resources.py`（**26/26 通过**）= **`38/38` 通过**：
+  - **C4**：覆盖 `.blobs` 与私有存量素材的尾部点、尾部空格、URL 编码空格／点、NTFS ADS `::$DATA`、三层编码、目录前缀大小写变体、文件名大小写变体及本机 NTFS 卷真实 Windows 8.3 短名（`BLOBS~1` 与长文件短名），横跨 `route_policy`、`gateway.app`、`interceptors`（含 `can_access_resource` 与 `_pre_process_sync`）、`output_file_from_url`、`CasFallbackStaticFiles` 及 `/api/view`、`/api/media-preview`、`/api/image-jpeg`、`/api/download-output` 全部阻断为 `False` / `None` / `404`；同时确认含中文与中间空格的正常文件名返回 `200`，外链 CDN 含冒号 URL 零误杀。
+  - **C5**：10 线程屏障同步以 `.png`/`.jpg`/`.jpeg`/`.webp`/`.bin` 并发入库同一 1 MiB 负载，验证 0 异常、0 `.part` 残留、`.blobs/` 物理文件精确 1 份、`media_blobs` 精确 1 行、`media_logical_refs` 精确 10 行、全部逻辑引用共享唯一 `storage_key`，且验证崩溃后磁盘遗留 `.png` 物理块被后续 `.jpg` 入库直接复用。
+  - **C6**：覆盖 `192.168.140.80:8000`、`10.20.30.40:3001`、`https://172.16.8.9`、`169.254.10.20:8000`、协议相对地址 `//192.168.140.80:8000/...`、本机主机名及 `/api/view`、`/api/media-preview`、`/api/image-jpeg`、`/api/download-output` 代理形式均正确解析到 CAS 与旧目录物理文件且鉴权一致，同时拒绝公网域名／IP、非同服务端口、缺规范目录前缀、非 HTTP(S) 协议及夹带别名的内网 URL。
+- 关联全量回归全部 0 失败：运行时与文档 `22/22`、三层空间与角色隔离 `49/49`、全新安装／`v4→v5→v6` 升级与故障恢复 `201/201`（1 跳过，含 `test_install_database_preparation.py` 与 `test_install_department_upgrade.py`）、网关安全与 PR #219 兼容 `109/109`（含 `test_sec_1b1_role_auth.py`、`test_sec_1f0_security_audit.py`、`test_proxy_transport.py`）、上传／历史／素材隔离与路径审计 `96/96`（3 跳过，含 `test_history_isolation.py`、`test_task_history_isolation.py`、`test_feature_flags.py`）。
+
+<a id="media-cas-v6-phase1-and-v5-qa-20261208"></a>
+## 2026-12-08 v5 合流隔离页面验收与 Schema v6 第一阶段（上传去重、旧素材双栈兼容、升级恢复）实现
+
+**状态：三层空间 v5 记为「部分可用」（本地合流基线 `feat/integrate-workspace-v5-pr219` @ `5098fb3` 隔离页面复验全绿）；Schema v6 第一阶段记为「部分可用」（本地分支 `feat/media-cas-v6-phase1` 实现与双端验收通过，待复核），第二阶段（大包流式迁移与中断恢复）记为「未开始」。** 本轮未推送 GitHub、未合并 `main`、未提升 `VERSION`（`2026.11.3`）、未发布正式版、未操作生产数据、0 付费模型调用、0 自动物理删除媒体。
+
+**一、v5 合流核对与隔离页面复验（`feat/integrate-workspace-v5-pr219` @ `5098fb3`）。**
+- 核对相对 `e28c074` 全部改动文件清单与合并历史，确认 0 冲突标记、完整保留 Codex PR #219 营销／图层／视频能力。
+- 在隔离 CPython `3.14.6` 实例（`127.0.0.1:8012` / 上游 `3012`）实操验收：① `deptmgr` 清空并重复清空与正文共图的部门公共画布封面、切回正文图再清空均 HTTP `200`；② `member_b` 只读打开部门公共智能画布（0 `PUT`），两张正文图片（蓝／绿）均以 HTTP `200` 完整渲染，外部封面拒绝（HTTP `404`）；③ `sysadmin` 清空公司公共画布封面后跨部门成员 `member_c` 仍正常查看公司正文图（HTTP `200`）且设计部图片返回 `404`；④ 核对隔离库最终态三张正文图 `ref_count` 均为 `1`，全程 0 控制台异常。
+
+**二、Schema v6 第一阶段核心实现（基于 `5098fb3` 切出分支 `feat/media-cas-v6-phase1`）。**
+1. **连续版本化迁移与 6 处注册表统一对齐**：新建 `enterprise/migrations/media_cas_v6.py`（`ice_media_cas_v6`，`5 → 6`，创建 `media_blobs`、`media_logical_refs`、`archive_import_sessions` 及 7 个索引，内嵌 v2.2 表级 `CHECK (NOT (status IN ('finalizing', 'completed') AND cancel_requested_at IS NOT NULL))`；绝不修改 `v1..v5` 校验和），同步对齐 `enterprise/fresh_install.py`、`enterprise/ops/update/mvp.py`、`enterprise/install_upgrade.py`、`enterprise/release/release_builder_v2.py`、`tools/build_release_manifest_v2.py` 与 `tools/check_development_runtime.py`。
+2. **独立共享媒体核心包 `enterprise/media/`**：
+   - `paths.py`：统一逻辑 URL 规范化、目录穿越与 Windows 设备名拦截、单／二次编码 `/.blobs/` 硬拦截与 `.blobs` 路径判定；
+   - `drivers.py`：`BlobStorageDriver` 协议与 `LocalCasDriver`（不可变 `UPLOAD_ROOT/assets/.blobs/h01/h23/<sha256><ext>`，流式 `.blobs/.tmp/*.part` 算 SHA-256 + `fsync` + 按哈希分片锁 + Windows NTFS 创建型 `os.link` 原子发布，`finally` 零 `.part` 残留）；
+   - `resolver.py`：双栈只读解析（`media_logical_refs JOIN media_blobs` 优先，支持软删但保留有效 `resource_scope_grants` 副本可读，未命中安全回落既有目录，未升 v6 绝不静默建表）+ `CasFallbackStaticFiles`（保留 `Range 206`/`HEAD`/`ETag`）；
+   - `ingest.py`：流式去重入库（单 `BEGIN IMMEDIATE` 事务写 `media_blobs` + `media_logical_refs` + 兼容写 `user_resource_map`，未升 v6 平滑回落传统写盘）+ 逻辑软删除／恢复（0 物理删除）。
+3. **薄装配全量读入口（R1–R9）与上传／导入去重（W1/W2）及权限联动**：
+   - `main.py`：`/assets` 与 `/output` 改挂 `CasFallbackStaticFiles`；`output_file_from_url`、`runninghub_local_asset_path`、`local_media_file_by_basename`、`/api/view` 全部薄委托双栈解析（带动 `/api/media-preview` 同 Blob 共享缩略图缓存、`/api/image-jpeg`、`/api/download-output`、`/api/canvas-assets/check|download`、推理参考编码与 `VideoReferencePreparation` 全部兼容 CAS）；`convert_output_to_jpg` 禁止向 `.blobs/` 写入派生文件；`/api/ai/upload`、`/api/ai/upload-base64`、`/api/ai/import-local-image` 与 `/api/canvas-workflows/import` 接入 CAS 去重；AI 生成产物与可变目录 `assets/uploads/`、`assets/library/` 维持原有独立落盘。
+   - `enterprise/gateway.py`、`enterprise/interceptors.py`、`enterprise/policies/workspace_scope.py`、`enterprise/workspace_api.py`：三重硬阻断 `/.blobs/`（含管理员与编码变体）；`can_access_resource` 优先识别 `media_logical_refs` 独立生命周期并与 v5 `has_explicit_resource_grant` 协同；`admin_handover_user` 同步交接 `media_logical_refs`。
+
+**三、Python `3.14.6` 回归（452 项通过／0 失败）与 v6 隔离页面实测。**
+- `tools/check_development_runtime.py`：`Release-aligned development runtime: OK`；`tools/check_docs.py`：`ok: true`（0 错误）。
+- `enterprise/tests/test_media_cas_v6_phase1.py`（**9/9 通过**）：全项验证 A1–A4（全新 v6 安装、`v4→v5→v6` 连续升级、`v5→v6` 升级同 `schema_sha256`、未预置拒绝、普通启动零改表、迁移／启动／健康检查失败恢复 v4）、B1–B2（R1–R9 双栈含 `Range 206`、共享缩略图缓存、防写 `.blobs/` 与可变目录安全）、C1–C3（上传与工作流导入 6 次同图仅 1 物理块、多租户隔离、软删与恢复、v5+v6 个人副本联合留存、网关三重拦 `/.blobs/`、Windows NTFS 10 并发上传同 2 MiB 文件 0 `PermissionError`／0 `.part` 残留）。
+- 关联全量回归：**452 通过 / 0 失败 / 3 跳过**（运行与文档 22、三层空间与角色 49、安装升级恢复 175、网关与 PR #219 兼容 102、上传／素材隔离与路径写入审计 95 + 新增 v6 第一阶段 9）。
+- **隔离浏览器实测（`127.0.0.1:8013`，由 `11.3 v4` 连续升至 `v6`）**：`member_a` 打开 `11.3` 旧画布渲染存量旧图 HTTP `200`；`member_a` 与 `member_b` 先后通过真实页面上传完全相同的 PNG，分别生成独立 `logical_url`（`ai_ref_23636aa38bf6.png` 与 `ai_ref_661209ef6d44.png`）且均 HTTP `200` 渲染；`member_b` 访问 `member_a` 的地址被拒（HTTP `404`）；`sysadmin` 直访 `/assets/.blobs/...` 与 `/assets/%2eblobs/...` 均被拒（HTTP `404`）；实查隔离库与磁盘：`media_blobs` 精确 1 行、`media_logical_refs` 精确 2 行、`.blobs/` 精确 1 个物理文件（499 B）、`.tmp/` 0 残留、`assets/input/` 0 重复落盘，全程 0 控制台异常。
+
+<a id="workspace-v5-cover-sync-and-v6-v22-20261208"></a>
+## 2026-12-08 三层空间 v5 封面共图授权回归窄范围修复与 v6 设计 v2.2 修订
+
+**状态：三层空间 v5 记为「部分可用」；v6 记为「未开始」。** 本轮仅在本地集成分支 `feat/integrate-workspace-v5-pr219`（基于 `46932ad`）针对 Codex 本机复验指出的两项具体问题做窄范围修复、复验并打包交回，未推送 GitHub、未合并 `main`、未改动 `VERSION`（`2026.11.3`）、未发布正式版、未触碰生产数据、未触发付费模型调用。
+
+1. **问题 1（公共画布正文图同时用作封面，清空封面误撤正文图访问权）**：
+   - **根因**：`e314524` 中 `enterprise/workspace_api.py` 的 `set_canvas_cover` 仅以 `{old_cover_url}` 与 `{cover_url}` 做差量回收，未聚合整张画布正文仍有效的媒体引用；当正文图片同时被设为 `enterprise_cover_url` 并公开后，公开克隆按集合去重仅授予 `ref_count=1`，随后清空或替换封面会将该图片误判为移除并把 `ref_count` 减至 `0`，导致同部门／全公司成员看到裂图。
+   - **窄范围修复**：在 `enterprise/workspace_api.py` 统一新增 `_extract_canvas_media_urls(doc)`（委托 `enterprise.interceptors._extract_local_resource_urls` 做查询串、URL 编码与 Comfy 文件字段规范化，并排除 `logs`、`active_tasks`、`pending_tasks` 瞬态键）；`clone_canvas_snapshot` 与 `set_canvas_cover` 统一使用整张画布有效引用集合，`set_canvas_cover` 在 `document_lock` 内计算修改封面**前后整张画布**的媒体集合并调用 `ws_scope.sync_resource_scope_diff`。
+   - **先红后绿验证**：在 `enterprise/tests/test_workspace_scope_v5.py` 新增 `test_public_canvas_cover_changes_sync_whole_canvas_media_grants`，改前在 Python `3.14.6` 下精确复现失败（`AssertionError: assert 0 == 1`，清空共图封面后 `ref_count` 被误减至 `0`）；改后全部场景通过——涵盖部门与公司公共画布共图清封面、query 变体共图、smart-group `runs` 产物共图、替换外部封面（正文→Z→重复 Z→W→回正文→外链）、叠加第二公共对象后重复清空幂等性、瞬态 `logs` 不误保旧封面、物理文件完好保留。
+2. **问题 2（v6 设计 v2.2：明确「画布已写入后」取消规则并持久化取消意图）**：
+   - 在架构设计文档（v2.2，§3.2、§3.2.1、§3.3 DDL、§5.3、§5.3.1、§6 E4）引入持久化不可逆提交屏障状态 **`finalizing`** 与独立取消意图列 **`cancel_requested_at` / `cancel_requested_by`**，并加表级 `CHECK (NOT (status IN ('finalizing', 'completed') AND cancel_requested_at IS NOT NULL))`；
+   - 写画布 JSON 前须在 `BEGIN IMMEDIATE` 原子完成 `committing → finalizing`（条件 `cancel_requested_at IS NULL`），并移除原 v2.1 中“写完画布后、提交 SQLite 前再响应取消”的矛盾检查点；
+   - 跨过 `finalizing` 屏障（含画布正在写盘与已写入、尚未标 `completed` 窗口）后，`DELETE` 取消一律返回 `409`（`ARCHIVE_IMPORT_FINALIZING_NON_CANCELLABLE` 或 `ARCHIVE_IMPORT_ALREADY_COMPLETED`），绝不先报告取消、重启后又完成；
+   - 崩溃重启扫描严禁把 `cancelling` 覆写为 `interrupted` 丢意图：`cancelling`（`cancel_requested_at IS NOT NULL`）直接清暂存并收敛为 `aborted`；仅 `finalizing`（`cancel_requested_at IS NULL`）且固定路径画布已原子落盘时走 Finalize-Only 收敛 `completed`（若崩溃在 `os.replace` 前则降级 `interrupted` 允许重试或取消）。
+3. **Python `3.14.6` 复验汇总**：
+   - `tools/check_development_runtime.py`：`Release-aligned development runtime: OK`；
+   - `tools/check_docs.py`：`ok: true`（0 错误）；
+   - v6 v2.2 `archive_import_sessions` DDL 内存 SQLite 校验：表级 `CHECK` 约束成功拦截携带 `cancel_requested_at` 的会话向 `finalizing` / `completed` 跃迁；
+   - 四批共 **348/348 项 Python `3.14.6` 测试全部通过（0 失败）**：运行时与文档 `22/22`、三层空间与角色隔离 `49/49`（含新增共图清封面综合测试）、安装升级与恢复 `175/175`、网关边界与 PR #219 兼容 `102/102`。
+
+<a id="workspace-v5-codex-review-fixes-20261207"></a>
+## 2026-12-07 三层空间 v5 复核修复、正式安装升级接线、隔离浏览器验收与 v6 设计修订
+
+**状态：三层空间 v5 记为「部分可用」（隔离自动化、Python 3.14.6 复验与隔离浏览器验收已通过，待 Codex 源码包复核及后续合并／正式包验证）；v6 记为「未开始」。**
+
+**工作基线与范围。** 开工基线确认在集成分支 `feat/integrate-workspace-v5-pr219` 的 `bf30f607d229afe84b9656da40dd8163d8b4900f`（已合入 Codex `e28c074` 全部营销、图层与视频能力；`main` 仍为 `d821098`，`VERSION` 保持 `2026.11.3`，本地合流不代表 GitHub PR #219 已合并）。本轮未推送远端、未合并 `main`、未发布正式版、未触碰生产数据、未自动物理删文件、未触发任何收费模型调用。
+
+**一、四项已复现问题（先补失败复现测试，再修复并通过回归）。**
+1. **个人角色副本独立留存**：复现 `test_personal_character_copy_retains_independent_media_access_after_source_revoked_or_author_changed` 改前失败（`unavailable_images == 2`）。修复在 `enterprise/policies/workspace_scope.py` 利用既有 Schema v5 表 `resource_scope_grants` 为个人副本建立 `scope='personal', department_id=owner_user_id` 独立持久授权（零 DDL 变动，不改 `user_resource_map` 原所有者，不向无关成员开放，并支持部门管理员只读巡检下属副本与离职交接转移 `transfer_personal_resource_grants`），同步覆盖 `enterprise/characters.py` 与 `enterprise/workspace_api.py`（个人画布克隆与资产沉淀）。
+2. **公共角色更新与撤下幂等授权**：复现 `test_public_character_save_and_revoke_uses_idempotent_diff_grants` 改前失败（幂等重放或多次保存后 `ref_count == 2`）。新增 `ws_scope.sync_resource_scope_diff(old_urls, new_urls, ...)` 统一按实际活跃媒体集合差量增减，并修正 `Characters.save()` 更新已有公共角色前误以无贡献者上下文拦截贡献者本人编辑的问题；`workspace_api.py` 的自定义封面与重复资产沉淀同步改为差量/幂等保护。验证公共撤下后无副本成员立即失权、有副本成员保留访问、底层物理文件完好保留。
+3. **制作过程历史输入快照准确回放**：复现 `testSmartReadOnlyHistoricalInputSnapshotStability` 改前失败（`smartReadOnlyReferenceImagesFor` 丢失原提交图并混入 `later_manual.jpg` 与重连新上游）。在 `static/js/smart-canvas.js` 中由 `attachRunMeta` / `createLayerResultNode` / `showDirectLoopRoundPreview` 冻结不可变 `submittedRunInputRefs` 与 `submittedRunPromptRefs`，`disconnectConnections` 与 `clearDetachedRunInputRefs` 清理前先通过 `preserveSubmittedRunInputSnapshot` 保护历史快照；新增 `smartReadOnlyReferenceSnapshotFor(node)`，有快照时绝不混入 `manualInputRefs` 或当前上游产物，仅在历史快照缺失时回退上游并展示 `.ro-inferred-badge`「推断参考（历史未存快照）」。
+4. **v5 正式安装、11.3 升级与故障恢复接线**：复现 `test_v5_install_upgrade.py` 改前失败（`fresh_install` 报 `INSTALL_DATABASE_CONTRACT_UNSUPPORTED`，`mvp._database_update_plan` 报 `SYSTEM_UPDATE_DATABASE_MIGRATION_PLAN_INVALID`）。统一将 `enterprise/fresh_install.py`、`enterprise/ops/update/mvp.py`、`enterprise/install_upgrade.py`（`SUPPORTED_SCHEMA_VERSIONS` 改为由 `mvp.RELEASE_MIGRATIONS` 动态派生）、`enterprise/release/release_builder_v2.py`、`tools/build_release_manifest_v2.py`（`--database-schema-version` 增加 `5`）与 `tools/check_development_runtime.py` 对齐至 `workspace_scope_v5.release_registry()`。验证：`v1..v4` 迁移校验和零改动、普通 `db.init_db()` 不在 v4 库上静默建表、`check_instance` 只读报错不改库；全新 v5 安装、11.3（v4）预置注册表升级 v5 并回填个人空间、迁移校验失败回滚 `FAILED` 恢复 v4、目标启动失败/健康检查失败 `ROLLED_BACK` 还原 v4 备份并重启原版本全部通过。
+
+**二、隔离环境真实浏览器验收与同步修复 3 处页面缺陷。**
+在独立临时目录与端口（`127.0.0.1:8010` / `3011`，零触碰项目与生产数据，空 `api_providers.json` 杜绝收费调用）预置 5 类测试角色（`sysadmin`、`deptmgr`、`member_a`、`member_b`、`member_c`）、两类公共画布、带冻结快照与无快照历史节点、PR #219 多图层节点与公共角色，经真实浏览器逐项操作：
+- **初轮发现并当场修复的 3 处页面问题**：① 只读公共图层节点点击 `#roLayerPanel` 报 `ReferenceError: smartPreviewMediaUrl is not defined`（`smart-canvas.js:12325` 改为 `smartPreviewImgHtml` 并补 VM 渲染单测）；② 首页画布列表切至「本部门 / 全公司」时 `autoLayoutNulls` 自动发 `POST /meta` 触发 403 弹“保存失败”（`canvas-list.js:521/972` 改为仅个人可编辑画布持久化）；③ 「角色造型室」更新与删除公共角色未透传 `scope`/`department_id` 报 404（`character-studio.js:516-596` 补齐透传与元数据保留）。
+- **复验全绿结果**：① 五角色三层空间与组织树权限严格隔离；② 部门公共智能画布与公司公共普通画布均只读进入、零 `PUT /api/canvases/*`、零任务恢复、缩放平移正常、节点禁拖、`n_gen` 仅显示原提交参考图（不含干扰 `qa_later_manual.png`、无推断标记）、`n_legacy_nosnap` 显示「推断参考（历史未存快照）」、`n_layer_ro` 正常展开 `#roLayerPanel` 2 个图层与缩略图、「一键做同款」克隆个人可编辑副本且图片全部 200 加载；③ 公共角色经 `member_b` 制作个人副本、`member_a` 在造型室连续保存 2 次（`revision` 1→2→3）并撤下、`sysadmin` 将 `member_a` 调至市场部后，实查隔离 SQLite：`department/dept_design` 的 `ref_count == 0`、`personal/u_b` 的 `ref_count == 1`、`user_resource_map` 所有者仍为 `u_a`、物理文件完好，`member_b` 副本两张图页面 HTTP 200 渲染，`qa_char_v2.png` 返回 404，`member_c` 全部返回 404；④ `member_a` 个人画布验证 PR #219 图层浮层（3 层显隐与全屏编辑）、智能改图打开退出、文字编辑侧栏打开退出、参考图端口 `+` 菜单均正常，0 个未捕获控制台错误。
+
+**三、Python 3.14.6 完整复验（含首次调用失败与重测留痕）与 v6 设计 v2.1 修订。**
+- **固定运行时校验**：使用本机独立隔离 `Python 3.14.6`（`ICE-Review-Workspace\.venv-cp314`），`tools/check_development_runtime.py` 返回 `Release-aligned development runtime: OK`；`tools/check_docs.py` 返回 `ok: true`（156 文档／874 本地链接／0 错误）。
+- **首次调用异常与重测记录**：初次调用 pytest 传入未预先创建的 `--basetemp` 父目录导致 `FileNotFoundError`（setup error），以及首批批量脚本误写 `test_shared_canvases.py` 导致 `exit=4`；两份原始错误日志均原样留存于交付包 `test_logs/` 目录中。修正目录与实际模块名后完整重跑如下，全部 0 失败：
+  - 运行时与文档契约（`test_development_runtime.py`、`test_documentation_contract.py`）：**22/22 通过**；
+  - 角色副本、公共授权与三层空间隔离（`test_workspace_scope_v5.py`、`test_characters.py`、`test_ownership_isolation.py`）：**48/48 通过**；
+  - 全新 v5 安装、11.3 升级、迁移失败与启动／健康检查失败恢复（`test_v5_install_upgrade.py`、`test_department_release.py`、`test_versioned_release_snapshot.py`、`test_install_mvp_1.py`、`test_install_upgrade.py`、`test_data_mvp_1.py`、`test_update_mvp_1.py`）：**175/175 通过**；
+  - 网关安全边界、部门治理与 PR #219 图层／文字兼容（`test_sec_p0_browser_boundaries.py`、`test_canvas_workspace.py`、`test_department_governance.py`、`test_canvas_layers.py`、`test_image_text.py`）：**102/102 通过**；
+  - 独立前端 JS 单元测试：**66/66 通过**（另 3 个实机服务/浏览器脚本 `test_canvas_persistence.js`、`test_seedream_dual_source_ui.js`、`test_video_model_choices.js` 跳过，未纳入离线单测）。
+- **v6 设计修订（v2.1 · 未开始编码）**：补清「画布写完、任务尚未标完成」崩溃时通过预绑定固定 `result_canvas_id` + Finalize-Only 收尾防重复创建规则；补清「`committing` 执行中取消」经 `cancelling` 协作通知后台 worker 检查点停止并关闭全部句柄后再清理暂存转 `aborted`；将生产默认上限调整为 `8 GiB` 单包上传／`12 GiB` 总展开并叠加双分区预留动态封顶，将原约 `4.83 GB` 大包列为 Phase 2 强制实测验收项；明确本批不增加抢救性部分导出开关。最新代码 Bundle／补丁、完整清单、Python 3.14.6 日志与页面截图已统一打包交付 Codex 复核。
+
 <a id="new-device-closeout-20261204"></a>
 ## 2026-12-04 新机 Photoshop 验收与工程收口续批
 

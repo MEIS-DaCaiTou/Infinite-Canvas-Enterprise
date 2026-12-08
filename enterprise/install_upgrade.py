@@ -34,6 +34,7 @@ STATE_SCHEMA = "enterprise-offline-upgrade-state-v1"
 ACTIVE_SCHEMA = "enterprise-offline-upgrade-active-v1"
 ACTIVE_NAME = "install-upgrade-active.json"
 DATABASE_MODES = {"same-schema-no-migration", "versioned-forward-migration"}
+SUPPORTED_SCHEMA_VERSIONS = frozenset({1, *(step.to_version for step in mvp.RELEASE_MIGRATIONS)})
 SLOTS = {"entry": ENTRY_NAME, "record": "state/installation.json",
          "setup": "state/windows-maintenance/maintenance-setup.exe",
          "support": "state/windows-maintenance/support.ini"}
@@ -104,7 +105,7 @@ def _eligible(roots, source, target):
     if mode not in DATABASE_MODES:
         _fail("INSTALL_UPGRADE_DATABASE_CONTRACT_UNSUPPORTED")
     metadata, preparation = database_preparation.inspect(roots)
-    if metadata["schema_version"] not in {1, 2, 3, 4}:
+    if metadata["schema_version"] not in SUPPORTED_SCHEMA_VERSIONS:
         _fail("INSTALL_UPGRADE_DATABASE_CONTRACT_UNSUPPORTED")
     program = roots.APP_ROOT
     if not files._exists(program):
@@ -537,7 +538,7 @@ def _load(install_root, local_app_data_base, assets):
             or type(plan["database_contract"]) is not dict
             or set(plan["database_contract"]) != {"schema_version", "schema_sha256", "ledger_sha256"}
             or type(plan["database_contract"]["schema_version"]) is not int
-            or plan["database_contract"]["schema_version"] not in {1, 2, 3, 4}
+            or plan["database_contract"]["schema_version"] not in SUPPORTED_SCHEMA_VERSIONS
             or any(type(plan["database_contract"][name]) is not str or not files.SHA.fullmatch(plan["database_contract"][name])
                    for name in ("schema_sha256", "ledger_sha256"))):
         _fail()

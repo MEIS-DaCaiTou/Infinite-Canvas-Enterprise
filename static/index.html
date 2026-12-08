@@ -24,7 +24,7 @@
         })();
     </script>
     <script src="/static/vendor/js/tailwindcss-cdn.js?v=2026.07.5.1782696751"></script>
-    <script src="/static/js/theme.js?v=2026.07.5.1783117645"></script>
+    <script src="/static/js/theme.js?v=20261205.2"></script>
     <script src="/static/js/i18n.js?v=20261119.2"></script>
     <style>
         @import url('/static/vendor/css/fonts.css?v=2026.07.5.1782696732');
@@ -1680,10 +1680,10 @@
             <iframe id="frame-angle" data-src="/static/angle.html?v=2026.07.5.1783221066" scrolling="yes"></iframe>
             <iframe id="frame-online" data-src="/static/online.html?v=20261113.2" scrolling="yes"></iframe>
             <iframe id="frame-gpt-chat" data-src="/static/gpt-chat.html?v=20261119.6" scrolling="yes"></iframe>
-            <iframe id="frame-asset-manager" data-src="/static/asset-manager.html?v=2026.07.5.1783221066" scrolling="yes"></iframe>
+            <iframe id="frame-asset-manager" data-src="/static/asset-manager.html?v=20261207.1" scrolling="yes"></iframe>
             <iframe id="frame-api-settings" data-src="/static/api-settings.html?v=2026.11.24.zhenzhen" scrolling="yes"></iframe>
             <iframe id="frame-comfyui-settings" data-src="/static/comfyui-settings.html?v=20261103.8" scrolling="yes"></iframe>
-            <iframe id="frame-canvas" data-src="/static/canvas-list.html?v=20261113.2" scrolling="yes"></iframe>
+            <iframe id="frame-canvas" data-src="/static/canvas-list.html?v=20261207.2" scrolling="yes"></iframe>
 
         </main>
     </div>
@@ -1941,28 +1941,45 @@
         document.addEventListener('DOMContentLoaded', restoreActivePage, { once:true });
 
         let queueStatusPending = false;
+        let lastQueueRenderKey = '';
+        let queuePollTimer = null;
+        function scheduleNextQueueSync(isBusy) {
+            clearTimeout(queuePollTimer);
+            queuePollTimer = setTimeout(syncStatus, isBusy ? 2000 : 6000);
+        }
         async function syncStatus() {
-            if(document.hidden || queueStatusPending) return;
+            if(document.hidden || queueStatusPending) {
+                scheduleNextQueueSync(false);
+                return;
+            }
             queueStatusPending = true;
+            let isBusy = false;
             try {
                 const res = await fetch(`/api/queue_status?client_id=${CID}`, {cache:'no-store'});
                 const data = await res.json();
-                const monitor = document.getElementById('nano-monitor');
-                const queueVal = document.getElementById('queue-val');
-                const logoDot = document.getElementById('logo-dot');
                 const total = data.total || 0;
                 const pos = data.position || 0;
-                if (pos > 0) {
-                    monitor?.classList.add('is-busy');
-                    if (queueVal) queueVal.innerText = `${pos}/${total}`;
-                    if (logoDot) logoDot.style.backgroundColor = '#3b82f6';
-                } else {
-                    monitor?.classList.remove('is-busy');
-                    if (queueVal) queueVal.innerText = total > 0 ? total : '0';
-                    if (logoDot) logoDot.style.backgroundColor = 'var(--text)';
+                isBusy = pos > 0 || total > 0;
+                const renderKey = `${pos}:${total}`;
+                // 仅在队列状态实际变化时更新 DOM，避免无意义改写导致 DevTools 元素树每 2 秒抖动
+                if (renderKey !== lastQueueRenderKey) {
+                    lastQueueRenderKey = renderKey;
+                    const monitor = document.getElementById('nano-monitor');
+                    const queueVal = document.getElementById('queue-val');
+                    const logoDot = document.getElementById('logo-dot');
+                    if (pos > 0) {
+                        monitor?.classList.add('is-busy');
+                        if (queueVal) queueVal.innerText = `${pos}/${total}`;
+                        if (logoDot) logoDot.style.backgroundColor = '#3b82f6';
+                    } else {
+                        monitor?.classList.remove('is-busy');
+                        if (queueVal) queueVal.innerText = total > 0 ? total : '0';
+                        if (logoDot) logoDot.style.backgroundColor = 'var(--text)';
+                    }
                 }
             } catch (e) { } finally {
                 queueStatusPending = false;
+                scheduleNextQueueSync(isBusy);
             }
         }
 
@@ -1980,19 +1997,14 @@
                     if (iframe && iframe.contentWindow) {
                         iframe.contentWindow.postMessage(data, '*');
                     }
-                } else if (data.type === 'canvas_updated') {
-                    const iframe = document.querySelector('iframe.active');
-                    if (iframe && iframe.contentWindow) {
-                        iframe.contentWindow.postMessage(data, '*');
-                    }
-                } else if (data.type === 'asset_library_updated') {
+                } else if (data.type === 'canvas_updated' || data.type === 'asset_library_updated' || data.type === 'prompt_library_updated' || data.type === 'local_assets_updated' || data.type === 'character_library_updated') {
                     document.querySelectorAll('iframe').forEach(iframe => {
                         if (iframe && iframe.contentWindow) iframe.contentWindow.postMessage(data, '*');
                     });
                 }
             };
-            setInterval(syncStatus, 2000);
-            document.addEventListener('visibilitychange', syncStatus);
+            scheduleNextQueueSync(false);
+            document.addEventListener('visibilitychange', () => { if (!document.hidden) syncStatus(); });
         }
 
         // --- 夜间模式 ---

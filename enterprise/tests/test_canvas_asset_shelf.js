@@ -2,8 +2,7 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const {ReferenceShelf,mediaFromNodes,dropIntent,previewUrl}=require('../../static/js/canvas-asset-shelf.js');
-// Exercise the real shared ID generator with the API surface available on HTTP
-// LAN pages: getRandomValues exists while native randomUUID is absent.
+// 使用与局域网 HTTP 页面一致的加密接口（仅有 getRandomValues、无原生 randomUUID）校验共享请求 ID 生成。
 const idContext=vm.createContext({window:{},Uint8Array,crypto:{getRandomValues:bytes=>require('node:crypto').webcrypto.getRandomValues(bytes)}});
 vm.runInContext(fs.readFileSync(path.join(__dirname,'../../static/js/canvas-task-query.js'),'utf8'),idContext);
 global.CanvasTaskQuery=idContext.window.CanvasTaskQuery;

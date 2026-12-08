@@ -17,10 +17,10 @@
         })();
     </script>
     <script src="/static/vendor/js/lucide.js?v=2026.07.5.1782696749"></script>
-    <script src="/static/js/theme.js?v=2026.07.5.1783117645"></script>
+    <script src="/static/js/theme.js?v=20261205.2"></script>
     <script src="/static/js/touch-mouse.js?v=2026.07.5.1783079819"></script>
     <script src="/static/js/i18n.js?v=20261125.marketing-03"></script>
-    <link rel="stylesheet" href="/static/css/smart-canvas.css?v=20261203.layer-popover">
+    <link rel="stylesheet" href="/static/css/smart-canvas.css?v=20261207.3">
     <link rel="stylesheet" href="/static/css/canvas-layer-board.css?v=20261203.layer-badge-zoom">
     <link rel="stylesheet" href="/static/css/canvas-layer-smart-edit.css?v=20261204.task-defaults">
     <link rel="stylesheet" href="/static/css/canvas-layer-separation.css?v=20261125.marketing-03">
@@ -35,6 +35,8 @@
     <link rel="stylesheet" href="/static/css/canvas-dock.css?v=20261029.1">
   <link rel="stylesheet" href="/static/css/studio-select.css?v=20261202.model-description">
   <script src="/static/js/studio-select.js?v=20261202.model-description" defer></script>
+  <link rel="stylesheet" href="/static/css/workspace-scope-ui.css?v=20261207.4">
+  <script src="/static/js/workspace-scope-ui.js?v=20261207.4"></script>
 </head>
 <body>
     <div id="shell" class="shell">
@@ -55,6 +57,7 @@
                                 <button type="button" data-kind="video"><i data-lucide="film"></i><span data-i18n="smart.kindVideo">视频</span></button>
                             </div>
                         </div>
+                        <div id="composerReadOnlyMeta" class="composer-ro-meta" hidden></div>
                     </div>
                     <div id="inputThumbsRow" class="input-thumbs-row"></div>
                     <div id="inputPromptPreview" class="input-prompt-preview"></div>
@@ -72,9 +75,12 @@
                     <div class="composer-actions">
                         <button id="cascadeRunBtn" class="run-btn cascade-run-btn" type="button" style="display:none"><i data-lucide="workflow"></i><span>一键运行</span></button>
                         <button id="runBtn" class="run-btn" type="button"><i data-lucide="sparkles"></i><span data-i18n="smart.run">运行</span></button>
+                        <button id="roCopyPromptBtn" class="run-btn ro-copy-btn" type="button" style="display:none"><i data-lucide="copy"></i><span>复制提示词</span></button>
+                        <button id="roForkBtn" class="run-btn ro-fork-btn" type="button" style="display:none"><i data-lucide="sparkles"></i><span>一键做同款</span></button>
                     </div>
                 </div>
             </div>
+            <div id="roLayerPanel" class="ro-layer-panel" hidden></div>
         <button class="smart-back" type="button" onclick="backToCanvasList()"><i data-lucide="arrow-left"></i><span data-i18n="canvas.backToList">返回画布列表</span></button>
         <div id="smartTitle" class="smart-title">智能画布</div>
         <div id="canvasDock" class="canvas-dock" role="toolbar" aria-label="画布工具栏">
@@ -197,6 +203,7 @@
                     <div class="workflow-transfer-actions workflow-export-actions">
                         <button class="workflow-transfer-btn secondary" type="button" onclick="exportSelectedSmartWorkflow(false)"><i data-lucide="file-json"></i><span>导出 JSON</span></button>
                         <button class="workflow-transfer-btn primary" type="button" onclick="exportSelectedSmartWorkflow(true)"><i data-lucide="package"></i><span>导出并包含资源</span></button>
+                        <button id="smartWorkflowExportLibBtn" class="workflow-transfer-btn secondary" type="button" onclick="exportSelectedSmartWorkflowToLibrary()"><i data-lucide="library"></i><span>导出到资产库</span></button>
                     </div>
                 </section>
                 <section class="workflow-transfer-card">
@@ -483,7 +490,7 @@
     <script src="/static/js/canvas-llm-tasks.js?v=20261018.5"></script>
     <script src="/static/js/task-canvas-context.js?v=20261018.5"></script>
     <script src="/static/js/generation-task-center.js?v=20261204.1"></script>
-    <script src="/static/js/canvas-save-navigation.js?v=20261027.1"></script>
+    <script src="/static/js/canvas-save-navigation.js?v=20261205.3"></script>
     <script src="/static/js/canvas-conflict-draft.js?v=20261031.12"></script>
     <script src="/static/js/character-carousel.js?v=20261028.2"></script>
     <script src="/static/js/character-motion-preview.js?v=20261029.6"></script>
@@ -499,9 +506,9 @@
     <script src="/static/js/character-voice-view.js?v=20261030.8"></script>
     <script src="/static/js/character-image-action.js?v=20261030.8"></script>
     <script src="/static/js/character-editor-view.js?v=20261030.8"></script>
-    <script src="/static/js/character-studio.js?v=20261030.11"></script>
+    <script src="/static/js/character-studio.js?v=20261207.5"></script>
     <link rel="stylesheet" href="/static/css/canvas-asset-shelf.css?v=20261123.3">
-    <script src="/static/js/canvas-asset-shelf.js?v=20261123.3"></script>
+    <script src="/static/js/canvas-asset-shelf.js?v=20261207.1"></script>
     <script src="/static/js/image-edit-preferences.js?v=20261104.5"></script>
     <script src="/static/js/canvas-view-activity.js?v=20261105.3"></script>
     <script src="/static/js/i18n/canvas-layers.js?v=20261204.model-choice"></script>
@@ -512,7 +519,7 @@
     <script src="/static/js/canvas-layer-annotations.js?v=20261129.marker-drag"></script>
     <script src="/static/js/canvas-layer-layout.js?v=20261203.layer-transfer-final"></script>
     <script src="/static/js/canvas-layer-bitmap.js?v=20261120.13"></script>
-    <script src="/static/js/canvas-layer-surface.js?v=20261203.board-modes"></script>
+    <script src="/static/js/canvas-layer-surface.js?v=20261207.2"></script>
     <script src="/static/js/canvas-layer-smart-prompt.js?v=20261126.smart-marker-04"></script>
     <script src="/static/js/canvas-layer-edit-result.js?v=20261128.whole-layer"></script>
     <script src="/static/js/canvas-layer-smart-edit.js?v=20261204.model-choice"></script>
@@ -520,7 +527,7 @@
     <script src="/static/js/canvas-layer-editor.js?v=20261204.async-owner"></script>
     <script src="/static/js/canvas-layer-assets.js?v=20261120.13"></script>
     <script src="/static/js/canvas-layer-popover.js?v=20261203.layer-popover-final"></script>
-    <script src="/static/js/canvas-layer-node.js?v=20261204.async-owner"></script>
+    <script src="/static/js/canvas-layer-node.js?v=20261207.1"></script>
     <script src="/static/js/canvas-layer-separation.js?v=20261204.model-choice"></script>
     <script src="/static/js/canvas-multi-size.js?v=20261204.task-defaults"></script>
     <script src="/static/js/canvas-composer-layout.js?v=20261127.composer-follow"></script>
@@ -532,7 +539,23 @@
     <link rel="stylesheet" href="/static/css/canvas-node-references.css?v=20261202.node-edit-final">
     <script src="/static/js/canvas-node-smart-edit.js?v=20261202.node-edit-final"></script>
     <script src="/static/js/canvas-node-references.js?v=20261202.node-edit-final"></script>
-    <script src="/static/js/smart-canvas.js?v=20261204.async-owner"></script>
+    <script src="/static/js/smart-canvas.js?v=20261208.safe-prompt"></script>
     <script src="/static/js/canvas-dock.js?v=20261029.2" defer></script>
+    <script>
+        (function(){
+            const cid = new URLSearchParams(window.location.search).get('id');
+            if(cid && window.WorkspaceScopeUI){
+                window.WorkspaceScopeUI.mountCanvasAccessBar(cid, {
+                    kind: 'smart',
+                    titleGetter: () => (document.getElementById('smartTitle')?.textContent || document.title || '').trim(),
+                    onProjectMoved: (projId) => {
+                        try {
+                            if(typeof canvas !== 'undefined' && canvas) canvas.project = projId;
+                        } catch(_) {}
+                    },
+                });
+            }
+        })();
+    </script>
 </body>
 </html>

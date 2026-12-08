@@ -39,7 +39,7 @@ def test_instance_initialization_creates_current_schema_and_retains_existing_cre
     initialize_instance(tmp_path)
     assert check_instance(tmp_path) == []
     database = tmp_path / "data/enterprise.db"
-    assert inspect_schema_metadata(database)["schema_version"] == 4
+    assert inspect_schema_metadata(database)["schema_version"] == 6
     connection = sqlite3.connect(database)
     user = connection.execute("SELECT username,password_hash,role FROM users").fetchone()
     connection.close()
@@ -64,5 +64,5 @@ def test_instance_check_reports_legacy_schema_without_changing_it(tmp_path):
     connection.commit()
     connection.close()
     before = database.read_bytes()
-    assert any("schema 4" in message for message in check_instance(tmp_path))
+    assert any("schema 6" in message for message in check_instance(tmp_path))
     assert database.read_bytes() == before

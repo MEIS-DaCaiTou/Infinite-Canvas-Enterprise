@@ -502,6 +502,20 @@ _OTHER_FLOW_BY_SYMBOL: dict[tuple[str, str], str] = {
     # Reference normalization and foreground masks encode into BytesIO only.
     ("enterprise/image_reference_preparation.py", "ImageReferencePreparation._one"): "W13",
     ("enterprise/image_segmentation.py", "segment_data_url"): "W13",
+    # CAS uploads stage and publish only beneath UPLOAD_ROOT/assets/.blobs;
+    # cleanup unlinks this invocation's .part file, never a published blob.
+    # The legacy fallback retains its UPLOAD_ROOT/assets destination boundary.
+    ("enterprise/media/drivers.py", "LocalCasDriver.stage_stream"): "W13",
+    ("enterprise/media/drivers.py", "LocalCasDriver.publish_staged"): "W13",
+    ("enterprise/media/ingest.py", "_legacy_fallback_write"): "W13",
+    ("enterprise/media/ingest.py", "ingest_media_stream"): "W13",
+    # Explicit connections are gated on the existing instance database and
+    # matching upload root; opening them neither adopts nor migrates a schema.
+    ("enterprise/media/ingest.py", "_open_existing_db_if_v6_ready"): "W18",
+    ("enterprise/media/resolver.py", "_open_readonly_db_if_exists"): "W18",
+    # The conservative scanner sees raw_path.replace as a path operation;
+    # this normalization call changes only a string, with no filesystem write.
+    ("enterprise/media/paths.py", "_split_clean_segments"): "W13",
     # Video probing owns a NamedTemporaryFile outside APP_ROOT and unlinks it
     # in finally. Original media and application files remain read-only.
     ("enterprise/video_reference_preparation.py", "VideoReferencePreparation._one"): "W13",
@@ -723,7 +737,8 @@ def _flow_for_operation(file: str, symbol: str) -> str:
 # calls remain duplicate records. Any added/removed/changed call drifts it.
 # W15 replaces the generic URL fallback with removal of this invocation's generated partial output.
 # W26 covers the shared runtime reconciliation guard and owned-state cleanup.
-EXPECTED_SITE_MANIFEST_DIGEST = "6962aef71dc26050f21963d8097cdc7808a55830bffba22a0a21a71b239bd89e"
+# W13/W18 include the reviewed CAS upload and existing-database boundaries.
+EXPECTED_SITE_MANIFEST_DIGEST = "b9047233cda54d28e030687124263038ce9fab97b033b98239022652a24725c1"
 
 FLOW_ANCHORS: tuple[FlowAnchor, ...] = (
     FlowAnchor("W01", "main.py", "startup_event"),

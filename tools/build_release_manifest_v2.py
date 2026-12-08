@@ -36,8 +36,8 @@ def _parser() -> argparse.ArgumentParser:
     build.add_argument("--runtime-root", type=Path, required=True)
     build.add_argument("--runtime-evidence-root", type=Path, required=True)
     build.add_argument("--commit")
-    build.add_argument("--database-schema-version", type=int, choices=(2, 4), default=2,
-                       help="2 stages the department registry without activation; 4 builds the activation candidate")
+    build.add_argument("--database-schema-version", type=int, choices=(2, 4, 5, 6), default=2,
+                       help="2/4 stages the current migration registry without activation; 5 builds the workspace v5 activation candidate")
     build.add_argument(
         "--database-contract-mode",
         choices=("same-schema-no-migration", "versioned-forward-migration", "same-versioned-schema-no-migration"),

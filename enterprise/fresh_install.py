@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from enterprise import db
-from enterprise.migrations.canvas_workspace import release_registry
+from enterprise.migrations.media_cas_v6 import release_registry
 from enterprise.install_entry import (
     EntryPublication, publish_fixed_entry, validate_entry_target_paths, verify_entry_bundle,
 )

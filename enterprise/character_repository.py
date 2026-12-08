@@ -37,8 +37,23 @@ class CharacterRepository:
         _assert_no_reparse(path, 'CHARACTER_FILE')
         return path
 
-    def _load(self, user_id):
-        path = self.path(user_id)
+    def shared_path(self, scope, department_id=''):
+        """返回部门公共或公司公共角色库的安全落盘路径。"""
+        shared_dir = self.root / 'shared'
+        _assert_no_reparse(self.root, 'CHARACTER_ROOT')
+        _assert_no_reparse(shared_dir, 'CHARACTER_SHARED_ROOT')
+        if scope == 'company':
+            target = shared_dir / 'company.json'
+        elif scope == 'department':
+            if not isinstance(department_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', department_id):
+                raise CharacterError(400, '部门标识无效')
+            target = shared_dir / f'department_{department_id}.json'
+        else:
+            raise CharacterError(400, '共享空间类型无效')
+        _assert_no_reparse(target, 'CHARACTER_FILE')
+        return target
+
+    def _load_path(self, path):
         if not path.exists():
             return {'schema_version': 1, 'characters': []}
         value = read_json(path)
@@ -53,14 +68,29 @@ class CharacterRepository:
             raise CharacterError(503, '角色库记录重复，请保留数据并联系管理员')
         return value
 
+    def _load(self, user_id):
+        return self._load_path(self.path(user_id))
+
     def list(self, user_id):
         with self.lock:
             return deepcopy(self._load(user_id)['characters'])
+
+    def list_shared(self, scope, department_id=''):
+        with self.lock:
+            return deepcopy(self._load_path(self.shared_path(scope, department_id))['characters'])
 
     def mutate(self, user_id, operation):
         with self.lock:
             value = self._load(user_id)
             result = operation(value['characters'])
             path = self.path(user_id)
+            atomic_write_json(path, value, create_parent=True)
+            return deepcopy(result)
+
+    def mutate_shared(self, scope, department_id, operation):
+        with self.lock:
+            path = self.shared_path(scope, department_id)
+            value = self._load_path(path)
+            result = operation(value['characters'])
             atomic_write_json(path, value, create_parent=True)
             return deepcopy(result)

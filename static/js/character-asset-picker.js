@@ -82,11 +82,19 @@
       this.root.setAttribute('aria-label', '资产库');
       this.source = 'generated';
       this.scope = projectId ? 'project' : 'all';
+      this.workspaceScope = 'personal';
+      this.workspaceCtx = null;
       this.rows = [];
       this.newest = true;
       this.version = 0;
       this.limit = 24;
       this.cursor = null;
+      if (typeof window !== 'undefined' && window.WorkspaceScopeUI?.loadContext) {
+        window.WorkspaceScopeUI.loadContext().then(ctx => {
+          this.workspaceCtx = ctx;
+          if (!this.destroyed && this.source !== 'generated') this.render();
+        }).catch(() => {});
+      }
       this.render();
     }
     async load(append = false) {
@@ -100,7 +108,17 @@
       try {
         const source = this.source;
         const params = new URLSearchParams({page_size:'24',sort:this.newest?'newest':'oldest'});
-        if (source !== 'generated') params.set('kind','image');
+        if (source !== 'generated') {
+          params.set('kind','image');
+          if (this.workspaceScope && this.workspaceScope !== 'personal') {
+            params.set('scope', this.workspaceScope);
+            params.set('view_mode', 'public');
+            if (this.workspaceScope === 'department') {
+              const deptId = this.workspaceCtx?.department_id || this.workspaceCtx?.departments?.[0]?.id || '';
+              if (deptId) params.set('department_id', deptId);
+            }
+          }
+        }
         if (append) params.set('cursor',this.cursor);
         const endpoint = {generated:'/api/history',saved:'/api/asset-library',uploaded:'/api/local-assets'}[source];
         const data = await this.request(endpoint+'?'+params);
@@ -216,6 +234,26 @@
         button.setAttribute('aria-pressed', String(this.scope === value));
         button.onclick = () => this.setScope(value);
         tabs.append(button);
+      }
+      if (this.source !== 'generated' && typeof window !== 'undefined' && window.WorkspaceScopeUI) {
+        const sep = node('span', 'character-scope-sep', '|');
+        sep.style.cssText = 'opacity:.28;margin:0 4px;align-self:center;';
+        tabs.append(sep);
+        const spaceList = [['personal', '我的']];
+        if (this.workspaceCtx?.department_id || this.workspaceCtx?.is_system_admin) spaceList.push(['department', '部门公共']);
+        spaceList.push(['company', '公司公共']);
+        for (const [scVal, scLabel] of spaceList) {
+          const btn = node('button', '', scLabel);
+          btn.type = 'button';
+          btn.setAttribute('aria-pressed', String((this.workspaceScope || 'personal') === scVal));
+          btn.onclick = () => {
+            if (this.workspaceScope === scVal) return;
+            this.workspaceScope = scVal;
+            if (scVal !== 'personal') { this.scope = 'all'; this.scopeTouched = true; }
+            this.load();
+          };
+          tabs.append(btn);
+        }
       }
       const available = this.visibleRows(), rows = available.slice(0,this.limit || 24);
       const tools = node('div', 'character-asset-tools');

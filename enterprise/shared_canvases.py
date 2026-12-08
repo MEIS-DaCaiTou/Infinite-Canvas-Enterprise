@@ -33,6 +33,7 @@ def public_document(value, *, copying=False):
 
 def resource_urls(value, parent=''):
     from enterprise.interceptors import normalize_resource_url
+    from enterprise.media.paths import has_unsafe_media_path_segment
     found = set()
     if isinstance(value,dict):
         for key,child in value.items():
@@ -41,6 +42,7 @@ def resource_urls(value, parent=''):
         for child in value:
             found.update(resource_urls(child,parent))
     elif isinstance(value,str) and parent.lower() in {'url','src','preview','thumbnail','images','urls','refurls','refimages','image','video','audio'}:
+        _require(not has_unsafe_media_path_segment(value), 'RESULT_FILE_UNAVAILABLE', 404)
         url=normalize_resource_url(value)
         if url.startswith(('/assets/','/output/')):
             found.add(url)

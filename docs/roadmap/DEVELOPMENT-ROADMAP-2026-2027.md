@@ -1,6 +1,24 @@
 # Infinite Canvas Enterprise 开发路线图（2026–2027）
 
-更新时间：2026-12-04
+更新时间：2026-12-08
+
+**2026-12-08 PR #220 独立复核与必要修复。** v6 第一阶段原三项修复有本机验证依据；另修复公共角色／画布撤下后新复制、智能画布存储提示词 HTML 恢复问题，将只读回放回归接入原企业 CI，并处理完整 CI 暴露的兼容、夹具和写审计缺口。先核修复后最新 Head 检查，再按 #219 → #220 的依赖处理最终 main 差量，由负责人决定合并。v5／v6 第一阶段仍为部分可用，正式安装包与真实脱敏 11.3 副本升级另验；第二阶段及 4.83GB 大包仍未开始，不改变原营销业务顺序。[本轮复核与验证范围](../ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#pr220-review-20261208)
+
+**2026-12-08 Schema v6 第一阶段复核三项修复完成并通过 Python `3.14.6` 扩面回归（v5 记为「部分可用」；v6 第一阶段记为「部分可用」；v6 第二阶段记为「未开始」）。**
+- **MEDIA-CAS-v6 Phase 1 复核收口（状态：部分可用；分支 `feat/media-cas-v6-phase1` 待 Codex 复核后启动 Phase 2）**：针对初轮复核三项缺陷完成定向修复与补测——① 全链路加固 Windows 媒体路径与文件名别名校验（覆盖尾部点、尾部空格、NTFS ADS 冒号、保留设备名、多层编码、目录前缀大小写别名、真实落盘段名精确比对阻断 Windows 8.3 短名、Starlette `raw_path` 前置校验及 `/assets/` 未登记子目录 Fail-Closed）；② 将查 `media_blobs`、物理块发布与入库统一纳入 `stripe_lock(sha256)` + SQLite `BEGIN IMMEDIATE`（并增加同哈希磁盘扫描复用），消除同内容不同扩展名并发上传产生孤立物理文件的竞态；③ 在共享模块恢复本机主机名／网卡、RFC1918 内网私有网段、链路本地地址与协议相对 URL 的绝对地址兼容，并同步修复 `import_canvas_workflow`、`import_local_ai_reference` 及隔离临时目录单测兼容。Python `3.14.6` 共 **515 项通过（0 失败，4 跳过）**，其中新增 C4–C6 与 `test_convergence_resources.py` 共 `38/38` 全部通过。详见[集成修复记录](../ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#media-cas-v6-phase1-fixes-r2-20261208)。
+
+**2026-12-08 v5 合流隔离页面复验完成（记为「部分可用」），Schema v6 第一阶段（上传去重、旧素材兼容、升级与恢复）本地完成并通过 Python `3.14.6` 与隔离页面验收（第一阶段记为「部分可用」，第二阶段大包迁移与中断恢复记为「未开始」）。**
+- **WS-v5（状态：部分可用；基线 `feat/integrate-workspace-v5-pr219` @ `5098fb3` 待最终合流发版）**：完成合流核对（0 冲突、完整保留 PR #219 能力）及隔离浏览器实测，确认公共画布正文图作封面后清空／重复清空／替换不裂图且跨部门隔离严格生效。
+- **MEDIA-CAS-v6 Phase 1（状态：部分可用；分支 `feat/media-cas-v6-phase1` 待复核后衔接 Phase 2，不强制发布中间版本）**：完成 `enterprise/migrations/media_cas_v6.py` 与 6 处目标注册表对齐、独立共享媒体包 `enterprise/media/`、全量双栈读入口 R1–R9（含 `Range 206`、共享缩略图缓存、防写 `.blobs/`）、上传与小包工作流导入去重 W1/W2、多层 `/.blobs/` 硬阻断及 v5+v6 联合生命周期保护。Python `3.14.6` 共 **452 项通过（0 失败）**，含 A1–A4、B1–B2、C1–C3 及 Windows NTFS 10 并发上传与路径写入审计；由 `11.3 (v4)` 连续升至 `v6` 的隔离实例经真实浏览器验证双用户上传同图物理精确 1 份且多租户与旧图兼容无误。详见[集成修复记录](../ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#media-cas-v6-phase1-and-v5-qa-20261208)。
+- **MEDIA-CAS-v6 Phase 2（状态：未开始）**：跨环境流式 ZIP64 全量导出（缺失资源硬失败 409）、`16 MiB` 分片导入、`finalizing` 提交屏障与 `cancel_requested_at` 中断／取消恢复状态机、站内引用显式标示及约 `4.83 GB` 真实规模大包实测，待 Phase 1 确认通过后启动。
+
+**2026-12-08 三层空间 v5 封面共图授权回归修复完成（仍记为「部分可用」），Schema v6 完成 v2.2 取消屏障与取消意图持久化修订（记为「未开始」）。**
+- **WS-v5（状态：部分可用；待 Codex 复核本轮窄范围交接包及后续正式合流发版）**：在 `46932ad` 基础上修复公共画布「正文图片同时用作封面，公开后再清空封面误撤正文图访问权」回归——`enterprise/workspace_api.py` 统一按整张画布有效本地媒体集合（排除瞬态 `logs`/`active_tasks`/`pending_tasks`）在 `document_lock` 内执行前后差量授权同步，并补测共图清封面、query 变体、smart-group 产物、替换封面与重复清空全场景；Python `3.14.6` 共 **348/348 项测试通过**。详见[本轮窄范围修复记录](../ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#workspace-v5-cover-sync-and-v6-v22-20261208)。
+- **MEDIA-CAS-v6（状态：未开始；修订版 v2.2 设计待 Codex 复核）**：补清「画布已写入后」的取消规则与取消意图保留——在写画布 JSON 前引入持久化不可逆提交屏障 `committing → finalizing`（条件 `cancel_requested_at IS NULL`）与表级 `CHECK` 互斥约束，进入 `finalizing` 及画布已写入后 `DELETE` 一律返回 `409`（杜绝先报告取消、重启后又完成），崩溃恢复保留 `cancel_requested_at` 不将 `cancelling` 覆写为 `interrupted` 丢意图，确保 `cancelling` 崩溃后确定性收敛为 `aborted`。其余既定方向（共享媒体模块、完整导出、站内引用、旧 ZIP 兼容、`8 GiB`/`12 GiB` 默认动态上限与 `4.83 GB` 大包实测、本批不增抢救性部分导出）保持不变。
+
+**2026-12-07 三层空间 v5 复核修复与 Python 3.14.6 复验完成（记为「部分可用」），Schema v6 媒体去重与大画布流式归档完成 v2.1 设计修订（记为「未开始」）。**
+- **WS-v5（状态：部分可用；待 Codex 复核交付包与正式合流发版）**：在集成分支 `feat/integrate-workspace-v5-pr219` 保留 Codex `e28c074` 全部营销、图层与视频能力的基础上，完成个人角色副本独立持久授权、公共角色差量幂等授权与物理留存分离、智能画布历史输入快照冻结与缺失回退推断标记、以及 `fresh_install`／`ops/update/mvp`／`install_upgrade`／`release_builder_v2`／`check_development_runtime` 统一对齐 Schema v5 注册表。项目固定 Python 3.14.6 复验 347 项测试、66 项独立前端单测及隔离浏览器五角色实测全部通过，原 PR #219 功能未受损。详细证据见[本轮集成记录](../ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#workspace-v5-codex-review-fixes-20261207)。
+- **MEDIA-CAS-v6（状态：未开始；修订版 v2.1 设计待 Codex 复核）**：按 Codex 两轮评审意见完成架构与演练设计修订——延续 `v4 → v5 → v6` 连续迁移与共用目标注册表、独立共享模块 `enterprise/media/`（`main` 与网关薄装配，覆盖全量读写入口）、Phase 1 聚焦上传与归档导入去重（AI 生成产物维持原落盘）、明确区分「站内引用」与跨环境 100% 完整导出（缺失资源硬失败禁止静默丢图，本批不增加抢救性部分导出开关）、采用确定性 `result_canvas_id` 预分配 + Finalize-Only 避免画布写完未标完成崩溃导致重复创建、明确 `committing → cancelling → worker 停止关闭句柄 → 清暂存 → aborted` 排空顺序、生产默认上限设 `8 GiB` 上传／`12 GiB` 展开 + 双分区预留动态封顶并将原约 `4.83 GB` 大包列为 Phase 2 强制实测门禁、严禁可变历史目录直当不可变 Blob 源。待 Codex 复核确认后分 3 阶段启动实现；营销主线顺序（图层保真／遮挡／融合 → 文字效果／速度 → MKT-04～07）保持不变。
 
 **2026-12-04 默认模型直接对齐即梦。** 负责人要求对标即梦的营销功能采用官网对应型号，不浪费时间和费用大量比较模型。已核到官网当前公开 Seedream 5.5／5.0 Pro 配置，项目沿同系列的供应商别名及既有能力提供默认，更换置于设置；旧草稿与任务保留原选择，未公开内部型号不凭猜测标成同款。随后沿对应模型做必要功能验收并推进 MKT-04 商品替换，之后 MKT-05～07 保持原顺序。[官网依据、费用与工程验证](../ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#new-device-closeout-20261204)。
 
