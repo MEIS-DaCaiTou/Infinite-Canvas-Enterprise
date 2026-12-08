@@ -495,6 +495,76 @@ function testSmartReadOnlyHistoricalInputSnapshotStability() {
     assert.ok(roPanelEl.innerHTML.includes('卖点文案'));
 }
 
+function testSavedPromptMarkupIsRebuiltBeforeDisplay() {
+    const source = fs.readFileSync(path.join(__dirname, '../../static/js/smart-canvas.js'), 'utf8').replace(/\r\n/g, '\n');
+    const text = value => ({nodeType:3, textContent:value});
+    const element = (tagName, dataset = {}, childNodes = [], classes = []) => ({
+        nodeType:1, tagName, dataset, childNodes,
+        textContent:childNodes.map(child => child.textContent || '').join(''),
+        classList:{contains:name => classes.includes(name)},
+    });
+    const plain = '保留 <价格> & 换行';
+    const draft = 'untrusted saved draft';
+    const trees = new Map([
+        [plain, [text(plain)]],
+        [draft, [
+            text('参考 '),
+            element('SPAN', {url:'/assets/input/knit.png', name:'毛衣', nodeId:'source', imageIndex:'0', assetUris:'{"jimeng":"asset://knit"}'},
+                [element('IMG', {}, []), text('毛衣')], ['mention-image-token']),
+            element('BR'),
+            element('DIV', {}, [text('改成蓝色'), element('SCRIPT', {}, [text('unexpected()')])]),
+            element('IMG', {onerror:'unexpected()'}),
+            element('SVG', {}, [element('SCRIPT', {}, [text('unexpected()')])]),
+            element('A', {href:'javascript:unexpected()'}, [text('普通文字')]),
+            element('SPAN', {url:'javascript:unexpected()', name:'无效引用'}, [], ['mention-image-token']),
+        ]],
+    ]);
+    const promptInput = {innerHTML:'', dataset:{}};
+    const context = vm.createContext({
+        URL,
+        window:{location:{href:'http://127.0.0.1:8000/static/smart-canvas.html?id=public'}},
+        document:{createElement:tag => {
+            assert.equal(tag, 'template', 'untrusted markup must be parsed in inert template content');
+            return {
+                content:{childNodes:[]},
+                set innerHTML(value){assert.ok(trees.has(value));this.content.childNodes=trees.get(value);},
+            };
+        }},
+        promptInput,
+        escapeHtml:value => String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch])),
+        mediaKindForItem:item => item.kind || 'image',
+        smartPreviewImgHtml:item => `<img src="${String(item.url).replace(/&/g,'&amp;').replace(/"/g,'&quot;')}" alt="">`,
+        smartVideoPreviewHtml:item => `<img src="${String(item.url).replace(/&/g,'&amp;').replace(/"/g,'&quot;')}" alt="">`,
+        setPromptText:value => {promptInput.innerHTML=String(value);},
+        smartReadOnlyReferenceImagesFor:() => [],
+    });
+    for(const signature of [
+        'function mentionTokenHtml(img){',
+        'function mentionTokenMediaHtml(img, kind=mediaKindForItem(img)){',
+        'function promptHtmlWithMentionTokens(text, refs=[]){',
+        'function safeSmartPromptDraftHtml(html){',
+        'function loadPromptDraft(subject){',
+        'function loadNodePromptDraftToInput(node){',
+        'function smartReadOnlyPromptTextFor(node){',
+        'function loadSmartReadOnlyPrompt(node){',
+    ]) vm.runInContext(extractFunctionSource(source,signature),context);
+    assert.equal(context.safeSmartPromptDraftHtml(plain), '保留 &lt;价格&gt; &amp; 换行');
+    const rebuilt=context.safeSmartPromptDraftHtml(draft);
+    assert.ok(rebuilt.includes('data-url="/assets/input/knit.png"'));
+    assert.ok(rebuilt.includes('data-asset-uris="{&quot;jimeng&quot;:&quot;asset://knit&quot;}"'));
+    assert.ok(rebuilt.includes('<br><div>改成蓝色</div>普通文字@无效引用'));
+    assert.equal(/onerror|onload|<script|<svg|javascript:|unexpected\(\)|<a\b/i.test(rebuilt),false);
+    const saved={promptDraftHtml:draft, promptDraftText:'',runPrompt:''};
+    context.loadPromptDraft(saved);
+    assert.equal(promptInput.innerHTML,rebuilt);
+    context.loadNodePromptDraftToInput(saved);
+    assert.equal(promptInput.innerHTML,rebuilt);
+    // The readonly loader uses the saved-token branch; keep its selection condition exercised.
+    trees.set('mention-image-token '+draft,trees.get(draft));
+    context.loadSmartReadOnlyPrompt({...saved,promptDraftHtml:'mention-image-token '+draft});
+    assert.equal(promptInput.innerHTML,rebuilt);
+}
+
 function testCanvasReadOnlyContracts() {
     const smartSrc = fs.readFileSync(path.join(__dirname, '../../static/js/smart-canvas.js'), 'utf8');
     const smartHtml = fs.readFileSync(path.join(__dirname, '../../static/smart-canvas.html'), 'utf8');
@@ -599,6 +669,7 @@ async function main() {
     await testWorkspaceScopeUiReadOnlyStateAndFetchGuard();
     testSmartReadOnlyProvenanceAndClassification();
     testSmartReadOnlyHistoricalInputSnapshotStability();
+    testSavedPromptMarkupIsRebuiltBeforeDisplay();
     testCanvasReadOnlyContracts();
     console.log('canvas readonly mode: passed');
 }

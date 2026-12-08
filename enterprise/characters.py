@@ -390,8 +390,12 @@ class Characters:
             raise CharacterError(403, '无权限读取源角色')
 
         source_row = next((item for item in src_rows if item.get('id') == character_id), None)
-        if not source_row:
+        if not source_row or source_row.get('archived'):
             raise CharacterError(404, '源角色不存在')
+
+        media_urls = self._collect_media_urls(source_row)
+        if any(not self.can_access(principal, url) for url in media_urls):
+            raise CharacterError(403, '源角色素材不可访问，请重新选择可用角色')
 
         now = int(time.time() * 1000)
         clone_id = uuid.uuid4().hex
@@ -418,7 +422,6 @@ class Characters:
         else:
             saved = self.repository.mutate(actor.user_id, insert)
 
-        media_urls = self._collect_media_urls(saved)
         if actor.schema_v5_ready:
             ws_scope.set_character_scope(
                 clone_id,

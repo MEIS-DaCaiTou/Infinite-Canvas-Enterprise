@@ -2,6 +2,8 @@
 
 更新时间：2026-12-08
 
+**2026-12-08 PR #220 独立复核与必要修复。** v6 第一阶段原三项修复有本机验证依据；另修复公共角色／画布撤下后新复制、智能画布存储提示词 HTML 恢复问题，将只读回放回归接入原企业 CI，并处理完整 CI 暴露的兼容、夹具和写审计缺口。先核修复后最新 Head 检查，再按 #219 → #220 的依赖处理最终 main 差量，由负责人决定合并。v5／v6 第一阶段仍为部分可用，正式安装包与真实脱敏 11.3 副本升级另验；第二阶段及 4.83GB 大包仍未开始，不改变原营销业务顺序。[本轮复核与验证范围](../ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#pr220-review-20261208)
+
 **2026-12-08 Schema v6 第一阶段复核三项修复完成并通过 Python `3.14.6` 扩面回归（v5 记为「部分可用」；v6 第一阶段记为「部分可用」；v6 第二阶段记为「未开始」）。**
 - **MEDIA-CAS-v6 Phase 1 复核收口（状态：部分可用；分支 `feat/media-cas-v6-phase1` 待 Codex 复核后启动 Phase 2）**：针对初轮复核三项缺陷完成定向修复与补测——① 全链路加固 Windows 媒体路径与文件名别名校验（覆盖尾部点、尾部空格、NTFS ADS 冒号、保留设备名、多层编码、目录前缀大小写别名、真实落盘段名精确比对阻断 Windows 8.3 短名、Starlette `raw_path` 前置校验及 `/assets/` 未登记子目录 Fail-Closed）；② 将查 `media_blobs`、物理块发布与入库统一纳入 `stripe_lock(sha256)` + SQLite `BEGIN IMMEDIATE`（并增加同哈希磁盘扫描复用），消除同内容不同扩展名并发上传产生孤立物理文件的竞态；③ 在共享模块恢复本机主机名／网卡、RFC1918 内网私有网段、链路本地地址与协议相对 URL 的绝对地址兼容，并同步修复 `import_canvas_workflow`、`import_local_ai_reference` 及隔离临时目录单测兼容。Python `3.14.6` 共 **515 项通过（0 失败，4 跳过）**，其中新增 C4–C6 与 `test_convergence_resources.py` 共 `38/38` 全部通过。详见[集成修复记录](../ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#media-cas-v6-phase1-fixes-r2-20261208)。
 

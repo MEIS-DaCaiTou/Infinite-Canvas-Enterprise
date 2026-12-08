@@ -10636,10 +10636,10 @@ async def upload_image(files: List[UploadFile] = File(...), workflow: str = "Z-I
     return {"files": uploaded}
 
 @app.post("/api/ai/upload")
-async def upload_ai_reference(request: Request, files: List[UploadFile] = File(...)):
+async def upload_ai_reference(files: List[UploadFile] = File(...), request: Request = None):
     from enterprise.media.ingest import ingest_media_bytes
 
-    owner_user_id = str(request.headers.get("x-enterprise-user-id") or "").strip()
+    owner_user_id = str(request.headers.get("x-enterprise-user-id") or "").strip() if request is not None else ""
     uploaded = []
     image_exts = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
     video_exts = {".mp4", ".webm", ".mov", ".m4v", ".flv"}

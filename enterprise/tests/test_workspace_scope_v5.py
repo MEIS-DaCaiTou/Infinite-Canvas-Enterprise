@@ -822,6 +822,111 @@ def test_personal_character_copy_retains_independent_media_access_after_source_r
     assert interceptors.can_access_resource(u["b"], img_sheet) is False
 
 
+@pytest.mark.parametrize("scope,publisher", [("department", "a"), ("company", "sys")])
+def test_withdrawn_public_character_cannot_create_new_personal_grants(env_v5, scope, publisher):
+    """撤下公共角色后禁止新复制，既有个人副本保留到主动删除为止。"""
+    from enterprise.character_repository import CharacterError
+
+    users = env_v5["users"]
+    repo = CharacterRepository(env_v5["data_root"])
+    chars = Characters(repo, interceptors.normalize_resource_url, interceptors.can_access_resource)
+    image = f"/assets/output/withdrawn_{scope}_character.png"
+    edb.record_resource_owner(users[publisher]["user_id"], image, "test")
+    department = "dept_design" if scope == "department" else ""
+    shared = chars.save(users[publisher], {
+        "name": "可撤下公共角色", "images": [image], "cover_url": image,
+        "scope": scope, "department_id": department,
+    })
+    clone_args = dict(source_scope=scope, source_department_id=department, target_scope="personal")
+    existing_copy = chars.promote(users["b"], shared["id"], **clone_args)
+    chars.remove(users[publisher], shared["id"], shared["revision"],
+                 scope=scope, department_id=department)
+
+    assert interceptors.can_access_resource(users["b"], image) is True
+    assert ws_scope.resource_public_ref_count(image) == 0
+    before = repo.list("u_b")
+    with pytest.raises(CharacterError) as error:
+        chars.promote(users["b"], shared["id"], **clone_args)
+    assert error.value.status == 404
+    assert repo.list("u_b") == before
+
+    chars.remove(users["b"], existing_copy["id"], existing_copy["revision"], scope="personal")
+    assert interceptors.can_access_resource(users["b"], image) is False
+    with pytest.raises(CharacterError) as error:
+        chars.promote(users["b"], shared["id"], **clone_args)
+    assert error.value.status == 404
+    assert interceptors.can_access_resource(users["b"], image) is False
+    assert edb.get_resource_owner(image) == users[publisher]["user_id"]
+
+
+@pytest.mark.parametrize("scope", ["department", "company"])
+def test_withdrawn_public_canvas_cannot_create_new_snapshot(env_v5, scope):
+    """回收站中的公共画布不再可复制，撤下前的个人快照保持独立可读。"""
+    users = env_v5["users"]
+    image = f"/assets/output/withdrawn_{scope}_canvas.png"
+    edb.record_resource_owner("u_a", image, "test")
+    department = "dept_design" if scope == "department" else ""
+    canvas_id = f"withdrawn_{scope}_canvas"
+    source_path = env_v5["data_root"] / "canvases" / f"{canvas_id}.json"
+    document = {"id": canvas_id, "title": "可撤下公共画布", "kind": "smart", "project": "default",
+                "nodes": [{"id": "image", "type": "image", "url": image}]}
+    source_path.write_text(json.dumps(document), encoding="utf-8")
+    ws_scope.set_canvas_scope(canvas_id, scope=scope, department_id=department, contributor_user_id="u_a")
+    ws_scope.sync_resource_scope_diff([], [image], scope, department_id=department)
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def identity(request: Request, call_next):
+        request.state.user = users["b"]
+        return await call_next(request)
+
+    app.include_router(create_workspace_router(), prefix="/enterprise")
+
+    async def check():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            endpoint = f"/enterprise/api/workspace/canvases/{canvas_id}/clone"
+            original_copy = await client.post(endpoint, json={"target_scope": "personal"})
+            assert original_copy.status_code == 200, original_copy.text
+            copy_id = original_copy.json()["canvas"]["id"]
+            copy_path = source_path.with_name(f"{copy_id}.json")
+            copy_bytes = copy_path.read_bytes()
+            document["deleted_at"] = 1796715000000
+            source_path.write_text(json.dumps(document), encoding="utf-8")
+            ws_scope.sync_resource_scope_diff([image], [], scope, department_id=department)
+            before = set(source_path.parent.iterdir())
+            denied = await client.post(endpoint, json={"target_scope": "personal"})
+            assert denied.status_code == 404, denied.text
+            assert set(source_path.parent.iterdir()) == before
+            assert copy_path.read_bytes() == copy_bytes
+            assert interceptors.can_access_resource(users["b"], image) is True
+
+    asyncio.run(check())
+
+
+def test_character_copy_rechecks_current_media_access_before_creating_grants(env_v5):
+    """历史角色仍在但素材已撤权时，复制失败且不创建目标记录或个人授权。"""
+    from enterprise.character_repository import CharacterError
+
+    users = env_v5["users"]
+    repo = CharacterRepository(env_v5["data_root"])
+    chars = Characters(repo, interceptors.normalize_resource_url, interceptors.can_access_resource)
+    image = "/assets/output/character_media_no_longer_shared.png"
+    edb.record_resource_owner("u_a", image, "test")
+    shared = chars.save(users["a"], {
+        "name": "历史公共角色", "images": [image], "cover_url": image,
+        "scope": "department", "department_id": "dept_design",
+    })
+    ws_scope.sync_resource_scope_diff([image], [], "department", department_id="dept_design")
+    assert interceptors.can_access_resource(users["b"], image) is False
+    before = repo.list("u_b")
+    with pytest.raises(CharacterError) as error:
+        chars.promote(users["b"], shared["id"], source_scope="department",
+                      source_department_id="dept_design", target_scope="personal")
+    assert error.value.status == 403
+    assert repo.list("u_b") == before
+    assert interceptors.can_access_resource(users["b"], image) is False
+
+
 def test_public_character_save_and_revoke_uses_idempotent_diff_grants(env_v5):
     """复现并验证问题 2：公共角色多次保存/换图/重放均按差量幂等计次，撤下后非副本成员失权、副本成员保留、物理文件不删。"""
     data_root = env_v5["data_root"]

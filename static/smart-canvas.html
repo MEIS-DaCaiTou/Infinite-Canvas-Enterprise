@@ -539,7 +539,7 @@
     <link rel="stylesheet" href="/static/css/canvas-node-references.css?v=20261202.node-edit-final">
     <script src="/static/js/canvas-node-smart-edit.js?v=20261202.node-edit-final"></script>
     <script src="/static/js/canvas-node-references.js?v=20261202.node-edit-final"></script>
-    <script src="/static/js/smart-canvas.js?v=20261207.5"></script>
+    <script src="/static/js/smart-canvas.js?v=20261208.safe-prompt"></script>
     <script src="/static/js/canvas-dock.js?v=20261029.2" defer></script>
     <script>
         (function(){
@@ -551,7 +551,6 @@
                     onProjectMoved: (projId) => {
                         try {
                             if(typeof canvas !== 'undefined' && canvas) canvas.project = projId;
-                            if(typeof sourceProjectId !== 'undefined') sourceProjectId = projId;
                         } catch(_) {}
                     },
                 });

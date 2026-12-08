@@ -12055,9 +12055,10 @@ function setPromptDraftForNode(node, text){
 function loadPromptDraft(subject){
     if(subject?.promptDraftHtml){
         const hasToken = String(subject.promptDraftHtml || '').includes('mention-image-token');
-        promptInput.innerHTML = hasToken
+        const draftHtml = hasToken
             ? subject.promptDraftHtml
             : (promptHtmlWithMentionTokens(subject.runPrompt || subject.promptDraftText || '', subject.runPromptRefs || []) || subject.promptDraftHtml);
+        promptInput.innerHTML = safeSmartPromptDraftHtml(draftHtml);
     } else if(typeof subject?.runPrompt === 'string'){
         const rebuilt = promptHtmlWithMentionTokens(subject.runPrompt, subject.runPromptRefs || []);
         if(rebuilt) promptInput.innerHTML = rebuilt;
@@ -12227,7 +12228,7 @@ function loadSmartReadOnlyPrompt(node){
     ];
     const draftMatchesRun = !node?.runPrompt || String(node?.promptDraftText || '').trim() === String(node.runPrompt).trim();
     if(draftMatchesRun && node?.promptDraftHtml && String(node.promptDraftHtml).includes('mention-image-token')){
-        promptInput.innerHTML = node.promptDraftHtml;
+        promptInput.innerHTML = safeSmartPromptDraftHtml(node.promptDraftHtml);
     } else if(rawPrompt){
         const rebuilt = promptHtmlWithMentionTokens(rawPrompt, refs);
         if(rebuilt) promptInput.innerHTML = rebuilt;
@@ -13264,7 +13265,43 @@ function mentionTokenHtml(img){
     const kind = mediaKindForItem(img);
     const name = img.alias || img.name || (kind === 'audio' ? '音频' : kind === 'video' ? '视频' : '图片');
     const media = mentionTokenMediaHtml(img, kind);
-    return `<span class="mention-image-token" contenteditable="false" data-url="${escapeHtml(img.url)}" data-kind="${escapeHtml(kind)}" data-name="${escapeHtml(name)}" data-node-id="${escapeHtml(img.nodeId || '')}" data-image-index="${escapeHtml(img.imageIndex ?? '')}">${media}<span>${escapeHtml(name)}</span></span>`;
+    const assetUris = img.asset_uris && typeof img.asset_uris === 'object' ? img.asset_uris : {};
+    return `<span class="mention-image-token" contenteditable="false" data-url="${escapeHtml(img.url)}" data-kind="${escapeHtml(kind)}" data-name="${escapeHtml(name)}" data-node-id="${escapeHtml(img.nodeId || '')}" data-image-index="${escapeHtml(img.imageIndex ?? '')}" data-asset-uris="${escapeHtml(JSON.stringify(assetUris))}">${media}<span>${escapeHtml(name)}</span></span>`;
+}
+function safeSmartPromptDraftHtml(html){
+    // Saved canvas JSON can come from another member or a workflow import. Parse in
+    // inert template content and rebuild mention tokens with the existing renderer;
+    // no saved element attributes or active markup enter the live editor.
+    const template = document.createElement('template');
+    template.innerHTML = String(html || '');
+    const blocked = new Set(['SCRIPT','STYLE','TEMPLATE','IFRAME','OBJECT','EMBED','SVG','MATH','LINK','META','BASE']);
+    const blocks = new Set(['DIV','P','LI','SECTION','ARTICLE','HEADER','FOOTER','BLOCKQUOTE']);
+    const clean = node => {
+        if(node.nodeType === 3) return escapeHtml(node.textContent || '');
+        if(node.nodeType !== 1 || blocked.has(node.tagName)) return '';
+        if(node.tagName === 'SPAN' && node.classList?.contains('mention-image-token')){
+            const url = String(node.dataset.url || '').trim();
+            let allowed = false;
+            try {
+                const parsed = new URL(url, window.location.href);
+                allowed = ['http:', 'https:', 'blob:'].includes(parsed.protocol)
+                    || (parsed.protocol === 'data:' && /^data:(image|video|audio)\//i.test(url));
+            } catch(_) {}
+            const name = node.dataset.name || node.textContent || '图片';
+            if(!url || !allowed) return escapeHtml('@' + name);
+            let assetUris = {};
+            try {
+                const parsed = JSON.parse(node.dataset.assetUris || '{}');
+                if(parsed && typeof parsed === 'object' && !Array.isArray(parsed)) assetUris = parsed;
+            } catch(_) {}
+            return mentionTokenHtml({url, name, kind:node.dataset.kind || 'image', nodeId:node.dataset.nodeId || '',
+                imageIndex:node.dataset.imageIndex ?? '', asset_uris:assetUris});
+        }
+        if(node.tagName === 'BR') return '<br>';
+        const content = Array.from(node.childNodes || [], clean).join('');
+        return blocks.has(node.tagName) ? `<div>${content}</div>` : content;
+    };
+    return Array.from(template.content.childNodes, clean).join('');
 }
 function mentionTokenMediaHtml(img, kind=mediaKindForItem(img)){
     if(kind === 'audio'){
@@ -14968,9 +15005,10 @@ function syncCascadeRunButton(node=selectedNode()){
 function loadNodePromptDraftToInput(node){
     if(node?.promptDraftHtml) {
         const hasToken = String(node.promptDraftHtml || '').includes('mention-image-token');
-        promptInput.innerHTML = hasToken
+        const draftHtml = hasToken
             ? node.promptDraftHtml
             : (promptHtmlWithMentionTokens(node.runPrompt || node.promptDraftText || '', node.runPromptRefs || []) || node.promptDraftHtml);
+        promptInput.innerHTML = safeSmartPromptDraftHtml(draftHtml);
     } else {
         const rebuilt = promptHtmlWithMentionTokens(node?.runPrompt || '', node?.runPromptRefs || []);
         if(rebuilt) promptInput.innerHTML = rebuilt;

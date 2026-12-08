@@ -485,6 +485,8 @@ def create_router() -> APIRouter:
                 raise HTTPException(503, "源画布暂不可读") from None
             if not isinstance(src_data, dict):
                 raise HTTPException(503, "源画布格式无效")
+            if src_data.get("deleted_at"):
+                raise HTTPException(404, "源画布不存在或已撤下")
 
             target_project_id = str(body.get("target_project_id") or "").strip()
             if not target_project_id or target_project_id.startswith(("__dept_default__", "__company_default__")) or target_project_id == "default":

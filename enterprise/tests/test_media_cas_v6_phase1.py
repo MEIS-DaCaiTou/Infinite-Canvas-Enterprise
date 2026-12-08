@@ -156,10 +156,16 @@ def _seed_v4_11_3_copy(tmp_path: Path, snap_v4: dict) -> Path:
 @pytest.fixture
 def env_v6(tmp_path: Path, monkeypatch):
     """构建隔离的 Schema v6 运行环境与多租户账号，并将 main.py / enterprise 指向隔离路径。"""
-    import main as app_main
+    from enterprise import paths as enterprise_paths
 
     roots = derive_development_path_roots(tmp_path)
+    # The path-contract suite deliberately clears the process root after each
+    # test. Install this fixture's own roots before main's first import, and
+    # restore the previous process context through monkeypatch on teardown.
+    monkeypatch.setattr(enterprise_paths, "_installed_roots", None)
+    enterprise_paths.install_path_roots_for_process(roots)
     for d in (
+        roots.APP_ROOT / "static",
         roots.DATA_ROOT / "canvases",
         roots.DATA_ROOT / "conversations",
         roots.UPLOAD_ROOT / "assets" / "input",
@@ -170,6 +176,8 @@ def env_v6(tmp_path: Path, monkeypatch):
         roots.CACHE_ROOT / "media_previews",
     ):
         d.mkdir(parents=True, exist_ok=True)
+
+    import main as app_main
 
     db_path = roots.DATA_ROOT / "enterprise.db"
     with closing(sqlite3.connect(db_path)) as conn:
