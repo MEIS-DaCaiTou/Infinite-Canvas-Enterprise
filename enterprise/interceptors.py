@@ -285,7 +285,11 @@ def is_static_asset(path: str) -> bool:
 
 
 def is_public_asset_path(path: str) -> bool:
+    from enterprise.media.paths import has_unsafe_media_path_segment, is_forbidden_blob_url
+
     normalized = "/" + path.lstrip("/")
+    if is_forbidden_blob_url(normalized) or has_unsafe_media_path_segment(normalized, check_query=False):
+        return False
     return any(normalized.startswith(prefix) for prefix in _PUBLIC_ASSET_PREFIXES)
 
 
@@ -1398,41 +1402,29 @@ def _resource_from_comfy_file_fields(value: Any) -> str:
 
 
 def normalize_resource_url(value: str) -> str:
-    """将本地资源 URL 规范化到 /assets/... 或 /output/...，远程 URL 与 /.blobs/ 返回空。"""
-    from enterprise.media.paths import is_forbidden_blob_url
+    """将本地/内网同服务资源 URL 规范化到 /assets/... 或 /output/...，远程、/.blobs/ 与路径别名返回空。"""
+    from enterprise.media.paths import normalize_media_logical_url
 
-    text = str(value or "").strip()
-    if not text or is_forbidden_blob_url(text):
-        return ""
-    if text.startswith("api/"):
-        text = "/" + text
-    parsed = urlparse(text)
-    if (parsed.scheme in {"http", "https"} or parsed.netloc) and not _is_local_absolute_resource(parsed):
-        return ""
-    path = unquote(parsed.path or text.split("?", 1)[0])
-    query = parse_qs(parsed.query or "")
-    simple_query = {key: values[-1] if values else "" for key, values in query.items()}
-
-    if path == "/api/download-output" or path == "/api/media-preview":
-        return normalize_resource_url(simple_query.get("url", ""))
-    if path == "/api/view":
-        return _resource_from_api_view(simple_query)
-    if path.startswith("/assets/") or path.startswith("/output/"):
-        clean = "/" + "/".join(
-            part for part in path.replace("\\", "/").split("/") if part not in {"", ".", ".."}
-        )
-        return clean
-    return ""
+    return normalize_media_logical_url(
+        value,
+        allowed_ports={GATEWAY_PORT, UPSTREAM_PORT},
+        allow_input_shorthand=False,
+    )
 
 
 def _is_public_resource(resource_url: str) -> bool:
+    from enterprise.media.paths import has_unsafe_media_path_segment, is_forbidden_blob_url
+
+    if not resource_url or is_forbidden_blob_url(resource_url) or has_unsafe_media_path_segment(resource_url, check_query=False):
+        return False
     return any(resource_url.startswith(prefix) for prefix in _PUBLIC_ASSET_PREFIXES)
 
 
 def _is_protected_resource(resource_url: str) -> bool:
     if not resource_url or _is_public_resource(resource_url):
         return False
-    return any(resource_url.startswith(prefix) for prefix in _PROTECTED_LOCAL_RESOURCE_PREFIXES)
+    lowered = resource_url.lower()
+    return any(lowered.startswith(prefix) for prefix in _PROTECTED_LOCAL_RESOURCE_PREFIXES)
 
 
 def _extract_local_resource_urls(value: Any, found: Optional[set[str]] = None) -> set[str]:
@@ -1786,14 +1778,40 @@ def _reconcile_canvas_resource_ownership(canvas_id: str, data: Any, source: str)
 
 
 def can_access_resource(user: dict, resource_url: str) -> bool:
-    """判断本地资源是否属于当前用户可访问的画布/对话/资源归属（兼容 Schema v6 独立逻辑生命周期）。"""
-    from enterprise.media.paths import is_forbidden_blob_url
+    """判断本地资源是否属于当前用户可访问的画布/对话/资源归属（兼容 Schema v6 独立逻辑生命周期与路径别名防护）。"""
+    from enterprise.media.paths import (
+        has_unsafe_media_path_segment,
+        is_forbidden_blob_url,
+        is_local_absolute_url,
+    )
     from enterprise.media.resolver import lookup_logical_ref
 
-    if is_forbidden_blob_url(resource_url):
+    allowed_ports = {GATEWAY_PORT, UPSTREAM_PORT}
+    if is_forbidden_blob_url(resource_url) or has_unsafe_media_path_segment(
+        resource_url,
+        check_query=True,
+        allowed_ports=allowed_ports,
+    ):
         return False
+
     normalized = normalize_resource_url(resource_url)
+    if not normalized:
+        raw_text = str(resource_url or "").strip()
+        if raw_text:
+            probe = "/" + raw_text if raw_text.startswith("api/") else raw_text
+            parsed = urlparse(probe)
+            if (not parsed.scheme and not parsed.netloc) or is_local_absolute_url(parsed, allowed_ports=allowed_ports):
+                raw_path_low = unquote(parsed.path or "").replace("\\", "/").lower()
+                if raw_path_low.startswith(("/assets/", "/output/", "assets/", "output/")):
+                    return False
+        return True
+
+    if _is_public_resource(normalized):
+        return True
     if not _is_protected_resource(normalized):
+        # /assets/ 下除公开白名单与受保护目录外的未登记子目录默认拒绝（Fail-Closed）
+        if normalized.lower().startswith(("/assets/", "/output/")):
+            return False
         return True
 
     user_id = _user_id(user)
@@ -1990,15 +2008,16 @@ def _resource_urls_from_request(
     urls: set[str] = set()
     normalized_path = "/" + path.lstrip("/")
 
-    if path.startswith("assets/") or path.startswith("output/"):
+    path_low = path.lstrip("/").lower()
+    if path_low.startswith("assets/") or path_low.startswith("output/"):
         resource_url = normalize_resource_url(normalized_path)
-        if _is_protected_resource(resource_url):
+        if resource_url and not _is_public_resource(resource_url):
             urls.add(resource_url)
-    elif path in {"api/download-output", "api/media-preview", "api/image-jpeg"}:
+    elif path_low in {"api/download-output", "api/media-preview", "api/image-jpeg"}:
         resource_url = normalize_resource_url(_query_get(query_params, "url"))
-        if _is_protected_resource(resource_url):
+        if resource_url and not _is_public_resource(resource_url):
             urls.add(resource_url)
-    elif path == "api/view":
+    elif path_low == "api/view":
         query = {
             "filename": _query_get(query_params, "filename"),
             "type": _query_get(query_params, "type"),
@@ -2126,14 +2145,27 @@ def _pre_process_sync(
     """
     返回 None 表示放行；返回 JSONResponse 表示拒绝并直接响应。
     """
-    from enterprise.media.paths import is_forbidden_blob_url
+    from enterprise.media.paths import has_unsafe_media_path_segment, is_forbidden_blob_url
 
-    if is_forbidden_blob_url("/" + path.lstrip("/")):
+    allowed_ports = {GATEWAY_PORT, UPSTREAM_PORT}
+    probe_path = "/" + path.lstrip("/")
+    path_low = path.lstrip("/").lower()
+    if is_forbidden_blob_url(probe_path):
+        return _deny_not_found("资源不存在或无权限访问")
+    if path_low.startswith(("assets/", "output/")) and has_unsafe_media_path_segment(
+        probe_path,
+        check_query=False,
+        allowed_ports=allowed_ports,
+    ):
         return _deny_not_found("资源不存在或无权限访问")
     if query_params:
         for qk in ("url", "filename", "subfolder", "path"):
-            if is_forbidden_blob_url(_query_get(query_params, qk)):
+            qval = _query_get(query_params, qk)
+            if is_forbidden_blob_url(qval):
                 return _deny_not_found("资源不存在或无权限访问")
+            if path_low in {"api/download-output", "api/media-preview", "api/image-jpeg", "api/view"} and qval:
+                if has_unsafe_media_path_segment(qval, check_query=True, allowed_ports=allowed_ports):
+                    return _deny_not_found("资源不存在或无权限访问")
 
     is_admin = _is_admin(user)
 

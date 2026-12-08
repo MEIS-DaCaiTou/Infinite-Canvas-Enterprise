@@ -22,7 +22,15 @@ from starlette.staticfiles import StaticFiles
 
 from enterprise import db as edb
 from enterprise.media.drivers import LocalCasDriver
-from enterprise.media.paths import is_forbidden_blob_url, normalize_media_logical_url, safe_join_under
+from enterprise.media.paths import (
+    _is_blob_segment,
+    _split_clean_segments,
+    has_unsafe_media_path_segment,
+    is_forbidden_blob_url,
+    is_path_inside_blobs,
+    normalize_media_logical_url,
+    safe_join_under,
+)
 from enterprise.migrations.media_cas_v6 import is_media_cas_schema_ready
 
 
@@ -43,8 +51,14 @@ def _default_upload_root() -> Path:
     return Path(edb.PATH_ROOTS.UPLOAD_ROOT).resolve()
 
 
-def _open_readonly_db_if_exists() -> sqlite3.Connection | None:
-    """仅当企业数据库文件已存在时以只读方式连接，绝不触发建库或改表。"""
+def _open_readonly_db_if_exists(eff_upload_root: Path | None = None) -> sqlite3.Connection | None:
+    """仅当企业数据库文件已存在且属于当前 upload_root 时以只读方式连接，绝不触发建库或改表。"""
+    if eff_upload_root is not None:
+        try:
+            if eff_upload_root.resolve() != _default_upload_root():
+                return None
+        except OSError:
+            return None
     try:
         db_path = Path(edb.resolve_database_path(edb.PATH_ROOTS, edb.DB_PATH))
     except Exception:
@@ -66,13 +80,17 @@ def lookup_logical_ref(
     logical_url: str,
     *,
     conn: sqlite3.Connection | None = None,
+    upload_root: Path | str | None = None,
 ) -> dict | None:
     """只读查询 `media_logical_refs`（含已软删记录），供解析器与网关鉴权层共用。"""
+    if is_forbidden_blob_url(logical_url) or has_unsafe_media_path_segment(logical_url):
+        return None
     normalized = normalize_media_logical_url(logical_url)
     if not normalized:
         return None
+    eff_root = Path(upload_root).resolve() if upload_root is not None else None
     own_conn = conn is None
-    db_conn = _open_readonly_db_if_exists() if own_conn else conn
+    db_conn = _open_readonly_db_if_exists(eff_root) if own_conn else conn
     if db_conn is None:
         return None
     try:
@@ -97,10 +115,16 @@ def lookup_logical_ref(
             db_conn.close()
 
 
-def _has_active_scope_grant(logical_url: str, *, conn: sqlite3.Connection | None = None) -> bool:
+def _has_active_scope_grant(
+    logical_url: str,
+    *,
+    conn: sqlite3.Connection | None = None,
+    upload_root: Path | str | None = None,
+) -> bool:
     """检查指定逻辑 URL 是否仍被有效的公共空间或个人副本授权引用（防止原件软删破坏合法副本）。"""
+    eff_root = Path(upload_root).resolve() if upload_root is not None else None
     own_conn = conn is None
-    db_conn = _open_readonly_db_if_exists() if own_conn else conn
+    db_conn = _open_readonly_db_if_exists(eff_root) if own_conn else conn
     if db_conn is None:
         return False
     try:
@@ -136,15 +160,35 @@ def _resolve_legacy_file(
         rel = normalized_url[len("/output/"):]
     else:
         return None
-    candidate = safe_join_under(root, rel)
+    expected_parts = _split_clean_segments(rel)
+    if not expected_parts:
+        return None
+    candidate = safe_join_under(root, *expected_parts)
     if candidate is None:
         return None
-    try:
-        if candidate.is_file():
-            return candidate
-    except OSError:
+    if is_path_inside_blobs(candidate, upload_root):
         return None
-    return None
+    try:
+        real_root = root.resolve(strict=True)
+        real_candidate = candidate.resolve(strict=True)
+        if not real_candidate.is_file() or real_candidate == real_root:
+            return None
+        if is_path_inside_blobs(real_candidate, upload_root):
+            return None
+        actual_parts = real_candidate.relative_to(real_root).parts
+    except (OSError, ValueError):
+        return None
+
+    # 真实落盘路径校验：彻底阻断 Windows 8.3 短文件名别名、NTFS 尾点/尾空格别名与符号链接跳转
+    if any(_is_blob_segment(seg) for seg in actual_parts):
+        return None
+    if normalized_url.startswith("/assets/images/"):
+        if tuple(seg.lower() for seg in actual_parts) != tuple(seg.lower() for seg in expected_parts):
+            return None
+    else:
+        if actual_parts != tuple(expected_parts):
+            return None
+    return real_candidate
 
 
 def resolve_readable_media(
@@ -160,7 +204,7 @@ def resolve_readable_media(
     raw = url.get("url", "") if isinstance(url, dict) else url
     if not isinstance(raw, str) or not raw.strip():
         return None
-    if is_forbidden_blob_url(raw):
+    if is_forbidden_blob_url(raw) or has_unsafe_media_path_segment(raw):
         return None
     normalized = normalize_media_logical_url(raw)
     if not normalized:
@@ -173,11 +217,13 @@ def resolve_readable_media(
     # 若调用方显式覆写了 assets_dir（如单元测试 monkeypatch main.ASSETS_DIR），同步推导其对应的 upload_root
     if upload_root is None and eff_assets_dir is not None and eff_assets_dir.name.lower() == "assets":
         eff_upload_root = eff_assets_dir.parent
+    elif upload_root is None and eff_output_dir is not None and eff_output_dir.name.lower() == "output":
+        eff_upload_root = eff_output_dir.parent
 
-    ref = lookup_logical_ref(normalized, conn=conn)
+    ref = lookup_logical_ref(normalized, conn=conn, upload_root=eff_upload_root)
     if ref is not None:
         if not include_deleted and ref.get("deleted_at") is not None:
-            if not _has_active_scope_grant(normalized, conn=conn):
+            if not _has_active_scope_grant(normalized, conn=conn, upload_root=eff_upload_root):
                 return None
         if ref.get("storage_driver") == "local" and int(ref.get("immutability_verified") or 0) == 1:
             driver = LocalCasDriver(eff_upload_root)
@@ -238,7 +284,7 @@ def resolve_readable_file(
 
 
 class CasFallbackStaticFiles(StaticFiles):
-    """支持 CAS 双栈解析与 `/.blobs/` 硬拦截的静态文件挂载组件。
+    """支持 CAS 双栈解析、Windows 路径别名阻断与 `/.blobs/` 硬拦截的静态文件挂载组件。
 
     完整保留 Starlette `StaticFiles` 原生的 `Range`（视频分段播放 206）、`HEAD`、
     `ETag`、`Last-Modified` 与条件缓存协商能力。
@@ -259,9 +305,25 @@ class CasFallbackStaticFiles(StaticFiles):
     async def get_response(self, path: str, scope) -> Response:
         if scope.get("method", "GET").upper() not in ("GET", "HEAD"):
             return PlainTextResponse("Method Not Allowed", status_code=405)
-        rel = str(path or "").lstrip("/")
+
+        # 先校验 ASGI 原始请求路径（raw_path / path），避免 Starlette get_path 在 Windows 上用
+        # os.path.normpath 提前转换分隔符或折叠路径段别名
+        raw_path_bytes = scope.get("raw_path")
+        raw_scope_path = (
+            raw_path_bytes.decode("latin-1", errors="ignore")
+            if isinstance(raw_path_bytes, (bytes, bytearray)) and raw_path_bytes
+            else str(scope.get("path") or "")
+        )
+        if raw_scope_path and (
+            is_forbidden_blob_url(raw_scope_path)
+            or has_unsafe_media_path_segment(raw_scope_path, check_query=False)
+        ):
+            return PlainTextResponse("Not Found", status_code=404)
+
+        # Starlette StaticFiles.get_path 在 Windows 上会用 os.path.join 生成反斜杠分隔符，还原为 POSIX 逻辑路径
+        rel = str(path or "").replace("\\", "/").lstrip("/")
         logical_url = f"{self.url_prefix}/{rel}" if rel else self.url_prefix
-        if is_forbidden_blob_url(logical_url):
+        if is_forbidden_blob_url(logical_url) or has_unsafe_media_path_segment(logical_url, check_query=False):
             return PlainTextResponse("Not Found", status_code=404)
 
         upload_root = self._upload_root_getter() if self._upload_root_getter else _default_upload_root()

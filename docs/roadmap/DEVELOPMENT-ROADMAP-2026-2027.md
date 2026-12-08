@@ -2,6 +2,9 @@
 
 更新时间：2026-12-08
 
+**2026-12-08 Schema v6 第一阶段复核三项修复完成并通过 Python `3.14.6` 扩面回归（v5 记为「部分可用」；v6 第一阶段记为「部分可用」；v6 第二阶段记为「未开始」）。**
+- **MEDIA-CAS-v6 Phase 1 复核收口（状态：部分可用；分支 `feat/media-cas-v6-phase1` 待 Codex 复核后启动 Phase 2）**：针对初轮复核三项缺陷完成定向修复与补测——① 全链路加固 Windows 媒体路径与文件名别名校验（覆盖尾部点、尾部空格、NTFS ADS 冒号、保留设备名、多层编码、目录前缀大小写别名、真实落盘段名精确比对阻断 Windows 8.3 短名、Starlette `raw_path` 前置校验及 `/assets/` 未登记子目录 Fail-Closed）；② 将查 `media_blobs`、物理块发布与入库统一纳入 `stripe_lock(sha256)` + SQLite `BEGIN IMMEDIATE`（并增加同哈希磁盘扫描复用），消除同内容不同扩展名并发上传产生孤立物理文件的竞态；③ 在共享模块恢复本机主机名／网卡、RFC1918 内网私有网段、链路本地地址与协议相对 URL 的绝对地址兼容，并同步修复 `import_canvas_workflow`、`import_local_ai_reference` 及隔离临时目录单测兼容。Python `3.14.6` 共 **515 项通过（0 失败，4 跳过）**，其中新增 C4–C6 与 `test_convergence_resources.py` 共 `38/38` 全部通过。详见[集成修复记录](../ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#media-cas-v6-phase1-fixes-r2-20261208)。
+
 **2026-12-08 v5 合流隔离页面复验完成（记为「部分可用」），Schema v6 第一阶段（上传去重、旧素材兼容、升级与恢复）本地完成并通过 Python `3.14.6` 与隔离页面验收（第一阶段记为「部分可用」，第二阶段大包迁移与中断恢复记为「未开始」）。**
 - **WS-v5（状态：部分可用；基线 `feat/integrate-workspace-v5-pr219` @ `5098fb3` 待最终合流发版）**：完成合流核对（0 冲突、完整保留 PR #219 能力）及隔离浏览器实测，确认公共画布正文图作封面后清空／重复清空／替换不裂图且跨部门隔离严格生效。
 - **MEDIA-CAS-v6 Phase 1（状态：部分可用；分支 `feat/media-cas-v6-phase1` 待复核后衔接 Phase 2，不强制发布中间版本）**：完成 `enterprise/migrations/media_cas_v6.py` 与 6 处目标注册表对齐、独立共享媒体包 `enterprise/media/`、全量双栈读入口 R1–R9（含 `Range 206`、共享缩略图缓存、防写 `.blobs/`）、上传与小包工作流导入去重 W1/W2、多层 `/.blobs/` 硬阻断及 v5+v6 联合生命周期保护。Python `3.14.6` 共 **452 项通过（0 失败）**，含 A1–A4、B1–B2、C1–C3 及 Windows NTFS 10 并发上传与路径写入审计；由 `11.3 (v4)` 连续升至 `v6` 的隔离实例经真实浏览器验证双用户上传同图物理精确 1 份且多租户与旧图兼容无误。详见[集成修复记录](../ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#media-cas-v6-phase1-and-v5-qa-20261208)。

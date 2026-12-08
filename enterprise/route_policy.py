@@ -176,8 +176,13 @@ def is_allowed_websocket_path(path: str) -> bool:
 
 
 def is_allowed_public_static_path(path: str) -> bool:
+    from enterprise.media.paths import has_unsafe_media_path_segment, is_forbidden_blob_url
+
     normalized = str(path or "")
     if not _decoded_path_is_safe(normalized):
+        return False
+    probe = "/" + normalized.lstrip("/")
+    if is_forbidden_blob_url(probe) or has_unsafe_media_path_segment(probe, check_query=False):
         return False
     return (
         normalized == "favicon.ico"
@@ -186,12 +191,15 @@ def is_allowed_public_static_path(path: str) -> bool:
 
 
 def is_allowed_protected_resource_path(method: str, path: str) -> bool:
+    from enterprise.media.paths import has_unsafe_media_path_segment, is_forbidden_blob_url
+
     normalized = str(path or "")
-    return (
-        str(method or "").upper() in {"GET", "HEAD"}
-        and _decoded_path_is_safe(normalized)
-        and any(normalized.startswith(prefix) for prefix in _PROTECTED_RESOURCE_PREFIXES)
-    )
+    if str(method or "").upper() not in {"GET", "HEAD"} or not _decoded_path_is_safe(normalized):
+        return False
+    probe = "/" + normalized.lstrip("/")
+    if is_forbidden_blob_url(probe) or has_unsafe_media_path_segment(probe, check_query=False):
+        return False
+    return any(normalized.startswith(prefix) for prefix in _PROTECTED_RESOURCE_PREFIXES)
 
 
 def registered_upstream_routes() -> tuple[tuple[str, str], ...]:

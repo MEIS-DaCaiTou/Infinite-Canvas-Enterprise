@@ -1,5 +1,30 @@
 # 产品集成修复：供应商图像适配、个人模型与企业入口
 
+<a id="media-cas-v6-phase1-fixes-r2-20261208"></a>
+## 2026-12-08 Schema v6 第一阶段复核三项修复与 Python 3.14.6 扩面回归
+
+**状态：三层空间 v5 仍记为「部分可用」；Schema v6 第一阶段记为「部分可用」（三项复核缺陷与两处既有单测兼容均已修复并完成 Python `3.14.6` 515 项扩面验证，待 Codex 复核）；Schema v6 第二阶段记为「未开始」。** 本轮未推送 GitHub、未合并 `main`、未改动 `VERSION`（`2026.11.3`）、未发布正式版、未触碰生产数据、0 付费模型调用、0 自动物理删除媒体。
+
+**一、三项复核缺陷与兼容修复清单（基于 `feat/media-cas-v6-phase1` @ `53ba109`）。**
+1. **Windows 媒体路径与文件名别名全链路加固**：
+   - `enterprise/media/paths.py`：引入迭代 URL 解码（上限 5 轮未收敛直接拒收）、单段安全检查（拦截目录穿越 `..`/`.`、反斜杠、控制字符、NTFS ADS 冒号 `:`、Windows 尾部点 `.` 与尾部空格、保留设备名、`/assets/` 与 `/output/` 及二级规范目录前缀大小写别名）；移除路径安全判定与 `/api/view` 解析前的 `.strip()`，避免末尾空格被静默裁剪；`is_forbidden_blob_url` 逐轮剥离 `:stream`、空白与尾部点后比对 `.blobs`；外部公网 URL 不受本地 ADS 规则误杀。
+   - `enterprise/media/resolver.py`：`_resolve_legacy_file` 在 `safe_join_under` 后显式校验 `is_path_inside_blobs` 并通过 `Path.resolve(strict=True)` 核对真实落盘段名与请求段名一致（受保护目录要求精确一致，公开 `/assets/images/` 要求小写一致），彻底阻断 Windows 8.3 短文件名别名（如实机 NTFS 卷上的 `BLOBS~1` 与长文件名短名）及符号链接跳转；`CasFallbackStaticFiles.get_response` 在 Starlette `get_path` 归一化前先校验原始 ASGI `raw_path`/`path`，并兼容 Windows 路径分隔符还原。
+   - `enterprise/route_policy.py`、`enterprise/gateway.py`、`enterprise/interceptors.py`、`main.py`：静态与受保护路径白名单、网关入口、前置拦截与 `/api/view` 统一接入别名校验；`interceptors._resource_urls_from_request` 与 `can_access_resource` 对 `/assets/` 下非公开白名单子目录实施统一 Fail-Closed 拦截（包括未登记子目录及 8.3 短名路径），媒体代理参数同步覆盖 `/api/image-jpeg`。
+2. **同内容不同扩展名并发去重修复**：
+   - `enterprise/media/drivers.py`：将 `_PUBLISH_LOCKS` 升级为可重入锁并导出 `stripe_lock(sha256_hex)`，新增 `LocalCasDriver.find_existing_blob_by_sha256` 扫描同 SHA-256 已有任意后缀不可变物理块并在 `publish_staged` 内优先复用。
+   - `enterprise/media/ingest.py`：保持 `stage_stream` 锁外并发流式写盘与算哈希，并将 `SELECT media_blobs → publish_staged → INSERT media_blobs / media_logical_refs / user_resource_map → COMMIT` 完整放入 `stripe_lock(sha256_hex)` 与 SQLite `BEGIN IMMEDIATE` 事务中，彻底消除 `.png`/`.jpg`/`.jpeg`/`.webp`/`.bin` 同内容并发上传落出孤立物理文件的竞态，同时覆盖磁盘已有同哈希物理块但数据库尚未登记的崩溃恢复复用。
+3. **内网／本机绝对媒体地址兼容与既有单测签名恢复**：
+   - `enterprise/media/paths.py` & `enterprise/interceptors.py`：统一下沉 `is_local_resource_host` 与 `is_local_absolute_url`，恢复对本机回环、本机主机名／网卡 IP、RFC1918 内网私有网段（`10/8`、`172.16/12`、`192.168/16`）、链路本地地址（`169.254/16`）以及协议相对地址（`//host[:port]/...`）的完整支持，端口严格限制为 `None` 或 `{GATEWAY_PORT, UPSTREAM_PORT}`，并拒绝非 HTTP(S) 协议、公网地址与非同服务端口；`interceptors.normalize_resource_url` 统一委托共享模块实现。
+   - `main.py`、`enterprise/media/ingest.py`、`enterprise/media/resolver.py`：恢复 `import_canvas_workflow(file: UploadFile = File(...), request: Request = None)` 首参签名并在内部直接按后缀判断媒体类型（实测 FastAPI HTTP POST 仍自动注入真实 `Request` 并写入 `owner_user_id`）；`import_local_ai_reference` 通过 `inspect.signature` 兼容单参测试回调；`ingest.py` 与 `resolver.py` 仅当 `eff_upload_root` 等于当前全局 `edb.PATH_ROOTS.UPLOAD_ROOT` 时自动连接全局 `DB_PATH`，保证独立临时目录单测零跨库污染。
+
+**二、定向补测（C4–C6）与 Python `3.14.6` 扩面回归汇总（`515` 通过 / `0` 失败 / `4` 跳过）。**
+- `tools/check_development_runtime.py`：`Release-aligned development runtime: OK`；`tools/check_docs.py`：`ok: true`（0 错误）。
+- `enterprise/tests/test_media_cas_v6_phase1.py`（**12/12 通过**）+ `enterprise/tests/test_convergence_resources.py`（**26/26 通过**）= **`38/38` 通过**：
+  - **C4**：覆盖 `.blobs` 与私有存量素材的尾部点、尾部空格、URL 编码空格／点、NTFS ADS `::$DATA`、三层编码、目录前缀大小写变体、文件名大小写变体及本机 NTFS 卷真实 Windows 8.3 短名（`BLOBS~1` 与长文件短名），横跨 `route_policy`、`gateway.app`、`interceptors`（含 `can_access_resource` 与 `_pre_process_sync`）、`output_file_from_url`、`CasFallbackStaticFiles` 及 `/api/view`、`/api/media-preview`、`/api/image-jpeg`、`/api/download-output` 全部阻断为 `False` / `None` / `404`；同时确认含中文与中间空格的正常文件名返回 `200`，外链 CDN 含冒号 URL 零误杀。
+  - **C5**：10 线程屏障同步以 `.png`/`.jpg`/`.jpeg`/`.webp`/`.bin` 并发入库同一 1 MiB 负载，验证 0 异常、0 `.part` 残留、`.blobs/` 物理文件精确 1 份、`media_blobs` 精确 1 行、`media_logical_refs` 精确 10 行、全部逻辑引用共享唯一 `storage_key`，且验证崩溃后磁盘遗留 `.png` 物理块被后续 `.jpg` 入库直接复用。
+  - **C6**：覆盖 `192.168.140.80:8000`、`10.20.30.40:3001`、`https://172.16.8.9`、`169.254.10.20:8000`、协议相对地址 `//192.168.140.80:8000/...`、本机主机名及 `/api/view`、`/api/media-preview`、`/api/image-jpeg`、`/api/download-output` 代理形式均正确解析到 CAS 与旧目录物理文件且鉴权一致，同时拒绝公网域名／IP、非同服务端口、缺规范目录前缀、非 HTTP(S) 协议及夹带别名的内网 URL。
+- 关联全量回归全部 0 失败：运行时与文档 `22/22`、三层空间与角色隔离 `49/49`、全新安装／`v4→v5→v6` 升级与故障恢复 `201/201`（1 跳过，含 `test_install_database_preparation.py` 与 `test_install_department_upgrade.py`）、网关安全与 PR #219 兼容 `109/109`（含 `test_sec_1b1_role_auth.py`、`test_sec_1f0_security_audit.py`、`test_proxy_transport.py`）、上传／历史／素材隔离与路径审计 `96/96`（3 跳过，含 `test_history_isolation.py`、`test_task_history_isolation.py`、`test_feature_flags.py`）。
+
 <a id="media-cas-v6-phase1-and-v5-qa-20261208"></a>
 ## 2026-12-08 v5 合流隔离页面验收与 Schema v6 第一阶段（上传去重、旧素材双栈兼容、升级恢复）实现
 

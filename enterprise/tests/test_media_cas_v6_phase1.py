@@ -914,3 +914,306 @@ def test_c3_windows_ntfs_10_concurrent_uploads_same_large_file_no_permission_err
     with closing(sqlite3.connect(db_path)) as conn:
         assert conn.execute("SELECT count(*) FROM media_blobs WHERE sha256 = ?", (expected_sha,)).fetchone()[0] == 1
         assert conn.execute("SELECT count(*) FROM media_logical_refs WHERE blob_sha256 = ?", (expected_sha,)).fetchone()[0] == 10
+
+
+def _windows_short_basename(path: Path) -> str:
+    """在 Windows 启用 8.3 短文件名的卷上查询真实短名，未启用时返回空串。"""
+    import os
+
+    if os.name != "nt":
+        return ""
+    try:
+        import ctypes
+
+        buf = ctypes.create_unicode_buffer(4096)
+        length = ctypes.windll.kernel32.GetShortPathNameW(str(path), buf, len(buf))
+        if not length or length >= len(buf):
+            return ""
+        short_name = Path(buf.value).name
+        if short_name and short_name != path.name:
+            return short_name
+    except Exception:
+        pass
+    return ""
+
+
+def test_c4_windows_media_path_aliases_blocked_across_gateway_interceptors_and_resolver(env_v6):
+    """C4：校验 Windows 路径与文件名别名（尾点、尾空格、NTFS ADS、多层编码、大小写前缀、8.3 短名）在网关、鉴权与双栈解析层全量阻断。"""
+    import httpx
+    from enterprise import gateway, route_policy
+    from enterprise.media.paths import has_unsafe_media_path_segment
+
+    roots = env_v6["roots"]
+    app_main = env_v6["main"]
+    u = env_v6["users"]
+
+    # 1. 准备两类受保护素材：CAS 私有图片 + 存量旧目录私有长文件名图片 + 正常含中文与空格文件
+    cas_bytes = _make_png(36, 36, (120, 60, 210))
+    ing = ingest_media_bytes(
+        cas_bytes,
+        logical_url="/assets/input/cas_alias_owner_a.png",
+        ext=".png",
+        original_name="cas_alias_owner_a.png",
+        media_kind="image",
+        mime_type="image/png",
+        owner_user_id="u_a",
+        source="test_c4",
+        upload_root=roots.UPLOAD_ROOT,
+    )
+
+    legacy_bytes = _make_png(32, 32, (40, 175, 110))
+    legacy_long_name = "private_long_reference_asset_owner_a.png"
+    legacy_path = roots.UPLOAD_ROOT / "assets" / "output" / legacy_long_name
+    legacy_path.write_bytes(legacy_bytes)
+    edb.record_resource_owner("u_a", f"/assets/output/{legacy_long_name}", "test_c4")
+
+    spaced_name = "设计稿 参考 (1).png"
+    spaced_path = roots.UPLOAD_ROOT / "assets" / "output" / spaced_name
+    spaced_path.write_bytes(legacy_bytes)
+    edb.record_resource_owner("u_a", f"/assets/output/{spaced_name}", "test_c4")
+
+    # 2. 构造不可变 .blobs 目录与私有存量素材的 Windows 路径别名清单
+    blob_key = ing.storage_key
+    blob_alias_urls = [
+        f"/assets/.blobs./{blob_key}",
+        f"/assets/.blobs /{blob_key}",
+        f"/assets/.blobs%20/{blob_key}",
+        f"/assets/.blobs%2e/{blob_key}",
+        f"/assets/.blobs::$DATA/{blob_key}",
+        f"/assets/.BLOBS./{blob_key}",
+        f"/assets/%25252eblobs/{blob_key}",
+        f"/assets/.blobs/{blob_key}.",
+    ]
+    private_alias_urls = [
+        f"/assets/output/{legacy_long_name}.",
+        f"/assets/output/{legacy_long_name} ",
+        f"/assets/output/{legacy_long_name}%20",
+        f"/assets/output/{legacy_long_name}::$DATA",
+        f"/assets/OUTPUT/{legacy_long_name}",
+        f"/ASSETS/output/{legacy_long_name}",
+        f"/assets/output/{legacy_long_name.upper()}",
+        f"/assets/input/cas_alias_owner_a.png.",
+        f"/assets/INPUT/cas_alias_owner_a.png",
+    ]
+
+    # 如当前卷开启 Windows 8.3 短文件名，附加真实短名别名核验
+    blobs_short = _windows_short_basename(roots.UPLOAD_ROOT / "assets" / ".blobs")
+    if blobs_short:
+        blob_alias_urls.append(f"/assets/{blobs_short}/{blob_key}")
+    legacy_short = _windows_short_basename(legacy_path)
+    if legacy_short:
+        private_alias_urls.append(f"/assets/output/{legacy_short}")
+
+    # 3. 逐项验证路由白名单、鉴权、前置拦截、双栈文件解析
+    for alias_url in blob_alias_urls + private_alias_urls:
+        rel_path = alias_url.lstrip("/")
+        assert route_policy.is_allowed_public_static_path(rel_path) is False, alias_url
+        assert app_main.output_file_from_url(alias_url) is None, alias_url
+        assert resolve_readable_file(alias_url, upload_root=roots.UPLOAD_ROOT) is None, alias_url
+        # 非法别名与 .blobs 变体对普通用户和管理员均应拒绝（Fail-Closed）
+        if alias_url in blob_alias_urls or alias_url != f"/assets/output/{legacy_long_name.upper()}":
+            assert has_unsafe_media_path_segment(alias_url) or is_forbidden_blob_url(alias_url) or bool(blobs_short or legacy_short), alias_url
+        assert interceptors.can_access_resource(u["b"], alias_url) is False, alias_url
+        if alias_url in blob_alias_urls or has_unsafe_media_path_segment(alias_url):
+            assert interceptors.can_access_resource(u["sys"], alias_url) is False, alias_url
+            assert route_policy.is_allowed_protected_resource_path("GET", rel_path) is False, alias_url
+            pre_resp = interceptors._pre_process_sync(rel_path, "GET", u["b"])
+            assert pre_resp is not None and pre_resp.status_code == 404, alias_url
+
+    # 4. 验证代理查询接口参数同样阻断别名
+    proxy_cases = [
+        ("api/media-preview", {"url": f"/assets/.blobs./{blob_key}", "w": "256"}),
+        ("api/media-preview", {"url": f"/assets/output/{legacy_long_name}.", "w": "256"}),
+        ("api/image-jpeg", {"url": f"/assets/OUTPUT/{legacy_long_name}", "w": "256"}),
+        ("api/download-output", {"url": f"/assets/output/{legacy_long_name}::$DATA"}),
+        ("api/view", {"filename": f"{legacy_long_name}.", "type": "output"}),
+        ("api/view", {"filename": "x.png", "type": "input", "subfolder": "../.blobs."}),
+    ]
+    for endpoint, params in proxy_cases:
+        resp_b = interceptors._pre_process_sync(endpoint, "GET", u["b"], query_params=params)
+        assert resp_b is not None and resp_b.status_code == 404, (endpoint, params)
+        resp_sys = interceptors._pre_process_sync(endpoint, "GET", u["sys"], query_params=params)
+        assert resp_sys is not None and resp_sys.status_code == 404, (endpoint, params)
+
+    # 5. 验证真实上游静态挂载、代理路由与网关 reverse_proxy 对所有别名均返回 404，合法路径保持 200
+    async def _http_alias_checks():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app_main.app), base_url="http://test") as client:
+            for alias_url in blob_alias_urls + private_alias_urls:
+                r = await client.get(alias_url)
+                assert r.status_code == 404, (alias_url, r.status_code)
+            r_view = await client.get("/api/view", params={"filename": f"{legacy_long_name}.", "type": "output"})
+            assert r_view.status_code == 404
+            r_preview = await client.get("/api/media-preview", params={"url": f"/assets/.blobs./{blob_key}"})
+            assert r_preview.status_code == 404
+
+            # 正向验证：规范合法路径及含中文/中间空格的合法文件名依然正常返回 200
+            r_ok_cas = await client.get("/assets/input/cas_alias_owner_a.png")
+            assert r_ok_cas.status_code == 200 and r_ok_cas.content == cas_bytes
+            r_ok_legacy = await client.get(f"/assets/output/{legacy_long_name}")
+            assert r_ok_legacy.status_code == 200 and r_ok_legacy.content == legacy_bytes
+            r_ok_spaced = await client.get(f"/assets/output/{spaced_name}")
+            assert r_ok_spaced.status_code == 200 and r_ok_spaced.content == legacy_bytes
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway.app), base_url="http://test") as gw_client:
+            for alias_url in (
+                f"/assets/.blobs./{blob_key}",
+                f"/assets/.blobs%20/{blob_key}",
+                f"/assets/.blobs::$DATA/{blob_key}",
+                f"/assets/output/{legacy_long_name}.",
+                f"/assets/OUTPUT/{legacy_long_name}",
+                f"/api/download-output?url=/assets/.blobs./{blob_key}",
+                f"/api/media-preview?url=/assets/output/{legacy_long_name}.",
+            ):
+                r_gw = await gw_client.get(alias_url)
+                assert r_gw.status_code == 404, (alias_url, r_gw.status_code)
+
+    asyncio.run(_http_alias_checks())
+
+    # 6. 验证外链公网带冒号修饰符的 URL 不会被误判为 Windows 本地 ADS 别名
+    external_cdn_url = "https://cdn.example.com/media/photo.jpg:large"
+    assert has_unsafe_media_path_segment(external_cdn_url) is False
+    assert interceptors.can_access_resource(u["a"], external_cdn_url) is True
+
+
+def test_c5_concurrent_same_content_different_extensions_produces_single_blob(env_v6):
+    """C5：同内容字节以不同扩展名（.png/.jpg/.jpeg/.webp/.bin）并发上传时仅落地 1 个物理 Blob，零孤立文件。"""
+    roots = env_v6["roots"]
+    db_path = env_v6["db_path"]
+
+    payload = b"ICE-SAME-CONTENT-MULTI-EXT-2026-" * 32768  # 1 MiB
+    expected_sha = hashlib.sha256(payload).hexdigest()
+    exts = [".png", ".jpg", ".jpeg", ".webp", ".bin"] * 2
+    barrier = threading.Barrier(len(exts))
+
+    def _worker(idx: int):
+        ext = exts[idx]
+        barrier.wait()
+        return ingest_media_bytes(
+            payload,
+            logical_url=f"/assets/input/multi_ext_{idx}{ext}",
+            ext=ext,
+            original_name=f"same_bytes_{idx}{ext}",
+            media_kind="image" if ext != ".bin" else "file",
+            mime_type="application/octet-stream",
+            owner_user_id="u_a" if idx % 2 == 0 else "u_b",
+            source="test_c5_multi_ext",
+            upload_root=roots.UPLOAD_ROOT,
+        )
+
+    with ThreadPoolExecutor(max_workers=len(exts)) as pool:
+        results = list(pool.map(_worker, range(len(exts))))
+
+    assert len(results) == 10
+    assert all(r.used_cas and r.blob_sha256 == expected_sha and r.size_bytes == len(payload) for r in results)
+    assert sum(1 for r in results if not r.deduplicated) == 1
+    assert sum(1 for r in results if r.deduplicated) == 9
+
+    # 核心断言：所有逻辑引用共用唯一 storage_key，.blobs/ 下精确 1 个物理文件且 0 .part 残留
+    unique_keys = {r.storage_key for r in results}
+    assert len(unique_keys) == 1
+    winning_key = next(iter(unique_keys))
+
+    tmp_leftovers = list((roots.UPLOAD_ROOT / "assets" / ".blobs" / ".tmp").glob("*"))
+    assert tmp_leftovers == []
+    blob_files = [p for p in (roots.UPLOAD_ROOT / "assets" / ".blobs").rglob("*") if p.is_file()]
+    assert len(blob_files) == 1
+    assert hashlib.sha256(blob_files[0].read_bytes()).hexdigest() == expected_sha
+
+    with closing(sqlite3.connect(db_path)) as conn:
+        rows = conn.execute("SELECT sha256, storage_key FROM media_blobs WHERE sha256 = ?", (expected_sha,)).fetchall()
+        assert rows == [(expected_sha, winning_key)]
+        assert conn.execute("SELECT count(*) FROM media_logical_refs WHERE blob_sha256 = ?", (expected_sha,)).fetchone()[0] == 10
+
+    # 额外覆盖崩溃恢复场景：磁盘已有同哈希 .png 物理块但数据库尚无记录时，以 .jpg 再次入库直接复用原块
+    orphan_payload = b"ICE-CRASH-RECOVERY-SAME-SHA-" * 2048
+    orphan_sha = hashlib.sha256(orphan_payload).hexdigest()
+    preexisting = roots.UPLOAD_ROOT / "assets" / ".blobs" / orphan_sha[:2] / orphan_sha[2:4] / f"{orphan_sha}.png"
+    preexisting.parent.mkdir(parents=True, exist_ok=True)
+    preexisting.write_bytes(orphan_payload)
+
+    recovered = ingest_media_bytes(
+        orphan_payload,
+        logical_url="/assets/input/recovered_as_jpg.jpg",
+        ext=".jpg",
+        original_name="recovered.jpg",
+        media_kind="image",
+        mime_type="image/jpeg",
+        owner_user_id="u_a",
+        source="test_c5_crash_recover",
+        upload_root=roots.UPLOAD_ROOT,
+    )
+    assert recovered.used_cas is True
+    assert recovered.deduplicated is True
+    assert recovered.storage_key.endswith(f"{orphan_sha}.png")
+    orphan_bucket_files = list(preexisting.parent.glob(f"{orphan_sha}.*"))
+    assert len(orphan_bucket_files) == 1 and orphan_bucket_files[0] == preexisting
+
+
+def test_c6_lan_and_local_absolute_media_urls_resolve_for_cas_and_legacy(env_v6):
+    """C6：验证内网私有 IP、本机主机名与协议相对地址在双栈解析器与鉴权层完整兼容，同时拒绝公网与非本机端口。"""
+    import socket
+    from enterprise.config import GATEWAY_PORT, UPSTREAM_PORT
+    from enterprise.media.paths import normalize_media_logical_url
+
+    roots = env_v6["roots"]
+    app_main = env_v6["main"]
+    u = env_v6["users"]
+
+    cas_bytes = _make_png(28, 28, (90, 150, 240))
+    ing = ingest_media_bytes(
+        cas_bytes,
+        logical_url="/assets/input/lan_cas_asset.png",
+        ext=".png",
+        original_name="lan_cas_asset.png",
+        media_kind="image",
+        mime_type="image/png",
+        owner_user_id="u_a",
+        source="test_c6",
+        upload_root=roots.UPLOAD_ROOT,
+    )
+    legacy_bytes = _make_png(24, 24, (210, 130, 50))
+    legacy_path = roots.UPLOAD_ROOT / "assets" / "output" / "lan_legacy_asset.png"
+    legacy_path.write_bytes(legacy_bytes)
+    edb.record_resource_owner("u_a", "/assets/output/lan_legacy_asset.png", "test_c6")
+
+    hostname = socket.gethostname()
+    valid_cas_urls = [
+        f"http://192.168.140.80:{GATEWAY_PORT}/assets/input/lan_cas_asset.png",
+        f"http://10.20.30.40:{UPSTREAM_PORT}/assets/input/lan_cas_asset.png",
+        "https://172.16.8.9/assets/input/lan_cas_asset.png",
+        f"http://169.254.10.20:{GATEWAY_PORT}/assets/input/lan_cas_asset.png",
+        f"//192.168.140.80:{GATEWAY_PORT}/assets/input/lan_cas_asset.png",
+        f"http://{hostname}:{GATEWAY_PORT}/assets/input/lan_cas_asset.png",
+        f"http://192.168.140.80:{GATEWAY_PORT}/api/view?filename=lan_cas_asset.png&type=input",
+        f"http://192.168.140.80:{GATEWAY_PORT}/api/media-preview?url=/assets/input/lan_cas_asset.png",
+        f"http://192.168.140.80:{GATEWAY_PORT}/api/image-jpeg?url=/assets/input/lan_cas_asset.png",
+    ]
+    for url in valid_cas_urls:
+        assert normalize_media_logical_url(url) == "/assets/input/lan_cas_asset.png", url
+        assert interceptors.normalize_resource_url(url) == "/assets/input/lan_cas_asset.png", url
+        assert app_main.output_file_from_url(url) == str(ing.physical_path.resolve()), url
+        assert interceptors.can_access_resource(u["a"], url) is True, url
+        assert interceptors.can_access_resource(u["b"], url) is False, url
+
+    lan_legacy_url = f"http://192.168.140.80:{GATEWAY_PORT}/api/download-output?url=/assets/output/lan_legacy_asset.png"
+    assert normalize_media_logical_url(lan_legacy_url) == "/assets/output/lan_legacy_asset.png"
+    assert app_main.output_file_from_url(lan_legacy_url) == str(legacy_path.resolve())
+    assert interceptors.can_access_resource(u["a"], lan_legacy_url) is True
+    assert interceptors.can_access_resource(u["b"], lan_legacy_url) is False
+
+    # 拒绝公网域名、公网 IP、非同服务端口、缺少规范目录前缀、非 HTTP(S) 协议及内网地址夹带别名
+    rejected_urls = [
+        "https://example.com/assets/input/lan_cas_asset.png",
+        f"http://8.8.8.8:{GATEWAY_PORT}/assets/input/lan_cas_asset.png",
+        "http://192.168.140.80:9999/assets/input/lan_cas_asset.png",
+        "http://127.0.0.1/lan_cas_asset.png",
+        "file:///assets/input/lan_cas_asset.png",
+        f"http://192.168.140.80:{GATEWAY_PORT}/assets/.blobs./{ing.storage_key}",
+        f"http://192.168.140.80:{GATEWAY_PORT}/assets/output/lan_legacy_asset.png.",
+    ]
+    for bad_url in rejected_urls:
+        assert normalize_media_logical_url(bad_url) == "", bad_url
+        assert interceptors.normalize_resource_url(bad_url) == "", bad_url
+        assert app_main.output_file_from_url(bad_url) is None, bad_url
+    assert interceptors.can_access_resource(u["a"], f"http://192.168.140.80:{GATEWAY_PORT}/assets/.blobs./{ing.storage_key}") is False
+    assert interceptors.can_access_resource(u["a"], f"http://192.168.140.80:{GATEWAY_PORT}/assets/output/lan_legacy_asset.png.") is False

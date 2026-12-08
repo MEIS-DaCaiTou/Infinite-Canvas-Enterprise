@@ -22,12 +22,19 @@ from enterprise.media.paths import BLOBS_DIR_NAME, normalize_extension, safe_joi
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _LOCK_STRIPES = 64
-_PUBLISH_LOCKS: tuple[threading.Lock, ...] = tuple(threading.Lock() for _ in range(_LOCK_STRIPES))
+_PUBLISH_LOCKS: tuple[threading.RLock, ...] = tuple(threading.RLock() for _ in range(_LOCK_STRIPES))
 _STREAM_CHUNK_BYTES = 256 * 1024
 
 
-def _stripe_lock(sha256_hex: str) -> threading.Lock:
-    return _PUBLISH_LOCKS[int(sha256_hex[:4], 16) % _LOCK_STRIPES]
+def stripe_lock(sha256_hex: str) -> threading.RLock:
+    """返回按 SHA-256 前缀分片的可重入互斥锁，用于串行化同内容查重、物理发布与入库。"""
+    digest = str(sha256_hex or "").strip().lower()
+    if not _SHA256_RE.fullmatch(digest):
+        raise ValueError("MEDIA_CAS_SHA256_INVALID")
+    return _PUBLISH_LOCKS[int(digest[:4], 16) % _LOCK_STRIPES]
+
+
+_stripe_lock = stripe_lock
 
 
 @dataclass(frozen=True)
@@ -89,6 +96,52 @@ class LocalCasDriver:
 
     def exists(self, storage_key: str) -> bool:
         return self.resolve_local_path(storage_key) is not None
+
+    def find_existing_blob_by_sha256(
+        self,
+        sha256_hex: str,
+        *,
+        size_bytes: int | None = None,
+        mime_type: str = "",
+    ) -> BlobObject | None:
+        """扫描分片目录下是否已存在同一 SHA-256 的任意后缀不可变物理块。
+
+        配合按哈希分片锁与 SQLite `BEGIN IMMEDIATE`，避免不同后缀并发上传或崩溃后重传产生孤立副本。
+        """
+        digest = str(sha256_hex or "").strip().lower()
+        if not _SHA256_RE.fullmatch(digest):
+            return None
+        bucket_dir = self.blobs_root / digest[:2] / digest[2:4]
+        if not bucket_dir.is_dir():
+            return None
+        prefix = f"{digest}."
+        try:
+            entries = sorted(bucket_dir.iterdir(), key=lambda p: p.name)
+        except OSError:
+            return None
+        for entry in entries:
+            if not entry.name.startswith(prefix):
+                continue
+            try:
+                if not entry.is_file():
+                    continue
+                actual_size = entry.stat().st_size
+                if size_bytes is not None and actual_size != size_bytes:
+                    continue
+            except OSError:
+                continue
+            ext = normalize_extension(entry.suffix, ".bin")
+            storage_key = f"{digest[:2]}/{digest[2:4]}/{entry.name}"
+            return BlobObject(
+                sha256=digest,
+                storage_driver=self.driver_name,
+                storage_key=storage_key,
+                size_bytes=actual_size,
+                ext=ext,
+                mime_type=mime_type,
+                immutability_verified=1,
+            )
+        return None
 
     def stage_stream(
         self,
@@ -163,6 +216,15 @@ class LocalCasDriver:
                                 )
                         except OSError:
                             pass
+
+                # 即使请求扩展名与既有物理块不同，也优先复用同 SHA-256 已有不可变物理块（0 孤立副本）
+                existing_disk_blob = self.find_existing_blob_by_sha256(
+                    digest,
+                    size_bytes=size_bytes,
+                    mime_type=mime_type,
+                )
+                if existing_disk_blob is not None:
+                    return existing_disk_blob, False
 
                 storage_key = self.storage_key_for(digest, norm_ext)
                 target_path = safe_join_under(self.blobs_root, storage_key)

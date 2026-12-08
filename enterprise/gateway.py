@@ -1354,10 +1354,20 @@ async def reverse_proxy(path: str, request: Request):
         return Response(status_code=404)
     if path.startswith("_enterprise_internal/"):
         return Response(status_code=404)
-    from enterprise.media.paths import is_forbidden_blob_url
+    from enterprise.media.paths import has_unsafe_media_path_segment, is_forbidden_blob_url
 
-    if is_forbidden_blob_url("/" + path.lstrip("/")) or (
+    probe_path = "/" + path.lstrip("/")
+    if is_forbidden_blob_url(probe_path) or (
         request.url.query and is_forbidden_blob_url("/?" + request.url.query)
+    ):
+        return Response(status_code=404)
+    path_low = path.lstrip("/").lower()
+    if path_low.startswith(("assets/", "output/")) and has_unsafe_media_path_segment(probe_path, check_query=False):
+        return Response(status_code=404)
+    if (
+        path_low in {"api/download-output", "api/media-preview", "api/image-jpeg", "api/view"}
+        and request.url.query
+        and has_unsafe_media_path_segment(f"{probe_path}?{request.url.query}", check_query=True)
     ):
         return Response(status_code=404)
 

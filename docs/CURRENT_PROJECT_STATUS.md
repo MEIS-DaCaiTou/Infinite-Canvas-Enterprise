@@ -2,6 +2,23 @@
 
 更新时间：2026-12-08
 
+## 2026-12-08 Schema v6 第一阶段复核三项修复（路径别名加固、异后缀并发去重、内网地址与单测兼容）：v5 部分可用；v6 第一阶段部分可用／第二阶段未开始
+
+针对 Codex 对 `feat/media-cas-v6-phase1`（`53ba109`）复核反馈的三项待修问题，以及联调核查出的两处既有资源单测签名兼容问题，本轮在同一分支完成修复、定向补测与 Python `3.14.6` 扩面回归。在 Codex 终审复核与第二阶段落地前，**v5 仍记为「部分可用」，v6 第一阶段记为「部分可用」，v6 第二阶段记为「未开始」**；本轮未推送 GitHub、未合并 `main`、未提升 `VERSION`（保持 `2026.11.3`）、未发布正式版、未操作生产数据、0 付费模型调用、0 自动物理删除媒体。
+
+1. **三项修复落地与复验结果**：
+   - **Windows 媒体路径与文件名别名校验加固**：在共享模块 `enterprise/media/paths.py` 新增迭代解码、Windows 尾部点／尾部空格／NTFS ADS 冒号／保留设备名／目录前缀大小写别名检测（`has_unsafe_media_path_segment`），并清理路径判定前的 `.strip()` 截断问题；在 `enterprise/media/resolver.py` 的存量回落解析中补齐 `.blobs` 路径校验与 `Path.resolve(strict=True)` 真实落盘段名精确比对（同时阻断 Windows 8.3 短文件名别名与 Starlette `get_path` 归一化前的原始 `raw_path` 异常）；同步收紧 `enterprise/route_policy.py`、`enterprise/gateway.py`、`enterprise/interceptors.py`（未登记 `/assets/` 非公开子目录统一 Fail-Closed，媒体代理查询参数纳入别名校验）与 `main.py`（`/api/view`），并验证外链 CDN 含冒号 URL 零误杀、含中文与中间空格的正常文件名保持 `200`。
+   - **同内容不同扩展名并发去重串行化**：在 `enterprise/media/drivers.py` 将哈希分片锁升级为可重入锁 `stripe_lock` 并新增 `LocalCasDriver.find_existing_blob_by_sha256`（兼容跨进程与崩溃恢复复用）；在 `enterprise/media/ingest.py` 保持流式 `.part` 落盘与哈希计算在锁外并发执行，并将「查 `media_blobs` → 发布物理块 → 写逻辑引用与提交」整体包裹于 `stripe_lock(sha256)` + SQLite `BEGIN IMMEDIATE` 事务中，杜绝 `.png`/`.jpg`/`.webp` 等不同扩展名并发上传同内容时落地多个孤立物理文件。
+   - **内网／本机绝对地址与既有单测签名兼容恢复**：将本机回环、本机主机名、本机网卡、RFC1918 私有网段、链路本地地址及协议相对地址（`//host[:port]/...`）与同服务端口判定下沉至共享模块 `enterprise/media/paths.py`（`enterprise/interceptors.py` 同步委托对齐，含 `/api/image-jpeg`）；恢复 `main.py` 中 `import_canvas_workflow(file: UploadFile = File(...), request: Request = None)` 首参兼容与 `import_local_ai_reference` 单参回调兼容，并在 `resolver.py` / `ingest.py` 仅当 `upload_root` 匹配当前全局根目录时自动挂载全局 `DB_PATH`（避免隔离临时目录单测误触宿主库）。
+2. **Python `3.14.6` 扩面回归结果（`515` 通过 / `0` 失败 / `4` 跳过）**：
+   - `tools/check_development_runtime.py` 返回 `Release-aligned development runtime: OK`；`tools/check_docs.py` 返回 `ok: true`（0 错误）。
+   - 核心修复与资源收敛套件 `38/38` 通过（`test_media_cas_v6_phase1.py` 12/12 含新增 C4 路径别名与本机真实 Windows 8.3 短名核验、C5 10 并发 5 扩展名同内容去重与崩溃恢复、C6 内网／协议相对地址兼容；`test_convergence_resources.py` 26/26 全绿）。
+   - 其余关联回归全部通过：运行时与文档 `22/22`、三层空间与角色隔离 `49/49`、全新安装／`v4→v5→v6` 升级与故障恢复 `201/201`（1 跳过）、网关与 PR #219 兼容 `109/109`、上传／历史／素材隔离与路径审计 `96/96`（3 跳过）。
+3. **剩余差距与下一步**：
+   - 待 Codex 复核本轮 `feat/media-cas-v6-phase1` 增量交付包后，推进 v6 **第二阶段（跨环境流式 ZIP64 导出、`16 MiB` 分片导入、`finalizing`/`cancel_requested_at` 中断与取消恢复及约 `4.83 GB` 大包实测，当前为「未开始」）**，并按正式发布流程验证发行安装包与真实脱敏 `11.3` 数据副本升级。
+
+详见[集成修复记录](ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#media-cas-v6-phase1-fixes-r2-20261208)。本地开发：`feat/integrate-workspace-v5-pr219`（`5098fb3`，v5 部分可用）与 `feat/media-cas-v6-phase1`（v6 第一阶段部分可用／第二阶段未开始）；GitHub：本轮未推送、PR #219 仍为草稿未合并；正式版：仍为 `v2026.11.3`（`VERSION` 未改动）；生产：本轮未操作。
+
 ## 2026-12-08 v5 隔离页面复验与 v6 第一阶段（上传去重、旧素材双栈兼容、升级恢复）本地完成：v5 部分可用；v6 第一阶段部分可用／第二阶段未开始
 
 按负责人推进顺序，先确认 `feat/integrate-workspace-v5-pr219`（`5098fb3`，完整保留 Codex `e28c074` 全部能力且 `0` 冲突标记）并在隔离 CPython `3.14.6` 实例完成 v5 真实页面复验，再切出分支 `feat/media-cas-v6-phase1` 按 v2.2 设计完成 **Schema v6 第一阶段**代码实现、Python `3.14.6` 回归与隔离页面实测。本轮未推送 GitHub、未合并 `main`、未提升 `VERSION`（保持 `2026.11.3`）、未发布正式版、未操作生产数据、0 付费模型调用。

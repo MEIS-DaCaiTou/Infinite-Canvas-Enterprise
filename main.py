@@ -10533,9 +10533,14 @@ async def index():
 
 @app.get("/api/view")
 def view_image(filename: str, type: str = "input", subfolder: str = ""):
-    from enterprise.media.paths import is_forbidden_blob_url
+    from enterprise.media.paths import has_unsafe_media_path_segment, is_forbidden_blob_url
 
-    if is_forbidden_blob_url(filename) or is_forbidden_blob_url(subfolder):
+    if (
+        is_forbidden_blob_url(filename)
+        or is_forbidden_blob_url(subfolder)
+        or has_unsafe_media_path_segment(filename, check_query=False)
+        or (subfolder and has_unsafe_media_path_segment(subfolder, check_query=False))
+    ):
         raise HTTPException(status_code=404, detail="Image not found on any available backend")
     # 先按原逻辑去各 ComfyUI 后端找
     for addr in COMFYUI_INSTANCES:
@@ -11382,7 +11387,16 @@ async def import_local_ai_reference(payload: LocalImageImportRequest, request: R
     if not requested:
         raise HTTPException(status_code=400, detail="没有可导入的本地图片")
     owner_user_id = str(request.headers.get("x-enterprise-user-id") or "").strip()
-    return {"files": [import_local_image_file(normalize_local_image_path(path), owner_user_id=owner_user_id) for path in requested]}
+    import inspect
+    accepts_owner = "owner_user_id" in inspect.signature(import_local_image_file).parameters
+    return {
+        "files": [
+            import_local_image_file(normalize_local_image_path(path), owner_user_id=owner_user_id)
+            if accepts_owner
+            else import_local_image_file(normalize_local_image_path(path))
+            for path in requested
+        ]
+    }
 
 @app.get("/api/runninghub/app-info")
 async def runninghub_app_info(webappId: str = ""):
@@ -14820,11 +14834,11 @@ async def upload_asset_library_workflows(
     return {"library": lib, "items": added}
 
 @app.post("/api/canvas-workflows/import")
-async def import_canvas_workflow(request: Request, file: UploadFile = File(...)):
+async def import_canvas_workflow(file: UploadFile = File(...), request: Request = None):
     from enterprise.media.ingest import ingest_media_stream
     from enterprise.workflow_archive import MAX_EXPANDED, MAX_RESOURCE
 
-    owner_user_id = str(request.headers.get("x-enterprise-user-id") or "").strip()
+    owner_user_id = str(request.headers.get("x-enterprise-user-id") or "").strip() if request is not None else ""
     import_dir = None
     try:
         raw = await file.read(MAX_UPLOAD + 1)
@@ -14875,7 +14889,7 @@ async def import_canvas_workflow(request: Request, file: UploadFile = File(...))
                                         logical_url=logical_url,
                                         ext=ext,
                                         original_name=base,
-                                        media_kind="video" if is_video_preview_file(base) else ("image" if ext in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"} else "file"),
+                                        media_kind="video" if ext in {".mp4", ".webm", ".mov", ".m4v", ".avi", ".mkv"} else ("image" if ext in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"} else "file"),
                                         mime_type=content_type_for_path(base),
                                         owner_user_id=owner_user_id,
                                         source="canvas_workflow_import",

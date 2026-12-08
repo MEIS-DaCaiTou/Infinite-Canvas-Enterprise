@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from enterprise import db as edb
-from enterprise.media.drivers import LocalCasDriver
+from enterprise.media.drivers import LocalCasDriver, stripe_lock
 from enterprise.media.paths import normalize_extension, normalize_media_logical_url, safe_join_under
 from enterprise.migrations.media_cas_v6 import is_media_cas_schema_ready
 
@@ -57,8 +57,15 @@ def _normalize_scope(scope: str | None) -> str:
     return val if val in _VALID_SCOPES else "personal"
 
 
-def _open_existing_db_if_v6_ready() -> sqlite3.Connection | None:
-    """仅当企业库存在且已完成 Schema v6 迁移时返回可写连接；绝不静默建库或建表。"""
+def _open_existing_db_if_v6_ready(eff_upload_root: Path | None = None) -> sqlite3.Connection | None:
+    """仅当企业库存在、归属当前 upload_root 且已完成 Schema v6 迁移时返回可写连接；绝不静默建库或建表。"""
+    if eff_upload_root is not None:
+        try:
+            default_root = Path(edb.PATH_ROOTS.UPLOAD_ROOT).resolve()
+            if eff_upload_root.resolve() != default_root:
+                return None
+        except OSError:
+            return None
     try:
         db_path = Path(edb.resolve_database_path(edb.PATH_ROOTS, edb.DB_PATH))
     except Exception:
@@ -167,7 +174,7 @@ def ingest_media_stream(
         eff_upload_root = Path(edb.PATH_ROOTS.UPLOAD_ROOT).resolve()
 
     own_conn = conn is None
-    db_conn = _open_existing_db_if_v6_ready() if own_conn else conn
+    db_conn = _open_existing_db_if_v6_ready(eff_upload_root) if own_conn else conn
     if db_conn is None or (not own_conn and not is_media_cas_schema_ready(db_conn)):
         return _legacy_fallback_write(
             stream,
@@ -183,91 +190,92 @@ def ingest_media_stream(
     driver = LocalCasDriver(eff_upload_root)
     part_path: Path | None = None
     try:
-        # 1. 流式写入 .blobs/.tmp/<uuid>.part 并边写边计算 SHA-256
+        # 1. 在锁外流式写入 .blobs/.tmp/<uuid>.part 并边写边计算 SHA-256，不阻塞并发大文件 I/O
         part_path, sha256_hex, size_bytes = driver.stage_stream(stream, max_bytes=max_bytes)
 
-        # 2. 发布前只读查询是否已有相同 sha256（含不同扩展名但字节完全一致的场景）
-        existing_row = db_conn.execute(
-            "SELECT storage_key, size_bytes, ext, mime_type FROM media_blobs WHERE sha256 = ?",
-            (sha256_hex,),
-        ).fetchone()
-        existing_key = str(existing_row["storage_key"]) if existing_row is not None else ""
-
-        # 3. 并发安全原子发布到不可变 .blobs/（若已存在则零新增占盘并自动清理 .part）
-        blob_obj, created_new = driver.publish_staged(
-            part_path,
-            sha256_hex=sha256_hex,
-            size_bytes=size_bytes,
-            ext=norm_ext,
-            mime_type=mime_type,
-            existing_storage_key=existing_key,
-        )
-        part_path = None  # publish_staged 的 finally 已确保清理
-
-        # 4. 单事务登记 media_blobs + media_logical_refs + 兼容写入 user_resource_map
+        # 2. 按内容 SHA-256 分片锁 + SQLite BEGIN IMMEDIATE 原子串行化“查重→发布→入库”，
+        #    彻底消除同内容不同扩展名（如 .png 与 .jpg）并发上传产生孤立物理 Blob 的竞态
         now = int(time.time())
-        if own_conn:
-            db_conn.execute("BEGIN IMMEDIATE")
-        db_conn.execute(
-            """
-            INSERT OR IGNORE INTO media_blobs
-                (sha256, storage_driver, storage_key, size_bytes, mime_type, ext, immutability_verified, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                blob_obj.sha256,
-                blob_obj.storage_driver,
-                blob_obj.storage_key,
-                blob_obj.size_bytes,
-                blob_obj.mime_type,
-                blob_obj.ext,
-                blob_obj.immutability_verified,
-                now,
-            ),
-        )
-        # 若并发写由另一线程先插入了同哈希记录，以数据库中实际胜出记录的 storage_key 为准
-        winner = db_conn.execute(
-            "SELECT storage_key, size_bytes, mime_type FROM media_blobs WHERE sha256 = ?",
-            (blob_obj.sha256,),
-        ).fetchone()
-        canonical_key = str(winner["storage_key"]) if winner is not None else blob_obj.storage_key
-        db_conn.execute(
-            """
-            INSERT INTO media_logical_refs
-                (logical_url, blob_sha256, owner_user_id, scope, department_id,
-                 original_name, media_kind, source, deleted_at, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
-            ON CONFLICT(logical_url) DO UPDATE SET
-                blob_sha256 = excluded.blob_sha256,
-                owner_user_id = CASE WHEN media_logical_refs.owner_user_id = '' THEN excluded.owner_user_id ELSE media_logical_refs.owner_user_id END,
-                original_name = COALESCE(NULLIF(excluded.original_name, ''), media_logical_refs.original_name),
-                media_kind = excluded.media_kind,
-                deleted_at = NULL,
-                updated_at = excluded.updated_at
-            """,
-            (
-                norm_url,
-                blob_obj.sha256,
-                norm_owner,
-                norm_scope,
-                norm_dept,
-                str(original_name or Path(norm_url).name)[:260],
-                norm_kind,
-                str(source or "upload")[:80],
-                now,
-                now,
-            ),
-        )
-        if norm_owner:
+        with stripe_lock(sha256_hex):
+            if own_conn:
+                db_conn.execute("BEGIN IMMEDIATE")
+
+            existing_row = db_conn.execute(
+                "SELECT storage_key, size_bytes, ext, mime_type FROM media_blobs WHERE sha256 = ?",
+                (sha256_hex,),
+            ).fetchone()
+            existing_key = str(existing_row["storage_key"]) if existing_row is not None else ""
+
+            blob_obj, created_new = driver.publish_staged(
+                part_path,
+                sha256_hex=sha256_hex,
+                size_bytes=size_bytes,
+                ext=norm_ext,
+                mime_type=mime_type,
+                existing_storage_key=existing_key,
+            )
+            part_path = None  # publish_staged 的 finally 已确保清理
+
             db_conn.execute(
                 """
-                INSERT OR IGNORE INTO user_resource_map (resource_url, user_id, source, created_at)
-                VALUES (?, ?, ?, ?)
+                INSERT OR IGNORE INTO media_blobs
+                    (sha256, storage_driver, storage_key, size_bytes, mime_type, ext, immutability_verified, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (norm_url, norm_owner, str(source or "upload")[:80], now),
+                (
+                    blob_obj.sha256,
+                    blob_obj.storage_driver,
+                    blob_obj.storage_key,
+                    blob_obj.size_bytes,
+                    blob_obj.mime_type,
+                    blob_obj.ext,
+                    blob_obj.immutability_verified,
+                    now,
+                ),
             )
-        if own_conn:
-            db_conn.commit()
+            # 以数据库中实际胜出记录的 storage_key 为准（兼容多进程并发或崩溃恢复复用）
+            winner = db_conn.execute(
+                "SELECT storage_key, size_bytes, mime_type FROM media_blobs WHERE sha256 = ?",
+                (blob_obj.sha256,),
+            ).fetchone()
+            canonical_key = str(winner["storage_key"]) if winner is not None else blob_obj.storage_key
+            db_conn.execute(
+                """
+                INSERT INTO media_logical_refs
+                    (logical_url, blob_sha256, owner_user_id, scope, department_id,
+                     original_name, media_kind, source, deleted_at, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+                ON CONFLICT(logical_url) DO UPDATE SET
+                    blob_sha256 = excluded.blob_sha256,
+                    owner_user_id = CASE WHEN media_logical_refs.owner_user_id = '' THEN excluded.owner_user_id ELSE media_logical_refs.owner_user_id END,
+                    original_name = COALESCE(NULLIF(excluded.original_name, ''), media_logical_refs.original_name),
+                    media_kind = excluded.media_kind,
+                    deleted_at = NULL,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    norm_url,
+                    blob_obj.sha256,
+                    norm_owner,
+                    norm_scope,
+                    norm_dept,
+                    str(original_name or Path(norm_url).name)[:260],
+                    norm_kind,
+                    str(source or "upload")[:80],
+                    now,
+                    now,
+                ),
+            )
+            if norm_owner:
+                db_conn.execute(
+                    """
+                    INSERT OR IGNORE INTO user_resource_map (resource_url, user_id, source, created_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (norm_url, norm_owner, str(source or "upload")[:80], now),
+                )
+            if own_conn:
+                db_conn.commit()
 
         physical_path = driver.resolve_local_path(canonical_key) or (driver.blobs_root / canonical_key)
         return IngestResult(
@@ -275,7 +283,7 @@ def ingest_media_stream(
             blob_sha256=blob_obj.sha256,
             storage_key=canonical_key,
             size_bytes=size_bytes,
-            deduplicated=not created_new,
+            deduplicated=(existing_row is not None) or (not created_new),
             used_cas=True,
             media_kind=norm_kind,
             original_name=str(original_name or Path(norm_url).name),
