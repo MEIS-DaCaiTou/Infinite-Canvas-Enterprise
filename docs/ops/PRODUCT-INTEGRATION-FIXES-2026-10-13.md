@@ -1,5 +1,38 @@
 # 产品集成修复：供应商图像适配、个人模型与企业入口
 
+<a id="media-cas-v6-phase2-draft-pr-20261208"></a>
+## 2026-12-08 PR #219／#220 合流及 Schema v6 第二阶段（大画布流式导出、16 MiB 分片导入与恢复状态机）实现
+
+**状态：PR #219（`567e0ed`）与 PR #220（`47132bd`）已按序合入 `main`（因正式安装包与真实脱敏 `11.3` 副本升级尚未执行发行验收，v5 与 v6 第一阶段仍记为「部分可用」）；Schema v6 第二阶段已在基于 `47132bd` 切出的 `feat/media-cas-v6-phase2` 完成实现、回归、隔离页面验收与 `4.832 GB` 大包实测并提交 Draft PR，记为「部分可用」（待 Codex 复核与发行验收）。** 本轮未合并第二阶段至 `main`、未提升 `VERSION`（`2026.11.3`）、未发布正式版、未操作生产数据、0 付费模型调用、0 自动物理删除媒体。
+
+### 一、核心实现范围（严格对齐 v2.2 架构设计）
+
+1. **纯流式 PKWARE ZIP64 跨环境导出与缺失资源硬失败（`enterprise/media/zip64_stream.py`、`enterprise/archive_api.py`、`main.py`）**：
+   - 实现零磁盘临时文件、低内存占用的 `iter_zip64_stream`（按 `1 MiB` 分块流式读盘与计算 CRC32，原生支持 `> 4 GiB` 归档与 `> 65,535` 条目，兼容标准库 `zipfile`）；
+   - 实现零截断资源收集 `collect_archive_media_urls`（排除瞬态任务与日志字段）与 `preflight_export_resources`：任意本地资源缺失、不可读或当前用户无访问权限时立即返回 `409 ARCHIVE_EXPORT_MISSING_RESOURCES` 及完整 `missing_resources` 清单（严禁静默跳过，本批不提供抢救性部分导出开关）；
+   - 包内按 SHA-256 折叠去重至 `blobs/h01/h23/<sha256><ext>`，附带 `archive-manifest.json`、`canvas.json`/`workflow.json` 及向后兼容的 `resources-manifest.json`；流式连接中途取消或断开立即在 `finally` 释放全部源文件句柄。
+2. **「站内引用」显式分流与历史旧 ZIP 兼容（`main.py`、`enterprise/interceptors.py`、`static/js/asset-manager.js`）**：
+   - `/api/canvas-workflows/export-to-library` 默认生成轻量 JSON（显式携带 `export_mode="in_site_reference"`、`export_mode_label="站内引用"` 与 `portable_notice` 提示），零媒体二次拷贝；写入部门或公司资产库时自动同步 `referenced_urls` 的空间访问授权；
+   - 保持对历史 `.zip` 工作流与旧版 `canvas.json + resources-manifest.json` 画布 ZIP 的 100% 向下兼容。
+3. **16 MiB 分片导入、v2.2 `finalizing` 不可逆屏障与崩溃／取消恢复状态机（`enterprise/media/archive_stream.py`、`enterprise/gateway.py`）**：
+   - 网关在反代前置挂载 `/api/canvases/{canvas_id}/export-archive` 与 `/api/archive-imports/{init, chunks, commit, get, delete}`，避免大流双跳代理与超时中断；
+   - 默认配额与安全护栏：`16 MiB` 分片、`8 GiB` 单包上限、`12 GiB` 展开上限、双分区（`CACHE_ROOT` + `UPLOAD_ROOT`）最小保底与动态上限（507，提交期 `already_staged=True` 不重复扣减已落盘暂存包）、全局暂存上限（507）、单用户并发 1 / 全站并发 3（429）、`Idempotency-Key` 复用与参数冲突检测（409）、必填 `X-Chunk-SHA256` 与分片精确长度校验（400）、以及 ZIP 路径规范校验、加密条目拒绝与异常压缩比防护；
+   - 随机偏移直写 `CACHE_ROOT/archive_imports/<sid>/archive.zip`（零二次拼装拷贝）；对 v2 归档中已入库 CAS 的物理块提供纯内存流式 SHA-256 核验快路径（0 字节写 `.blobs/.tmp/*.part`、0 次额外 `fsync`，内容与声明哈希不符时自动回落常规入库流程）；
+   - 完整落地 v2.2 不可逆屏障与取消意图持久化：预分配确定性 `result_canvas_id` / `applied_batch_id`；`commit` 前与进入 `finalizing` 前执行两次实时数据库鉴权；通过 `BEGIN IMMEDIATE` 原子跃迁 `committing → finalizing`（条件 `cancel_requested_at IS NULL`）；进入 `finalizing` 或 `completed` 后 `DELETE` 一律返回 `409` 且不写 `cancel_requested_at`；`committing` 中途取消协作排空并关闭全部句柄后清理暂存收敛 `aborted`；画布 JSON 原子落盘后先清理暂存目录再提交 `completed`；网关启动恢复函数 `recover_archive_import_sessions_on_startup()` 严格保留取消意图（`cancelling` 直接清暂存收敛 `aborted`，不误改为 `interrupted`），并对已落盘 `finalizing` 会话执行 Finalize-Only 收尾（0 重复画布）；
+   - 将新增的 6 处写边界与数据库连接站点登记至 `enterprise/release/app_root_audit.py`（W09/W13/W18）并更新固定清单摘要。
+4. **前端接线（`static/js/archive-transfer.js`、`canvas-list.html/js`、`canvas.html/js`、`smart-canvas.html/js`、`asset-manager.js`）**：
+   - 新增 `archive-transfer.js` 封装预检、缺失资源弹窗、流式下载及 16 MiB 分片导入（内置 WebCrypto + 非 HTTPS 局域网纯 JS SHA-256 回退、进度与取消浮层）；
+   - 画布列表升级为流式 ZIP64 导出并新增顶部「导入归档」入口；普通与智能画布支持 409 缺图弹窗、工作流库默认站内引用导出及 `> 32 MiB` 导入自动切换分片模式；工作流管理页清晰展示「站内引用」徽标、跨环境提示及历史 ZIP 兼容项。
+
+### 二、Python `3.14.6` 回归、隔离页面验收与 `4.832 GB` 大包实测
+
+- **运行环境与静态门禁**：`tools/check_development_runtime.py` 返回 `Release-aligned development runtime: OK`；`tools/check_docs.py` 返回 `ok: true`（0 错误）；5 个前端 JS 文件 `node --check` 全通；纯 JS SHA-256 回退在 0 B 至 1 MiB + 17 B 共 8 组边界长度与 Node `crypto` 逐比特一致；`enterprise/tests/test_canvas_readonly_mode.js` 通过。
+- **Python `3.14.6` 非重叠回归（`444` 通过 / `0` 失败 / `4` 跳过）**：
+  - 核心新套件与安全审计 **`85/85` 通过**：`test_media_cas_v6_phase2.py`（6/6，覆盖 D1 1,350 资源 0 截断与二次导入 0 B 占盘／0 次 `stage_stream` 写 `.part` 与防篡改回落、D2 历史画布／工作流 ZIP 兼容与追加幂等、D3 配额／提交期非重复扣减／并发 429／分片校验／畸形 ZIP 拦截、E1 缺图 409 硬失败、E2 流式断连句柄释放、E3 上传至提交期权限变动阻断、E4 崩溃与取消全分支状态机）、`test_media_cas_v6_phase1.py`（12/12）、`test_env_1b1a_static_build.py`（30/30，含写边界审计 0 未覆盖站点）、`test_sec_p0_browser_boundaries.py`（37/37）。
+  - 关联全量回归 **`359/359` 通过（4 跳过）**：资源收敛、三层空间 v5、角色及前端套件、所有权／上传／资产库／历史隔离、全新安装与 `v4→v5→v6` 升级恢复、路径根、角色鉴权、安全审计、代理传输、特性开关与文档契约全部 0 失败。
+- **隔离浏览器验收（`127.0.0.1:8014`，5/5 通过）**：使用 `member_a` 在独立 Schema v6 实例完成端到端实测——① 缺图画布导出返回 409 并弹出 `#iceArchiveMissingModal` 列出缺失文件且 0 下载；② 有效画布预检 200（`portable_full_archive`）并下载标准 `.zip`；③ 顶部「导入归档」通过 16 MiB 分片协议导入测试归档，自动生成新画布并渲染图片 HTTP 200；④ 资产库「工作流管理」清晰渲染「站内引用」徽标、跨环境提示及并存的历史 ZIP 工作流项；全程 0 JS 控制台报错。
+- **真实 `4.832 GB（4.500 GiB，> 4 GiB ZIP64）` 大包实测**：在隔离临时目录构造 95 节点 / 1,343 媒体 URL / 64 个 72 MiB 唯一物理块（4.83 GB），使用默认配额参数实测：① 流式 ZIP64 导出产出 `4,831,918,643 B`（`4.832 GB / 4.500 GiB`），导出期进程峰值 RSS 仅 **`59.91 MiB`**，标准库 `zipfile` 跨 4 GiB 偏移与 CRC32 校验 `0.50 s` 通过；② 首次 16 MiB 分片导入完成全部 `289` 片，峰值 RSS 仅 **`74.78 MiB`**，`.blobs/` 精确落盘 64 文件 / `4,831,838,208 B`，95 节点 / 1,343 引用可读，暂存先于 `completed` 释放且最终清理 0 B 残留。该大包实测同步暴露并促成上述两项生产修复（提交期空间配额 `already_staged=True` 与已有 CAS 块零 `.part` 内存核验快路径）；受当前宿主单盘可用空间偏紧限制，同盘连续两次 4.83 GB 大包端到端压测待空间充裕环境或 Codex 复核补跑，二次导入 0 B 占盘与 0 `.part` 写入逻辑已在 D1 自动化测试中严格验证。
+
 <a id="pr220-review-20261208"></a>
 ## 2026-12-08 PR #220 源码复核、角色撤下与提示词恢复修复
 

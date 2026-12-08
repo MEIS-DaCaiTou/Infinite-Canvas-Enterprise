@@ -294,6 +294,8 @@ def is_public_asset_path(path: str) -> bool:
 
 
 def is_stream_path(path: str) -> bool:
+    if path == "api/canvas-workflows/export":
+        return True
     return not is_public_asset_path(path) and any(path.startswith(p) for p in _STREAM_PREFIXES)
 
 
@@ -3127,8 +3129,22 @@ def _record_asset_library_object_owners_from_response(
                 resource_url=res_url,
                 source=source,
             )
-            if target_meta.scope in {"department", "company"} and res_url:
-                ws_scope.grant_resource_scope([res_url], target_meta.scope, department_id=target_meta.department_id, granted_by=user_id)
+            if target_meta.scope in {"department", "company"}:
+                grant_urls: list[str] = []
+                if res_url:
+                    grant_urls.append(res_url)
+                if item.get("export_mode") == "in_site_reference" and isinstance(item.get("referenced_urls"), list):
+                    for ref_u in item["referenced_urls"]:
+                        norm_u = normalize_resource_url(str(ref_u or ""))
+                        if norm_u and _is_protected_resource(norm_u) and norm_u not in grant_urls:
+                            grant_urls.append(norm_u)
+                if grant_urls:
+                    ws_scope.grant_resource_scope(
+                        grant_urls,
+                        target_meta.scope,
+                        department_id=target_meta.department_id,
+                        granted_by=user_id,
+                    )
 
 
 def _record_asset_library_response_resources(user: dict, path: str, method: str, body: bytes | None, data: Any) -> bool:

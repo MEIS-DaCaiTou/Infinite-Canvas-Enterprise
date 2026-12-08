@@ -969,16 +969,25 @@ async function exportSelectedSmartWorkflow(includeResources=false){
         const res = await fetch('/api/canvas-workflows/export', {
             method:'POST',
             headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({...payload, include_resources:true, filename})
+            body:JSON.stringify({...payload, include_resources:true, export_mode:'portable_full_archive', canvas_kind:'smart', filename})
         });
-        if(!res.ok) throw new Error(await responseErrorMessage(res, '导出工作流失败'));
+        if(!res.ok){
+            if(res.status === 409){
+                const errData = await res.json().catch(() => ({}));
+                if(errData.code === 'ARCHIVE_EXPORT_MISSING_RESOURCES' && window.ICEArchiveTransfer){
+                    window.ICEArchiveTransfer.showMissingResourcesModal('跨环境完整导出已中止（存在缺失资源）', errData.error, errData.missing_resources);
+                }
+                throw new Error(errData.error || '工作流存在缺失资源，已中止完整导出');
+            }
+            throw new Error(await responseErrorMessage(res, '导出工作流失败'));
+        }
         downloadBlob(await res.blob(), filename);
         if(smartWorkflowExportMeta){
             smartWorkflowExportMeta.classList.remove('busy');
             smartWorkflowExportMeta.classList.add('success');
-            smartWorkflowExportMeta.textContent = `已导出 ${payload.nodes.length} 个节点，包含可找到的本地资源`;
+            smartWorkflowExportMeta.textContent = `已跨环境完整导出 ${payload.nodes.length} 个节点（含全部本地资源）`;
         }
-        toast('已导出包含资源的智能画布工作流包');
+        toast('已跨环境完整导出智能画布工作流包（含全部资源）');
         setTimeout(() => {
             if(smartWorkflowTransferModal?.classList.contains('open')) updateSmartWorkflowTransferMeta();
         }, 1600);
@@ -1065,8 +1074,9 @@ async function exportSelectedSmartWorkflowToLibrary(){
             headers:{'Content-Type':'application/json'},
             body:JSON.stringify({
                 ...payload,
-                include_resources:true,
-                filename,
+                include_resources:false,
+                export_mode:'in_site_reference',
+                filename:filename.replace(/\.zip$/i, '.json'),
                 name:displayName,
                 canvas_kind:'smart',
                 library_id:writableLib?.id || 'default',
@@ -1113,6 +1123,19 @@ async function importSmartWorkflowFile(file){
     if(isSmartCanvasReadOnly()){ notifySmartReadOnlyEdit(); return; }
     if(!canvas || !file) return;
     try {
+        if(window.ICEArchiveTransfer && file.size > window.ICEArchiveTransfer.LARGE_FILE_CHUNK_THRESHOLD){
+            closeSmartWorkflowTransferModal();
+            const session = await window.ICEArchiveTransfer.importArchiveChunked(file, {
+                mode: 'append_workflow',
+                targetCanvasId: canvas.id,
+                onStatus: (msg) => toast(msg),
+            });
+            if(session && session.status === 'completed'){
+                if(typeof loadCanvas === 'function') await loadCanvas(canvas.id);
+                else location.reload();
+            }
+            return;
+        }
         if(smartWorkflowTransferSub) smartWorkflowTransferSub.textContent = '正在导入工作流...';
         const form = new FormData();
         form.append('file', file);

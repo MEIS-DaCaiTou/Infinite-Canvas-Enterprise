@@ -2875,6 +2875,8 @@ class CanvasWorkflowExportRequest(BaseModel):
     connections: List[Dict[str, Any]] = []
     filename: str = "canvas-workflow.zip"
     include_resources: bool = True
+    export_mode: str = ""
+    canvas_kind: str = ""
     library_id: str = ""
     category_id: str = ""
     name: str = ""
@@ -14786,16 +14788,73 @@ def build_canvas_workflow_archive(payload: CanvasWorkflowExportRequest) -> Tuple
 
 @app.post("/api/canvas-workflows/export")
 async def export_canvas_workflow(payload: CanvasWorkflowExportRequest):
-    archive, _ = build_canvas_workflow_archive(payload)
-    filename = sanitize_export_filename(payload.filename or "canvas-workflow.zip", "canvas-workflow.zip")
-    if not filename.lower().endswith(".zip"):
-        filename += ".zip"
-    encoded = urllib.parse.quote(filename)
-    headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{encoded}"}
-    return Response(archive, media_type="application/zip", headers=headers)
+    """跨环境流式 ZIP64 导出工作流（缺失任意本地资源立即返回 409，绝不静默丢图）。"""
+    from enterprise.media.archive_stream import ArchiveExportError, prepare_portable_workflow_archive
+
+    try:
+        prepared = prepare_portable_workflow_archive(
+            payload.nodes or [],
+            payload.connections or [],
+            include_resources=bool(payload.include_resources),
+            filename=payload.filename or "canvas-workflow.zip",
+            canvas_kind=payload.canvas_kind or "",
+            assets_dir=ASSETS_DIR,
+            output_dir=OUTPUT_DIR,
+        )
+    except ArchiveExportError as exc:
+        return JSONResponse(exc.to_payload(), status_code=exc.status_code)
+    encoded = urllib.parse.quote(prepared.filename)
+    headers = {
+        "Content-Disposition": f"attachment; filename*=UTF-8''{encoded}",
+        "X-Archive-Export-Mode": prepared.export_mode,
+        "X-Archive-Resource-Count": str(prepared.resource_count),
+        "X-Archive-Unique-Blob-Count": str(prepared.unique_blob_count),
+        "Cache-Control": "no-store",
+    }
+    return StreamingResponse(prepared.iter_bytes(), media_type="application/zip", headers=headers)
 
 @app.post("/api/canvas-workflows/export-to-library")
 async def export_canvas_workflow_to_library(payload: CanvasWorkflowExportRequest):
+    """导出工作流到站内资产库：默认使用轻量 JSON「站内引用」（不二次拷贝大媒体，向下兼容历史 ZIP）。"""
+    from enterprise.media.archive_stream import (
+        ArchiveExportError,
+        EXPORT_MODE_IN_SITE_REFERENCE,
+        EXPORT_MODE_PORTABLE_FULL,
+        build_in_site_reference_workflow,
+    )
+
+    mode = str(payload.export_mode or EXPORT_MODE_IN_SITE_REFERENCE).strip().lower()
+    if mode not in {EXPORT_MODE_IN_SITE_REFERENCE, EXPORT_MODE_PORTABLE_FULL}:
+        mode = EXPORT_MODE_IN_SITE_REFERENCE
+
+    if mode == EXPORT_MODE_IN_SITE_REFERENCE:
+        try:
+            raw_json, meta = build_in_site_reference_workflow(
+                payload.nodes or [],
+                payload.connections or [],
+                canvas_kind=payload.canvas_kind or "",
+            )
+        except ArchiveExportError as exc:
+            return JSONResponse(exc.to_payload(), status_code=exc.status_code)
+        base_fn = sanitize_export_filename(payload.filename or "canvas-workflow.json", "canvas-workflow.json")
+        stem = os.path.splitext(base_fn)[0] or "canvas-workflow"
+        filename = f"{stem}.json"
+        lib = load_asset_library()
+        _, cat = asset_library_workflow_category(lib, payload.library_id, payload.category_id)
+        item = make_workflow_library_item_from_bytes(raw_json, filename, payload.name or stem)
+        item["export_mode"] = EXPORT_MODE_IN_SITE_REFERENCE
+        item["export_mode_label"] = meta["export_mode_label"]
+        item["portable_notice"] = meta["portable_notice"]
+        item["node_count"] = meta["node_count"]
+        item["connection_count"] = meta["connection_count"]
+        item["resource_count"] = meta["resource_count"]
+        item["referenced_urls"] = meta["referenced_urls"]
+        if payload.canvas_kind:
+            item["canvas_kind"] = payload.canvas_kind
+        cat.setdefault("items", []).append(item)
+        save_asset_library(lib)
+        return {"library": lib, "item": item}
+
     archive, meta = build_canvas_workflow_archive(payload)
     filename = sanitize_export_filename(payload.filename or "canvas-workflow.zip", "canvas-workflow.zip")
     if not filename.lower().endswith(".zip"):
@@ -14803,9 +14862,12 @@ async def export_canvas_workflow_to_library(payload: CanvasWorkflowExportRequest
     lib = load_asset_library()
     _, cat = asset_library_workflow_category(lib, payload.library_id, payload.category_id)
     item = make_workflow_library_item_from_bytes(archive, filename, payload.name or os.path.splitext(filename)[0])
+    item["export_mode"] = EXPORT_MODE_PORTABLE_FULL
     item["node_count"] = meta.get("node_count") or len(payload.nodes or [])
     item["connection_count"] = meta.get("connection_count") or len(payload.connections or [])
     item["resource_count"] = len(meta.get("resources") or [])
+    if payload.canvas_kind:
+        item["canvas_kind"] = payload.canvas_kind
     cat.setdefault("items", []).append(item)
     save_asset_library(lib)
     return {"library": lib, "item": item}

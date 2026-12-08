@@ -75,6 +75,7 @@ from enterprise.generation_task_api import router as generation_task_router
 from enterprise.comfy_queue_api import router as comfy_queue_router
 from enterprise.department_api import create_router as create_department_router
 from enterprise.workspace_api import create_router as create_workspace_router
+from enterprise.archive_api import create_router as create_archive_router
 from enterprise.update_api import router as update_router
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.concurrency import run_in_threadpool
@@ -294,6 +295,7 @@ app.include_router(generation_task_router, prefix="/enterprise")
 app.include_router(comfy_queue_router, prefix="/enterprise")
 app.include_router(create_department_router(), prefix="/enterprise")
 app.include_router(create_workspace_router(), prefix="/enterprise")
+app.include_router(create_archive_router())
 app.include_router(update_router, prefix="/enterprise")
 
 # 共享业务代理客户端（保持连接池）。健康探测不复用该连接池，避免长请求或
@@ -325,6 +327,14 @@ async def startup() -> None:
     _health_probe_task = None
     with performance.startup_phase("gateway_collection_queries"):
         start_collection_queries()
+    try:
+        from enterprise.media.archive_stream import recover_archive_import_sessions_on_startup
+
+        recovered_imports = await run_in_threadpool(recover_archive_import_sessions_on_startup)
+        if any(recovered_imports.values()):
+            print(f"[企业版] 归档导入会话启动恢复完成: {recovered_imports}")
+    except Exception as exc:
+        print(f"[企业版] 归档导入会话启动恢复跳过: {exc}")
     print(f"[企业版] 网关启动，监听 0.0.0.0:{GATEWAY_PORT}")
     print(f"[企业版] 上游服务地址: {UPSTREAM_URL}")
 
