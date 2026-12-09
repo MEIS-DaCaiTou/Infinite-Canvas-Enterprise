@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: __MERGED_HEAD__
+          ref: eaeff6667f0371fd6cd605fd491d0e6eb03a1499
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
