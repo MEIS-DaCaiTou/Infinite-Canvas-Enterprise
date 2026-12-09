@@ -35,8 +35,13 @@ jobs:
           $source = Join-Path $root 'bridge-build'
           $sourceNative = Join-Path $root 'bridge-native'
           New-Item -ItemType Directory -Path $root | Out-Null
-          git config core.autocrlf false
-          git checkout-index --all --force
+          $checkout=Join-Path $root 'src'
+          $checkoutHead=(git rev-parse HEAD).Trim()
+          git -c core.autocrlf=false worktree add --detach $checkout $checkoutHead
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot create LF build checkout' }
+          Set-Location -LiteralPath $checkout
+          git status --short
+          if (git status --porcelain) { throw 'Pinned build checkout is dirty' }
           $repo = $PWD.Path
           $head = git rev-parse HEAD
           git -c core.autocrlf=false fetch --no-tags --depth=1 https://github.com/hero8152/Infinite-Canvas.git f1dd6834a72f3e7ff8340be05a84347d931e9cb9
@@ -58,9 +63,6 @@ jobs:
           }
           $runtime = Join-Path $root 'runtime-build'
           $runtimeArgs = @('--source-archive',$pythonArchive,'--source-policy',(Join-Path $repo 'runtime/windows/python-source.json'),'--requirements-lock',(Join-Path $repo 'runtime/windows/requirements.lock'),'--wheelhouse-lock',(Join-Path $repo 'runtime/windows/wheelhouse.lock.json'),'--build-policy',(Join-Path $repo 'runtime/windows/build-policy.json'),'--wheelhouse',(Join-Path $root 'wheels'),'--bootstrap-wheelhouse',(Join-Path $root 'bootstrap'),'--enterprise-commit',$head,'--enterprise-worktree',$repo,'--output',$runtime)
-          python -B -c "import pathlib,subprocess; from pathlib import Path; [Path('runtime/windows/'+n).write_bytes(subprocess.check_output(['git','show','HEAD:runtime/windows/'+n])) for n in ('python-source.json','requirements.lock','wheelhouse.lock.json','build-policy.json')]"
-          if ($LASTEXITCODE -ne 0) { throw 'Git blob extraction failed' }
-          git -c core.autocrlf=false add -- runtime/windows/build-policy.json runtime/windows/requirements.lock runtime/windows/wheelhouse.lock.json
           foreach ($subcommand in @('build-runtime','build-archive','verify-archive')) {
             Run-Checked (@('-B','tools/build_windows_runtime.py',$subcommand) + $runtimeArgs)
           }
