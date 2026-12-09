@@ -58,6 +58,8 @@ const newProjectInput = document.getElementById('newProjectInput');
 const newProjectConfirm = document.getElementById('newProjectConfirm');
 const newProjectCancel = document.getElementById('newProjectCancel');
 const newCanvasBtn = document.getElementById('newCanvasBtn');
+const importArchiveBtn = document.getElementById('importArchiveBtn');
+const importArchiveInput = document.getElementById('importArchiveInput');
 const boardRefreshBtn = document.getElementById('boardRefresh');
 const boardResetViewBtn = document.getElementById('boardResetView');
 const pasteCanvasBtn = document.getElementById('pasteCanvasBtn');
@@ -1112,7 +1114,7 @@ function openCardMenu(canvasId, anchorBtn){
         ${hasV5 ? `<button class="ws-pop-item" data-act="clone-personal"><i data-lucide="copy" class="w-4 h-4"></i><span>${L('另存到指定项目…','Save copy to project…')}</span></button>` : ''}
         ${canArchivePublic ? `<button class="ws-pop-item" data-act="archive-public"><i data-lucide="folder-up" class="w-4 h-4"></i><span>${sc === 'department' ? L('同步到公司公共模板…','Sync to company…') : L('发布为公共模板…','Publish as template…')}</span></button>` : ''}
         <button class="ws-pop-item" data-act="export"><i data-lucide="download" class="w-4 h-4"></i><span>${L('导出画布','Export canvas')}</span></button>
-        <button class="ws-pop-item" data-act="export-assets"><i data-lucide="archive" class="w-4 h-4"></i><span>${L('导出画布 + 资源','Export with assets')}</span></button>
+        <button class="ws-pop-item" data-act="export-assets"><i data-lucide="archive" class="w-4 h-4"></i><span>${L('跨环境完整导出（含全部资源）','Portable full export')}</span></button>
         ${canEdit ? `<button class="ws-pop-item" data-act="cut"><i data-lucide="scissors" class="w-4 h-4"></i><span>${L('剪切到其他项目','Cut to project')}</span></button>` : ''}
         ${canDelete ? `<div class="ws-pop-sep"></div><button class="ws-pop-item danger" data-act="delete"><i data-lucide="trash-2" class="w-4 h-4"></i><span>${L('删除','Delete')}</span></button>` : ''}`;
     document.body.appendChild(pop);
@@ -1332,44 +1334,47 @@ function createZipBlob(entries){
 }
 
 async function exportCanvasWithResources(id){
-    const c = canvases.find(x => x.id === id);
-    setStatus(L('正在收集资源...','Collecting assets...'));
-    try {
-        const res = await fetch(`/api/canvases/${encodeURIComponent(id)}`);
-        if(!res.ok) throw new Error('export failed');
-        const data = await res.json();
-        const cv = data.canvas || data;
-        const base = safeExportBase((c?.title) || cv.title || 'canvas');
-        const urls = collectCanvasResourceUrls(cv).slice(0, 1000);
-        const usedNames = new Set(['canvas.json', 'resources-manifest.json']);
-        const entries = [{ name:'canvas.json', bytes:ZIP_ENCODER.encode(JSON.stringify(cv, null, 2)) }];
-        const manifest = [];
-        let skipped = 0;
-        for(let i = 0; i < urls.length; i++){
-            const url = urls[i];
-            try {
-                const bytes = await fetchResourceBytes(url);
-                const name = exportResourceName(url, i, usedNames);
-                entries.push({ name, bytes });
-                manifest.push({ url, file:name, size:bytes.length });
-            } catch(e) {
-                skipped++;
-                manifest.push({ url, skipped:true, reason:String(e?.message || e || 'fetch failed').slice(0, 120) });
-            }
+    if(window.ICEArchiveTransfer && typeof window.ICEArchiveTransfer.exportCanvasArchivePortable === 'function'){
+        try {
+            await window.ICEArchiveTransfer.exportCanvasArchivePortable(id, {
+                onStatus: (msg) => setStatus(msg),
+            });
+            return;
+        } catch(e){
+            console.error(e);
+            setStatus(e?.message || L('跨环境导出失败','Export failed'));
+            return;
         }
-        entries.push({ name:'resources-manifest.json', bytes:ZIP_ENCODER.encode(JSON.stringify({ canvas_id:id, resources:manifest }, null, 2)) });
-        const blob = createZipBlob(entries);
-        const href = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = href;
-        a.download = `${base}.zip`;
-        document.body.appendChild(a); a.click(); a.remove();
-        setTimeout(() => URL.revokeObjectURL(href), 1500);
-        const included = Math.max(0, entries.length - 2);
-        setStatus(skipped
-            ? L(`已导出，跳过 ${skipped} 个资源`, `Exported, skipped ${skipped} assets`)
-            : L(`已导出 ${included} 个资源`, `Exported ${included} assets`));
-    } catch(e){ console.error(e); setStatus(L('导出失败','Export failed')); }
+    }
+    setStatus(L('导出组件未就绪，请刷新页面后重试','Export module unavailable'));
+}
+
+async function importCanvasArchiveFile(file){
+    if(!file) return;
+    if(!window.ICEArchiveTransfer || typeof window.ICEArchiveTransfer.importArchiveChunked !== 'function'){
+        setStatus(L('分片导入组件未就绪，请刷新页面后重试','Import module unavailable'));
+        return;
+    }
+    try {
+        const targetScope = (scopeState && scopeState.scope) || 'personal';
+        const targetDepartmentId = targetScope === 'department'
+            ? ((scopeState && scopeState.departmentId) || (workspaceCtx && workspaceCtx.department_id) || '')
+            : '';
+        const session = await window.ICEArchiveTransfer.importArchiveChunked(file, {
+            mode: 'new_canvas',
+            targetProjectId: currentProjectId || 'default',
+            targetScope,
+            targetDepartmentId,
+            onStatus: (msg) => setStatus(msg),
+        });
+        if(session && session.status === 'completed'){
+            await loadAll();
+            setStatus(L('画布归档已导入完成','Canvas archive imported'));
+        }
+    } catch(e){
+        console.error(e);
+        setStatus(e?.message || L('导入归档失败','Import failed'));
+    }
 }
 
 /* ===== Cut / paste a canvas across projects ===== */
@@ -1581,6 +1586,16 @@ board.addEventListener('dblclick', e => {
 });
 
 newCanvasBtn.addEventListener('click', () => openCreateCard(boardCenterWorld()));
+importArchiveBtn?.addEventListener('click', () => {
+    if(importArchiveInput){
+        importArchiveInput.value = '';
+        importArchiveInput.click();
+    }
+});
+importArchiveInput?.addEventListener('change', (e) => {
+    const file = e.target?.files?.[0];
+    if(file) importCanvasArchiveFile(file);
+});
 emptyCreateCanvasBtn?.addEventListener('mousedown', e => e.stopPropagation());
 emptyCreateCanvasBtn?.addEventListener('click', e => {
     e.stopPropagation();

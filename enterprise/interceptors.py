@@ -294,6 +294,8 @@ def is_public_asset_path(path: str) -> bool:
 
 
 def is_stream_path(path: str) -> bool:
+    if path == "api/canvas-workflows/export":
+        return True
     return not is_public_asset_path(path) and any(path.startswith(p) for p in _STREAM_PREFIXES)
 
 
@@ -1855,6 +1857,15 @@ def can_access_resource(user: dict, resource_url: str) -> bool:
         actor = ws_scope.resolve_actor_context(user)
         if ws_scope.can_access_resource_via_scope(actor, normalized):
             return True
+        for _library_id, _category_id, item in _iter_asset_library_items(_asset_library_data()):
+            if item.get("export_mode") != "in_site_reference" or not item.get("id"):
+                continue
+            referenced_urls = item.get("referenced_urls")
+            if not isinstance(referenced_urls, list) or normalized not in referenced_urls:
+                continue
+            scope = ws_scope.get_asset_scope("item", str(item["id"]))
+            if scope.scope in {"department", "company"} and ws_scope.can_read(actor, scope):
+                return True
 
     if owner:
         return False
@@ -2030,7 +2041,12 @@ def _resource_urls_from_request(
     if method.upper() in {"POST", "PUT", "PATCH"} and path.startswith("api/"):
         data = _json_from_body(body)
         if data is not None:
-            urls.update(_extract_local_resource_urls(data))
+            if path == "api/canvas-workflows/export-to-library":
+                from enterprise.media.zip64_stream import collect_archive_media_urls
+
+                urls.update(ref.normalized_url for ref in collect_archive_media_urls(data) if not ref.invalid_reason)
+            elif path != "api/canvas-workflows/export":
+                urls.update(_extract_local_resource_urls(data))
             if _path_uses_runtime_inputs(path):
                 urls.update(_extract_runtime_input_resource_urls(data))
 

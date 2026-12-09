@@ -1,6 +1,30 @@
 # Infinite Canvas Enterprise 当前项目状态
 
-更新时间：2026-12-08
+更新时间：2026-12-09
+
+## 2026-12-09 PR #221 第二阶段复核
+
+第二阶段仍记为**部分可用**。本轮补齐导出读取校验和断连释放、站内素材实时授权及撤下回收、并发写入的磁盘预留、历史包引用重写、最终落盘后的恢复和取消收尾。编辑器追加大工作流后走原画布同步和冲突保护。源码检查及发行验收范围见[集成记录](ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#pr221-review-20261209)。
+
+原候选 `28772a8` 保留 4.832 GB ZIP64 导出及连续两次分片导入记录，审查修订也完成了独立同量级合成包复测。正式 Windows 安装包和脱敏 11.3 数据副本升级留在发行验收。PR #221 基于已包含 #219／#220 的 `main`，修订后的远端检查以 GitHub 实际结果为准。
+
+## 2026-12-08 PR #219／#220 合入 main 及 Schema v6 第二阶段（大画布流式导出与分片导入）Draft PR 交付：v5／v6 第一阶段已合入 main（待发行验收，部分可用）；v6 第二阶段部分可用
+
+按负责人授权顺序，已依次将 PR #219（`567e0ed`）与调整 Base 至 `main` 且 CI 全绿的 PR #220（`47132bd`）合入 `main`，并基于最新 `main`（`47132bd`）切出独立功能分支 **`feat/media-cas-v6-phase2`**，按 v2.2 架构设计完成 **Schema v6 第二阶段**（跨环境流式 ZIP64 导出、站内引用显式分流、16 MiB 分片导入、`finalizing` 不可逆提交屏障与中断／取消恢复状态机）全部前后端代码实现、Python `3.14.6` 回归、隔离浏览器验收与 `4.832 GB` 大包实测，并整理为 Draft PR 交由 Codex 复核。本轮未合并第二阶段至 `main`、未提升 `VERSION`（仍为 `2026.11.3`）、未发布正式版、未操作生产数据、0 付费模型调用、0 自动物理删除媒体。
+
+1. **PR #219 与 PR #220 合流结果**：
+   - PR #219 合入 `main`（合并提交 `567e0ed`）；PR #220 将 Base 切换至 `main` 后复核全部 5 项必需 CI 通过，随后合入 `main`（合并提交 `47132bd`）。因正式发行安装包与真实脱敏 `11.3` 数据副本升级仍待发行验收，v5 与 v6 第一阶段整体仍记为 **部分可用**。
+2. **Schema v6 第二阶段核心实现（分支 `feat/media-cas-v6-phase2`，状态：部分可用，待 Codex 复核与正式发行验收）**：
+   - **纯流式 PKWARE ZIP64 跨环境导出与缺失资源硬拦截（`enterprise/media/zip64_stream.py`、`enterprise/archive_api.py`、`main.py`）**：彻底移除历史 `1,000` 资源硬截断与整包内存／磁盘临时文件缓冲，导出期按 `1 MiB` 块流式读取源素材并直出 ZIP64 响应流（服务端零导出临时盘占用）；支持 `?preflight=1` 预检，任意本地资源缺失、损坏或无权读取立即返回 `409 ARCHIVE_EXPORT_MISSING_RESOURCES` 及完整 `missing_resources` 列表，严禁静默丢图、不增抢救性部分导出开关；包内按 SHA-256 折叠去重（`blobs/h01/h23/<sha256><ext>`），同步附带 `archive-manifest.json`、`canvas.json`/`workflow.json` 及旧版兼容 `resources-manifest.json`。
+   - **「站内引用」显式分流与历史旧 ZIP 向下兼容**：`/api/canvas-workflows/export-to-library` 默认生成轻量 JSON（显式标记 `export_mode="in_site_reference"`、「站内引用」标签及跨环境提示，零媒体复制，写入部门／公司库时自动同步引用素材授权），同时 100% 保持历史 `.zip` 工作流与画布包导入兼容。
+   - **16 MiB 分片导入、v2.2 `finalizing` 提交屏障与崩溃／取消恢复（`enterprise/media/archive_stream.py`、`enterprise/gateway.py`）**：网关直挂 `/api/canvases/{canvas_id}/export-archive` 与 `/api/archive-imports/*`，内置默认 `16 MiB` 分片、`8 GiB` 单包、`12 GiB` 解压与双分区动态空间护栏（提交期 `already_staged=True` 不对已落盘暂存包重复扣减双倍空间）、单用户／全站并发配额（429）、`Idempotency-Key` 冲突保护（409）、`X-Chunk-SHA256` 与分片精确长度校验（400）、压缩包路径与异常压缩比防护；严格落实 `committing → finalizing` 不可逆屏障与 `cancel_requested_at` 持久化——进入 `finalizing` 及画布写入后 `DELETE` 一律返回 `409` 且不写取消标记，启动恢复对 `cancelling` 直接清暂存收敛 `aborted`、对已落盘 `finalizing` 走 Finalize-Only 0 重复画布；对已入库 CAS 物理块提供纯内存流式 SHA-256 核验快路径（0 字节写 `.blobs/.tmp/*.part`、0 次额外 `fsync`，防清单篡改自动回落）；全部新增写边界已同步登记至 `enterprise/release/app_root_audit.py`。
+   - **前端接线（`static/js/archive-transfer.js`、`canvas-list`、`canvas`、`smart-canvas`、`asset-manager`）**：提供 WebCrypto + 非 HTTPS 局域网纯 JS SHA-256 回退、缺失资源清单弹窗、16 MiB 分片进度与取消浮层，工作流管理页清晰展示「站内引用」徽标与历史 ZIP 并存兼容。
+3. **本机验证与大包实测证据**：
+   - **Python `3.14.6` 回归（`444` 通过 / `0` 失败 / `4` 跳过）**：`tools/check_development_runtime.py` 通过、`tools/check_docs.py` 0 错误；`test_media_cas_v6_phase2.py`（6/6，覆盖 D1–D3 与 E1–E4 全项演练、1,350 资源 0 截断与二次导入 0 B 占盘／0 临时 `.part` 写入、提交期空间配额边界）、`test_media_cas_v6_phase1.py`（12/12）、`test_env_1b1a_static_build.py`（30/30 含 `app_root_audit` 写边界审计）与 `test_sec_p0_browser_boundaries.py`（37/37）共 85/85 全通；其余关联回归（三层空间、角色、资源收敛、安装升级恢复、隔离与文档契约等）359/359 全通；5 个变更 JS 文件 `node --check`、纯 JS SHA-256 8 组边界长度与 `test_canvas_readonly_mode.js` 全部通过。
+   - **隔离浏览器页面验收（`127.0.0.1:8014`，5/5 通过）**：验证缺图 409 阻断弹窗（0 下载）、有效画布流式 ZIP64 导出下载、顶部 16 MiB 分片导入及新画布图片 HTTP 200 渲染、工作流管理页「站内引用」徽标／跨环境提示与历史 ZIP 兼容并存，全程 0 JS 控制台报错。
+   - **真实 `4.832 GB（4.500 GiB，> 4 GiB ZIP64）` 端到端全链路实测（默认配额全通过，0 B 残留）**：构造 95 节点 / 1,343 媒体 URL / 64 个 72 MiB 物理块（4.83 GB），使用默认配额参数（不放宽 8 GiB / 12 GiB / 16 MiB / 20 GiB 预留）一轮跑通：① 流式 ZIP64 导出 `4,831,918,643 B`（`4.832 GB / 4.500 GiB`，耗时 `95.39 s`，导出期 RSS 峰值仅 **`60.88 MiB`**，标准库 `zipfile` 跨 4 GiB 偏移与 CRC32 校验 `0.44 s` 通过）；② 首次 16 MiB 分片导入（`289` 片，总耗时 `334.74 s` 含上传 `112.22 s`，RSS 峰值 **`75.39 MiB`**，`.blobs/` 精确落盘 64 文件 / `4,831,838,208 B`，95 节点 1,343 引用可读）；③ 二次导入同一 4.832 GB 大包（`289` 片，总耗时 `162.64 s` 其中上传 `150.87 s`、纯内存流式 SHA-256 提交核验仅 **`11.77 s`**，相比首次提交落盘 `222.52 s` 提速 **18.9 倍**，新增物理占盘精确 **`0 B`**、`.part` 临时写盘 **`0` 次**）；全程全局进程 Peak RSS 仅 **`91.79 MiB`**，结束后临时目录彻底清理（`exists=false`）。
+
+详见[集成修复记录](ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#media-cas-v6-phase2-draft-pr-20261208)。本地开发：`feat/media-cas-v6-phase2`（v6 第二阶段部分可用，待 Codex 复核）；GitHub：PR #219／#220 已合入 `main`（`47132bd`），第二阶段以 Draft PR 提交审查；正式版：仍为 `v2026.11.3`（`VERSION` 未改动）；生产：本轮未操作。
 
 ## 2026-12-08 PR #220 独立复核与必要修复
 

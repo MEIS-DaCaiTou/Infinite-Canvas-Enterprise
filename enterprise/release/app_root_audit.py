@@ -516,6 +516,15 @@ _OTHER_FLOW_BY_SYMBOL: dict[tuple[str, str], str] = {
     # The conservative scanner sees raw_path.replace as a path operation;
     # this normalization call changes only a string, with no filesystem write.
     ("enterprise/media/paths.py", "_split_clean_segments"): "W13",
+    # Chunked archive imports stage only beneath CACHE_ROOT/archive_imports/<sid>,
+    # write finalized canvas JSON atomically under DATA_ROOT/canvases, and connect
+    # exclusively to an existing Schema v6 enterprise database without migrating.
+    ("enterprise/media/archive_stream.py", "init_import_session"): "W13",
+    ("enterprise/media/archive_stream.py", "write_import_chunk"): "W13",
+    ("enterprise/media/archive_stream.py", "_safe_cleanup_staging"): "W13",
+    ("enterprise/media/archive_stream.py", "_run_commit_worker"): "W09",
+    ("enterprise/media/archive_stream.py", "_open_v6_db"): "W18",
+    ("enterprise/media/archive_stream.py", "recover_archive_import_sessions_on_startup"): "W18",
     # Video probing owns a NamedTemporaryFile outside APP_ROOT and unlinks it
     # in finally. Original media and application files remain read-only.
     ("enterprise/video_reference_preparation.py", "VideoReferencePreparation._one"): "W13",
@@ -737,8 +746,8 @@ def _flow_for_operation(file: str, symbol: str) -> str:
 # calls remain duplicate records. Any added/removed/changed call drifts it.
 # W15 replaces the generic URL fallback with removal of this invocation's generated partial output.
 # W26 covers the shared runtime reconciliation guard and owned-state cleanup.
-# W13/W18 include the reviewed CAS upload and existing-database boundaries.
-EXPECTED_SITE_MANIFEST_DIGEST = "b9047233cda54d28e030687124263038ce9fab97b033b98239022652a24725c1"
+# W09/W13/W18 include the reviewed CAS upload, chunked archive import, and existing-database boundaries.
+EXPECTED_SITE_MANIFEST_DIGEST = "b47f3daffaaa78e1634838a98cc7c109a70d9f4bec4a4ca6910c1ead95f533a0"
 
 FLOW_ANCHORS: tuple[FlowAnchor, ...] = (
     FlowAnchor("W01", "main.py", "startup_event"),

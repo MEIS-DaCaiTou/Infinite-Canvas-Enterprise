@@ -14453,12 +14453,21 @@ async function exportSelectedWorkflow(includeResources=false){
         const res = await fetch('/api/canvas-workflows/export', {
             method:'POST',
             headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({...payload, include_resources:true, filename})
+            body:JSON.stringify({...payload, include_resources:true, export_mode:'portable_full_archive', filename})
         });
-        if(!res.ok) throw new Error(await responseErrorMessage(res, '导出工作流失败'));
+        if(!res.ok){
+            if(res.status === 409){
+                const errData = await res.json().catch(() => ({}));
+                if(errData.code === 'ARCHIVE_EXPORT_MISSING_RESOURCES' && window.ICEArchiveTransfer){
+                    window.ICEArchiveTransfer.showMissingResourcesModal('跨环境完整导出已中止（存在缺失资源）', errData.error, errData.missing_resources);
+                }
+                throw new Error(errData.error || '工作流存在缺失资源，已中止完整导出');
+            }
+            throw new Error(await responseErrorMessage(res, '导出工作流失败'));
+        }
         const blob = await res.blob();
         downloadBlob(blob, filename);
-        setStatus('已导出包含资源的工作流包');
+        setStatus('已跨环境完整导出（含全部资源）');
     } catch(err) {
         showErrorModal(err.message || '导出工作流失败', '导出工作流');
     }
@@ -14498,7 +14507,7 @@ async function exportSelectedWorkflowToLibrary(){
         const res = await fetch('/api/canvas-workflows/export-to-library', {
             method:'POST',
             headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({...payload, nodes:taggedNodes, canvas_kind:'classic', include_resources:true, filename, name:filename.replace(/\.zip$/i, ''), library_id:target.libraryId, category_id:target.categoryId})
+            body:JSON.stringify({...payload, nodes:taggedNodes, canvas_kind:'classic', include_resources:false, export_mode:'in_site_reference', filename:filename.replace(/\.zip$/i, '.json'), name:filename.replace(/\.zip$/i, ''), library_id:target.libraryId, category_id:target.categoryId})
         });
         if(!res.ok) throw new Error(await responseErrorMessage(res, '导出到资产库失败'));
         const data = await res.json();
@@ -14591,6 +14600,26 @@ async function importWorkflowFile(file){
     if(isClassicCanvasReadOnly()){ notifyClassicReadOnlyEdit(); return; }
     if(!canvas || !file) return;
     try {
+        if(window.ICEArchiveTransfer && file.size > window.ICEArchiveTransfer.LARGE_FILE_CHUNK_THRESHOLD){
+            if(!await CanvasSaveNavigation.leave({
+                cancelDebounce:()=>{ clearTimeout(saveTimer); saveTimer = null; },
+                isSaving:()=>savingCanvasNow,
+                save:()=>localCanvasDirty ? saveCanvas() : Promise.resolve(true),
+                hasPending:()=>localCanvasDirty || savingCanvasNow || saveCanvasAgain,
+                failed:()=>setStatus('保存尚未完成，请先处理当前草稿'),
+                navigate:()=>{},
+            })) return;
+            closeWorkflowTransferModal();
+            const session = await window.ICEArchiveTransfer.importArchiveChunked(file, {
+                mode: 'append_workflow',
+                targetCanvasId: canvas.id,
+                onStatus: (msg) => setStatus(msg),
+            });
+            if(session && session.status === 'completed'){
+                await syncRemoteCanvasNow();
+            }
+            return;
+        }
         const form = new FormData();
         form.append('file', file);
         const res = await fetch('/api/canvas-workflows/import', {method:'POST', body:form});

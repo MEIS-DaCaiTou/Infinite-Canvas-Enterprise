@@ -27,6 +27,7 @@
   <link rel="stylesheet" href="/static/css/studio-select.css?v=20261103.8">
   <script src="/static/js/studio-select.js?v=20261103.8" defer></script>
     <script src="/static/js/workspace-scope-ui.js?v=20261207.2"></script>
+    <script src="/static/js/archive-transfer.js?v=20261209.1"></script>
 </head>
 <body>
     <div id="workspace" class="workspace">
@@ -71,6 +72,8 @@
                     </div>
                     <button id="boardResetView" class="ws-icon-btn" type="button" title="重置视图" aria-label="重置视图" style="display:none"><i data-lucide="locate-fixed" class="w-4 h-4"></i></button>
                     <button id="boardRefresh" class="ws-icon-btn" type="button" title="刷新" aria-label="刷新"><i data-lucide="refresh-cw" class="w-4 h-4"></i></button>
+                    <button id="importArchiveBtn" class="ws-paste-btn" type="button" title="分片导入跨环境画布归档包（支持大文件与历史 ZIP）"><i data-lucide="upload" class="w-4 h-4"></i><span>导入归档</span></button>
+                    <input id="importArchiveInput" type="file" accept=".zip,.json" hidden>
                     <button id="newCanvasBtn" class="ws-primary-btn" type="button"><i data-lucide="plus" class="w-4 h-4"></i><span>新建画布</span></button>
                 </div>
             </div>
@@ -106,6 +109,6 @@
             <div id="boardStatus" class="ws-status"></div>
         </main>
     </div>
-    <script src="/static/js/canvas-list.js?v=20261207.5"></script>
+    <script src="/static/js/canvas-list.js?v=20261208.1"></script>
 </body>
 </html>

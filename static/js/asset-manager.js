@@ -192,7 +192,11 @@ function workflowCanvasKindLabel(item){
 }
 function workflowCanvasKindBadge(item){
     const k = workflowCanvasKind(item);
-    return `<span class="ws-scope-badge ${k === 'smart' ? 'company' : 'department'}">${escapeHtml(workflowCanvasKindLabel(item))}</span>`;
+    const mode = String(item?.export_mode || '').toLowerCase();
+    const modeBadge = mode === 'in_site_reference'
+        ? `<span class="ws-scope-badge personal" title="仅限本平台内复用；跨环境迁移请使用「导出完整归档（含全部资源）」">站内引用</span>`
+        : '';
+    return `<span class="ws-scope-badge ${k === 'smart' ? 'company' : 'department'}">${escapeHtml(workflowCanvasKindLabel(item))}</span>${modeBadge}`;
 }
 function renderScopeHint(){
     const el = document.getElementById('assetScopeHint');
@@ -525,10 +529,11 @@ function renderClassificationChips(item, limit=10, options={}){
         : '';
 }
 function workflowKindLabel(item){
+    if(String(item?.export_mode || '').toLowerCase() === 'in_site_reference') return '站内引用（轻量 JSON）';
     const format = String(item?.format || '').toLowerCase();
     const url = String(item?.url || '').toLowerCase();
     if(format === 'json' || url.endsWith('.json')) return 'JSON 工作流';
-    return 'ZIP 工作流包';
+    return '历史 ZIP 工作流包';
 }
 function assetKindLabel(item){
     const kind = assetKind(item);
@@ -2031,6 +2036,7 @@ function renderWorkflowDetail(item){
                     <div class="detail-meta"><span>创建时间</span><strong>${escapeHtml(formatDate(item.created_at))}</strong></div>
                     <div class="detail-meta"><span>分组</span><strong>${escapeHtml(activeWorkflowCategory()?.name || '工作流')}</strong></div>
                 </div>
+                ${String(item?.export_mode || '').toLowerCase() === 'in_site_reference' ? `<div class="detail-hint" style="margin:8px 0;padding:8px 10px;border-radius:8px;background:rgba(59,130,246,.08);font-size:12px;line-height:1.5;">${escapeHtml(item.portable_notice || '仅限本平台内复用；跨环境迁移请使用「导出完整归档（含全部资源）」')}</div>` : ''}
                 <div class="detail-url">${escapeHtml(item.url || '')}</div>
             </div>
         </div>
