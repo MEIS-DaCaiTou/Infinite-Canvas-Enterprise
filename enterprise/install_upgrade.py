@@ -94,6 +94,72 @@ def _source_support(root, installation_id):
         raise InstallUpgradeError(exc.code) from exc
 
 
+def _prepare_legacy_runtime_for_rollback(roots, local_app_data_base):
+    """Prove the shared slot is free before changing an old installation."""
+    from enterprise.install_repair import _ports
+    from enterprise.runtime.control import RuntimeController, inspect_runtime
+    from enterprise.runtime.portable import _app_uses_legacy_shared_runtime
+    from enterprise.runtime.state import RuntimeStateStore
+    from enterprise.runtime.supervisor import SupervisorConfig
+
+    if not _app_uses_legacy_shared_runtime(roots.APP_ROOT):
+        return
+    runtime = derive_portable_path_roots(
+        PortableRootInputs(roots.INSTALL_ROOT, Path(local_app_data_base), use_legacy_shared_runtime=True),
+        roots.APP_ROOT.name,
+    ).RUNTIME_ROOT
+    store = RuntimeStateStore(runtime)
+    for path in (store.lock_path, store.state_path, store.reconcile_path, runtime / "launch-context.json"):
+        files._safe(path, missing=True)
+    if not files._exists(store.lock_path):
+        state = store.read_state()
+        if files._exists(store.reconcile_path) or (
+            files._exists(store.state_path) and (state is None or state.get("state") != "stopped")
+        ):
+            _fail("INSTALL_PROGRAM_RUNTIME_BUSY")
+        if state is not None:
+            ports = _ports(roots)
+            status = inspect_runtime(SupervisorConfig(
+                app_root=roots.APP_ROOT, runtime_root=runtime, mode="service-host",
+                upstream_port=ports["UPSTREAM_PORT"], gateway_port=ports["GATEWAY_PORT"],
+            ))
+            if status["start_disposition"] not in {"stopped", "stale_runtime_state"}:
+                _fail("INSTALL_PROGRAM_RUNTIME_BUSY")
+        return
+    lock = store.read_lock()
+    owner = store.lock_owner_identity(lock)
+    if owner is None:
+        _fail("INSTALL_PROGRAM_RUNTIME_BUSY")
+    recorded_python = Path(owner.executable)
+    recorded_app = recorded_python.parent.parent
+    recorded_install = recorded_app.parent.parent
+    release_id = lock.get("release_id")
+    if (
+        not recorded_python.is_absolute()
+        or recorded_python.name.casefold() != "python.exe"
+        or recorded_python.parent.name.casefold() != "python"
+        or recorded_app.parent.name.casefold() != "releases"
+        or recorded_app.name != release_id
+    ):
+        _fail("INSTALL_PROGRAM_RUNTIME_BUSY")
+    files._safe(recorded_python, missing=True)
+    recorded = derive_portable_path_roots(
+        PortableRootInputs(recorded_install, Path(local_app_data_base), use_legacy_shared_runtime=True),
+        release_id,
+    )
+    ports = _ports(recorded)
+    config = SupervisorConfig(
+        app_root=recorded.APP_ROOT,
+        runtime_root=runtime,
+        mode="service-host",
+        upstream_port=ports["UPSTREAM_PORT"],
+        gateway_port=ports["GATEWAY_PORT"],
+    )
+    controller = RuntimeController(config)
+    if not controller.reconcile_superseded_dead_release_runtime(inspect_runtime(config)):
+        _fail("INSTALL_PROGRAM_RUNTIME_BUSY")
+
+
 def _eligible(roots, source, target):
     if compare_versions(str(source.section("identity")["release_version"]),
                         str(target.section("identity")["release_version"])) != "newer":
@@ -412,6 +478,7 @@ def upgrade_retained(*, install_root, release_dir, native_entry_dir, setup_execu
     if (not setup_bytes.startswith(b"MZ") or hashlib.sha256(setup_bytes).hexdigest() != setup_token["sha256"]
             or files._file(setup) != setup_token):
         _fail("INSTALL_UPGRADE_SETUP_UNPROVEN")
+    _prepare_legacy_runtime_for_rollback(roots, local_app_data_base)
     # Source restoration retains its existing startup fence for the parent
     # transaction; installed sources acquire a create-only equivalent fence.
     lock = roots.STATE_ROOT / "system-update-active.lock"

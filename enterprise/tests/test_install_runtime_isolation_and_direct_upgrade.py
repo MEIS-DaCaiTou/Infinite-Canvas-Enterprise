@@ -85,6 +85,7 @@ def _seed_dead_portable_lock(
     lock_phase: str = "adopted",
     age_seconds: int = 3600,
     release_id_override: str | None = None,
+    use_legacy_shared_runtime: bool = False,
 ) -> tuple[RuntimeStateStore, object]:
     """在指定安装目录的隔离运行目录中构造一份已退出进程的合法运行锁与状态。"""
     evidence = build_portable_preflight(
@@ -92,6 +93,7 @@ def _seed_dead_portable_lock(
         local_app_data_resolver=lambda: local_base,
         executable=app_root / "python" / "python.exe",
         python_probe=probe,
+        use_legacy_shared_runtime=use_legacy_shared_runtime,
     )
     runtime_root = evidence.roots.RUNTIME_ROOT
     store = RuntimeStateStore(runtime_root)
@@ -187,10 +189,11 @@ def _seed_dead_portable_lock(
     return store, evidence
 
 
-def test_runtime_root_isolation_and_powershell_parity_with_chinese_paths(tmp_path: Path) -> None:
+@pytest.mark.parametrize("directory", ["测试安装备份", "İ-ΟΣ"])
+def test_runtime_root_isolation_and_powershell_parity_with_chinese_paths(tmp_path: Path, directory: str) -> None:
     """同一 Windows 账户下不同安装目录（含中文路径）推导互不冲突的运行锁目录，且与 PowerShell 推导逐字节一致。"""
     local = tmp_path / "local"
-    install_a = tmp_path / "测试安装备份" / "2026.12.09测试新安装包" / "11.3升级到12.1"
+    install_a = tmp_path / directory / "2026.12.09测试新安装包" / "11.3升级到12.1"
     install_b = tmp_path / "测试安装备份" / "2026.11.19版本升级测试" / "11.2到11.3"
     key_a = portable_runtime_instance_key(install_a)
     key_b = portable_runtime_instance_key(install_b)
@@ -377,6 +380,34 @@ def test_legacy_rollback_runtime_detection(tmp_path: Path) -> None:
         use_legacy_shared_runtime=True,
     )
     assert legacy_evidence.roots.RUNTIME_ROOT == local / "InfiniteCanvasEnterprise" / "runtime"
+
+
+def test_offline_upgrade_reclaims_verified_legacy_lock_for_rollback(tmp_path: Path, monkeypatch) -> None:
+    import enterprise.runtime.control as control_mod
+
+    old_app, local, probe = _portable_fixture(tmp_path / "historical")
+    source_app, _, _ = _portable_fixture(tmp_path / "source")
+    (source_app / "enterprise").mkdir(parents=True, exist_ok=True)
+    (source_app / "enterprise" / "paths.py").write_text("# Legacy release", encoding="utf-8")
+    ports = _free_port_pair()
+    config = old_app.parents[1] / "config"
+    config.mkdir(exist_ok=True)
+    (config / "enterprise.env").write_text(f"UPSTREAM_PORT={ports[0]}\nGATEWAY_PORT={ports[1]}\n", encoding="utf-8")
+    store, _ = _seed_dead_portable_lock(
+        app_root=old_app, local_base=local, probe=probe, upstream_port=ports[0], gateway_port=ports[1],
+        use_legacy_shared_runtime=True,
+    )
+    source = derive_portable_path_roots(PortableRootInputs(source_app.parents[1], local), source_app.name)
+    owner_pid = store.read_lock()["owner_pid"]
+    monkeypatch.setattr(control_mod, "windows_process_parents", lambda: {999990: owner_pid})
+    with pytest.raises(upgrade.InstallUpgradeError, match="INSTALL_PROGRAM_RUNTIME_BUSY"):
+        upgrade._prepare_legacy_runtime_for_rollback(source, local)
+    assert store.lock_path.exists()
+
+    monkeypatch.setattr(control_mod, "windows_process_parents", dict)
+    upgrade._prepare_legacy_runtime_for_rollback(source, local)
+    assert not store.lock_path.exists()
+    assert store.read_state()["state"] == "stopped"
 
 
 @pytest.fixture(scope="module")

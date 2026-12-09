@@ -438,12 +438,13 @@ def execute_portable_command(
     )
     controller = RuntimeController(config)
     snapshot = inspect_runtime(config)
+    reconciled = False
     if command in {"start", "stop", "restart"} and snapshot.get("start_disposition") in {
         "startup_in_progress",
         "stale_runtime_state",
     }:
         reconciled = controller.reconcile_reboot_stale_runtime(snapshot)
-        if not reconciled and hasattr(controller, "reconcile_superseded_dead_release_runtime"):
+        if not reconciled:
             reconciled = controller.reconcile_superseded_dead_release_runtime(snapshot)
         if reconciled:
             snapshot = inspect_runtime(config)
@@ -509,9 +510,10 @@ def execute_portable_command(
             "release_gate": decision.as_dict(),
             "status": "blocked",
         }, 2
-    if command == "start":
+    if command == "start" or (command == "restart" and reconciled):
         assert preflight is not None
-        controller.store.purge_control()
+        if snapshot.get("start_disposition") in {"stopped", "stale_runtime_state"}:
+            controller.store.purge_control()
         payload = controller.start(preflight=preflight.result, wait_seconds=start_wait_seconds)
         result = str(payload.get("result"))
         return _public_runtime_snapshot(payload), 0 if result in {"started", "already_running"} else 2

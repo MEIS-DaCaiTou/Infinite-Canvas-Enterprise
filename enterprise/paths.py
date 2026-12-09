@@ -126,7 +126,10 @@ def portable_runtime_instance_key(install_root: Path | str) -> str:
     normalised = str(_normalise(install_root, "INSTALL_ROOT")).replace("/", "\\")
     if len(normalised) > 3:
         normalised = normalised.rstrip("\\")
-    return hashlib.sha256(normalised.lower().encode("utf-8")).hexdigest()[:16]
+    # Windows uses simple invariant lowercase. Python's string mapping can
+    # expand dotted I and change Greek sigma according to its context.
+    invariant = "".join(lower if len(lower := char.lower()) == 1 else char for char in normalised)
+    return hashlib.sha256(invariant.encode("utf-8")).hexdigest()[:16]
 
 
 def portable_runtime_root(

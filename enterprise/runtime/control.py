@@ -671,7 +671,7 @@ class RuntimeController:
         if lock_phase == "adopted" and state_is_current and not same_process(supervisor, _supervisor_identity_from_state(state)):
             return None
 
-        identities: list[ProcessIdentity] = []
+        identities: list[ProcessIdentity] = [owner]
         if supervisor is not None:
             identities.append(supervisor)
         previous_supervisor = None
@@ -683,6 +683,15 @@ class RuntimeController:
                     state.get("state") != "stopped"
                     or previous_supervisor is None
                     or previous_supervisor.pid <= 0
+                    or not 0 < previous_supervisor.created_at <= (supervisor or owner).created_at
+                    or any(state.get(key) is not None for key in (
+                        "active_control_request", "active_control_command", "active_control_request_id", "stop_phase",
+                    ))
+                    or any(
+                        type(state.get(role)) is not dict
+                        or any(state[role].get(field) is not None for field in role_identity_fields)
+                        for role in ("upstream", "gateway")
+                    )
                 ):
                     return None
             else:
@@ -693,7 +702,7 @@ class RuntimeController:
                     if all(role_state[field] is None for field in role_identity_fields):
                         continue
                     identity = _identity_from_role(role_state)
-                    if identity is None or identity.pid <= 0:
+                    if identity is None or identity.pid <= 0 or identity.created_at < (supervisor or owner).created_at:
                         return None
                     identities.append(identity)
 
@@ -743,10 +752,6 @@ class RuntimeController:
             parents = windows_process_parents()
             if parents is None:
                 return False
-            if owner.pid in parents:
-                launcher = process_identity(owner.pid)
-                if launcher is None or launcher.created_at <= owner.created_at:
-                    return False
             if not all(_saved_process_is_quiescent(item, parents) for item in saved_processes):
                 return False
             return _ports_are_confirmed_clear(*_port_snapshots(self.config))
