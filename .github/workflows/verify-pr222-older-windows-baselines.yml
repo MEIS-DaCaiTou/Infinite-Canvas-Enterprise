@@ -104,7 +104,7 @@ jobs:
           Get-Pinned 'https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/releases/download/v2026.11.2/ops-release-manifest-v2.json' (Join-Path $baseline 'ops-release-manifest-v2.json') '1ebba4f7fa082fcd783974dc0803c85d372516370c611e917e074ef1477cfe0e'
           Get-Pinned 'https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/releases/download/v2026.11.2/release-payload-inventory.json' (Join-Path $baseline 'release-payload-inventory.json') '9f1b83a8bafaaf3d16e96bd829027e451113ffe0e6634ccf52d36a3f4b30e802'
           $fixture=@'
-          import contextlib, hashlib, json, sqlite3, sys
+          import contextlib, json, shutil, sqlite3, sys
           from pathlib import Path
           sys.path.insert(0, str(Path.cwd()))
           from enterprise import fresh_install as fresh, install_upgrade as upgrade
@@ -119,8 +119,12 @@ jobs:
               case = root / ("test-" + tag)
               case.mkdir()
               install = case / "app"
+              old_native = case / "source-native"
+              old_native.mkdir()
+              for filename in ("InfiniteCanvas.exe", "native-entry-build-record.json"):
+                  shutil.move(older / filename, old_native / filename)
               old = fresh.verify_release_assets(older)
-              seed = fresh.install_greenfield(release_dir=older, native_entry_dir=older,
+              seed = fresh.install_greenfield(release_dir=older, native_entry_dir=old_native,
                   install_root=install, username="migration-fixture-admin",
                   password="Fixture-Only-Strong-2026!", password_confirmation="Fixture-Only-Strong-2026!",
                   local_app_data_base=local)
@@ -158,4 +162,5 @@ jobs:
           $test=Join-Path $root 'historical.py'
           Set-Content -LiteralPath $test -Encoding utf8 -Value $fixture
           $record=Get-Content (Join-Path $setup 'unsigned-installer-build-record.json') -Raw | ConvertFrom-Json
+          Run-Checked @('-B','-m','pip','install','--no-index','--find-links',(Join-Path $root 'wheels'),'--require-hashes','-r','runtime/windows/requirements.lock')
           Run-Checked @('-B',$test,$root,$view,$native,(Join-Path $setup $record.unsigned_setup_filename))
