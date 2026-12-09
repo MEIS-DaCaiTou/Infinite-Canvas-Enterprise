@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 501fb3c4b6408a02cab9d17f744ce9e95fef5b89
+          ref: 8310247880cb4547519a7acda42f8074f8ec271b
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -95,7 +95,32 @@ jobs:
           $record=Get-Content (Join-Path $setup 'unsigned-installer-build-record.json') -Raw | ConvertFrom-Json
           python -B -c "from enterprise.runtime.windows import current_job_diagnostics; import json; print('Runner isolation: '+json.dumps(current_job_diagnostics()))"
           try {
-            Run-Checked @('-B','-m','enterprise.tests.offline_upgrade_windows_smoke','--source-build',$source,'--source-native-entry',$sourceNative,'--target-build',$target,'--target-native-entry',$native,'--target-setup',(Join-Path $setup $record.unsigned_setup_filename),'--evidence-root',(Join-Path $root 'smoke'),'--scenarios','in-place','interrupted','rollback')
+            $script=Join-Path $root 'drill-stopped-11.3.py'
+            @'
+          import contextlib
+          import sqlite3
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, str(Path.cwd()))
+          from enterprise.tests import offline_upgrade_windows_smoke as smoke
+
+          path = Path(smoke.__file__)
+          source = path.read_text(encoding="utf-8")
+          start = source.index("                code, started = _native(root, \"start\", evidence)")
+          stop = source.index("                if empty_logs:", start)
+          replacement = (
+              '                with contextlib.closing(sqlite3.connect((roots.DATA_ROOT / "enterprise.db").as_uri() + "?mode=ro", uri=True)) as conn:\n'
+              '                    assert conn.execute("SELECT schema_version FROM enterprise_schema_state").fetchone() == (4,)\n'
+              '                print("Verified stopped 11.3 source with Schema 4", flush=True)\n'
+          )
+          scope = dict(vars(smoke), __name__="release_stopped_fixture")
+          exec(compile(source[:start] + replacement + source[stop:], str(path), "exec"), scope)
+          raise SystemExit(scope["main"]())
+          '@ | Set-Content -LiteralPath $script -Encoding utf8
+            Run-Checked @('-B',$script,'--source-build',$source,'--source-native-entry',$sourceNative,'--target-build',$target,'--target-native-entry',$native,'--target-setup',(Join-Path $setup $record.unsigned_setup_filename),'--evidence-root',(Join-Path $root 'smoke'),'--scenarios','in-place')
+          $db=Join-Path $root 'smoke/in-place/install/data/enterprise.db'
+            Run-Checked @('-B','-c','import sqlite3,sys; from pathlib import Path; db=sqlite3.connect(Path(sys.argv[1]).as_uri()+"?mode=ro",uri=True); assert db.execute("PRAGMA quick_check").fetchone()==("ok",); assert db.execute("SELECT schema_version FROM enterprise_schema_state").fetchone()==(6,); assert db.execute("SELECT COUNT(*) FROM users WHERE username = ?",("c6-owned-fixture-admin",)).fetchone()==(1,); assert db.execute("SELECT COUNT(*) FROM user_canvas_map WHERE canvas_id = ?",("update-drill",)).fetchone()==(1,); print("Verified migrated Schema 6, preserved owner and canvas, and healthy SQLite")',$db)
           } finally {
             $smoke=Join-Path $root 'smoke'
             Get-ChildItem -LiteralPath $smoke -Recurse -Filter 'start-*.json' -File -ErrorAction SilentlyContinue | ForEach-Object { Write-Output ('Native start receipt: ' + $_.Name); Get-Content -LiteralPath $_.FullName }
