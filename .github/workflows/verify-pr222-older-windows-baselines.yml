@@ -1,0 +1,159 @@
+name: Verify official Windows 11.1 and 11.2 offline migration
+on:
+  push:
+    branches: ['codex/verify-pr222-older-windows-baselines']
+permissions:
+  contents: read
+jobs:
+  historical:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 18d744fbbe39741318e99c8c4e4646844d09f9f6
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14.6'
+      - name: Build exact reviewed runtime and single installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Get-Pinned($url, $path, $digest) {
+            Invoke-WebRequest -Uri $url -OutFile $path -TimeoutSec 180
+            if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $digest) { throw 'Pinned artifact hash mismatch' }
+          }
+          function Run-Checked([string[]]$CommandArgs) {
+            & python @CommandArgs
+            if ($LASTEXITCODE -ne 0) { throw ('Candidate command failed: ' + $CommandArgs[1]) }
+          }
+          $root = Join-Path $env:RUNNER_TEMP 'ICE-dec-upgrade'
+          $source = Join-Path $root 'bridge-build'
+          $sourceNative = Join-Path $root 'bridge-native'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          git config core.autocrlf false
+          git checkout-index --all --force
+          $repo = $PWD.Path
+          $head = git rev-parse HEAD
+          git -c core.autocrlf=false fetch --no-tags --depth=1 https://github.com/hero8152/Infinite-Canvas.git f1dd6834a72f3e7ff8340be05a84347d931e9cb9
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned upstream source unavailable' }
+          $pythonSource = Get-Content runtime/windows/python-source.json -Raw | ConvertFrom-Json
+          $pythonArchive = Join-Path $root $pythonSource.archive_filename
+          Get-Pinned $pythonSource.official_source_url $pythonArchive $pythonSource.sha256
+          $lock = Get-Content runtime/windows/wheelhouse.lock.json -Raw | ConvertFrom-Json
+          $policy = Get-Content runtime/windows/build-policy.json -Raw | ConvertFrom-Json
+          foreach ($set in @(@{ name='wheels'; items=$lock.wheels }, @{ name='bootstrap'; items=$policy.bootstrap_wheels })) {
+            $dir = Join-Path $root $set.name
+            New-Item -ItemType Directory -Path $dir | Out-Null
+            foreach ($wheel in $set.items) {
+              $metadata = Invoke-RestMethod -Uri ('https://pypi.org/pypi/'+$wheel.package+'/'+$wheel.version+'/json') -TimeoutSec 40
+              $matches = @($metadata.urls | Where-Object { $_.filename -eq $wheel.filename -and $_.digests.sha256 -eq $wheel.sha256 -and $_.url.StartsWith('https://files.pythonhosted.org/') })
+              if ($matches.Count -ne 1) { throw 'Pinned wheel unavailable' }
+              Get-Pinned $matches[0].url (Join-Path $dir $wheel.filename) $wheel.sha256
+            }
+          }
+          $runtime = Join-Path $root 'runtime-build'
+          $runtimeArgs = @('--source-archive',$pythonArchive,'--source-policy',(Join-Path $repo 'runtime/windows/python-source.json'),'--requirements-lock',(Join-Path $repo 'runtime/windows/requirements.lock'),'--wheelhouse-lock',(Join-Path $repo 'runtime/windows/wheelhouse.lock.json'),'--build-policy',(Join-Path $repo 'runtime/windows/build-policy.json'),'--wheelhouse',(Join-Path $root 'wheels'),'--bootstrap-wheelhouse',(Join-Path $root 'bootstrap'),'--enterprise-commit',$head,'--enterprise-worktree',$repo,'--output',$runtime)
+          python -B -c "import pathlib,subprocess; from pathlib import Path; [Path('runtime/windows/'+n).write_bytes(subprocess.check_output(['git','show','HEAD:runtime/windows/'+n])) for n in ('python-source.json','requirements.lock','wheelhouse.lock.json','build-policy.json')]"
+          if ($LASTEXITCODE -ne 0) { throw 'Git blob extraction failed' }
+          git -c core.autocrlf=false add -- runtime/windows/build-policy.json runtime/windows/requirements.lock runtime/windows/wheelhouse.lock.json
+          foreach ($subcommand in @('build-runtime','build-archive','verify-archive')) {
+            Run-Checked (@('-B','tools/build_windows_runtime.py',$subcommand) + $runtimeArgs)
+          }
+          $target = Join-Path $root 'target'
+          Run-Checked @('-B','tools/build_release_manifest_v2.py','build','--repo',$repo,'--output-root',$target,'--runtime-root',(Join-Path $runtime 'runtime'),'--runtime-evidence-root',(Join-Path $runtime 'evidence'),'--database-contract-mode','versioned-forward-migration','--database-schema-version','6')
+          $compiler = Get-Content installer/windows/native-entry-build-policy.json -Raw | ConvertFrom-Json
+          $compilerPackage = Join-Path $root $compiler.compiler_package
+          Get-Pinned $compiler.compiler_package_url $compilerPackage $compiler.compiler_package_sha256
+          $compilerRoot = Join-Path $root 'roslyn'
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::ExtractToDirectory($compilerPackage,$compilerRoot)
+          $native = Join-Path $root 'target-native'
+          Run-Checked @('-B','tools/build_native_entry.py','--repo',$repo,'--compiler-package',$compilerPackage,'--compiler-root',$compilerRoot,'--output-root',$native)
+          $inno = Get-Content installer/windows/inno-setup-toolchain-policy.json -Raw | ConvertFrom-Json
+          $innoPackage = Join-Path $root $inno.official_installer_filename
+          Get-Pinned $inno.official_installer_url $innoPackage $inno.official_installer_sha256
+          $innoRoot = Join-Path $root 'inno-portable'
+          $installArgs = @('/PORTABLE=1','/CURRENTUSER','/VERYSILENT','/SUPPRESSMSGBOXES','/SP-','/NORESTART','/NOICONS','/TASKS=',('/DIR="'+$innoRoot+'"'))
+          $process=Start-Process -FilePath $innoPackage -ArgumentList $installArgs -WindowStyle Hidden -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw 'Portable Inno toolchain unavailable' }
+          $view=Join-Path $root 'target-assets'
+          New-Item -ItemType Directory -Path $view | Out-Null
+          $manifest=Get-Content (Join-Path $target 'ops-release-manifest-v2.json') -Raw | ConvertFrom-Json
+          foreach ($file in @('ops-release-manifest-v2.json','release-payload-inventory.json',$manifest.archive.filename)) { Copy-Item -LiteralPath (Join-Path $target $file) -Destination $view }
+          $setup=Join-Path $root 'target-setup'
+          Run-Checked @('-B','tools/build_install_ux_1.py','--repo',$repo,'--release-dir',$view,'--native-entry-dir',$native,'--output-root',$setup,'--iscc',(Join-Path $innoRoot 'ISCC.exe'),'--official-installer',$innoPackage)
+          $baseline=Join-Path $root 'v2026.11.1'
+          New-Item -ItemType Directory -Path $baseline | Out-Null
+          Get-Pinned 'https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/releases/download/v2026.11.1/Infinite-Canvas-Enterprise-ice-2026.11.1-fe004d840cbb-win-x64.zip' (Join-Path $baseline 'Infinite-Canvas-Enterprise-ice-2026.11.1-fe004d840cbb-win-x64.zip') '8b7434fc5f041f917aee2a11546e9f99da0c3d11dc6773a43aa22a94178b4d3c'
+          Get-Pinned 'https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/releases/download/v2026.11.1/InfiniteCanvas.exe' (Join-Path $baseline 'InfiniteCanvas.exe') 'a5f7f0638f31e70443a18b12cfe0b3323069730b29bca5d7ba7ea9824d900a6d'
+          Get-Pinned 'https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/releases/download/v2026.11.1/native-entry-build-record.json' (Join-Path $baseline 'native-entry-build-record.json') '063b8f44008dd67170d0bd861ddfb76f6406d301fafd85d694d86f9d98732c5f'
+          Get-Pinned 'https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/releases/download/v2026.11.1/ops-release-manifest-v2.json' (Join-Path $baseline 'ops-release-manifest-v2.json') 'db1192abd3c91e3c31cc2fc649d4c4e2ffd2c2bdc8b068b35b9388c9a56ebcd1'
+          Get-Pinned 'https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/releases/download/v2026.11.1/release-payload-inventory.json' (Join-Path $baseline 'release-payload-inventory.json') '6cca060df7619963b61ecfeeff8416d67b8f879b0c8cde27a12df7b09bafe99e'
+          $baseline=Join-Path $root 'v2026.11.2'
+          New-Item -ItemType Directory -Path $baseline | Out-Null
+          Get-Pinned 'https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/releases/download/v2026.11.2/Infinite-Canvas-Enterprise-ice-2026.11.2-e4f94b8a9671-win-x64.zip' (Join-Path $baseline 'Infinite-Canvas-Enterprise-ice-2026.11.2-e4f94b8a9671-win-x64.zip') 'baa942dd3abd204c9937cf83172853f96caf9ff54577c0d8e22dd0efc78850bc'
+          Get-Pinned 'https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/releases/download/v2026.11.2/InfiniteCanvas.exe' (Join-Path $baseline 'InfiniteCanvas.exe') 'f1ed5c21c0627b24f6f3cf05a378068ead51832371eba28ddef478f82b8ab6d1'
+          Get-Pinned 'https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/releases/download/v2026.11.2/native-entry-build-record.json' (Join-Path $baseline 'native-entry-build-record.json') 'd1a475736c51ca46e1e9e57cd27ee1406aea314c2c19a8700c88af7804323752'
+          Get-Pinned 'https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/releases/download/v2026.11.2/ops-release-manifest-v2.json' (Join-Path $baseline 'ops-release-manifest-v2.json') '1ebba4f7fa082fcd783974dc0803c85d372516370c611e917e074ef1477cfe0e'
+          Get-Pinned 'https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/releases/download/v2026.11.2/release-payload-inventory.json' (Join-Path $baseline 'release-payload-inventory.json') '9f1b83a8bafaaf3d16e96bd829027e451113ffe0e6634ccf52d36a3f4b30e802'
+          $fixture=@'
+          import contextlib, hashlib, json, sqlite3, sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path.cwd()))
+          from enterprise import fresh_install as fresh, install_upgrade as upgrade
+          from enterprise.paths import PortableRootInputs, derive_portable_path_roots
+          from enterprise.runtime.portable import windows_local_app_data_known_folder
+          from enterprise.tests.fixed_exe_update_windows_smoke import _configure, _native, _seed_business
+          from enterprise.tests.update_mvp_1_windows_smoke import _free_port
+          root, assets, native, setup = map(Path, sys.argv[1:])
+          local = windows_local_app_data_known_folder()
+          for tag in ("v2026.11.1", "v2026.11.2"):
+              older = root / tag
+              case = root / ("test-" + tag)
+              case.mkdir()
+              install = case / "app"
+              old = fresh.verify_release_assets(older)
+              seed = fresh.install_greenfield(release_dir=older, native_entry_dir=older,
+                  install_root=install, username="migration-fixture-admin",
+                  password="Fixture-Only-Strong-2026!", password_confirmation="Fixture-Only-Strong-2026!",
+                  local_app_data_base=local)
+              ports = (_free_port(), _free_port())
+              roots = derive_portable_path_roots(PortableRootInputs(install, local), old.manifest.release_id)
+              _configure(roots, *ports)
+              sample = _seed_business(roots, seed.first_user_id)
+              database = roots.DATA_ROOT / "enterprise.db"
+              with contextlib.closing(sqlite3.connect(database.as_uri() + "?mode=ro&immutable=1", uri=True)) as conn:
+                  before = conn.execute("SELECT schema_version FROM enterprise_schema_state").fetchone()[0]
+              try:
+                  result = upgrade.upgrade_retained(install_root=install, release_dir=assets,
+                      native_entry_dir=native, setup_executable=setup, local_app_data_base=local,
+                      confirm_no_active_tasks=True)
+                  assert result["upgrade_state"] == "AWAITING_REGISTRATION", result
+                  assert result["installation_id"] == seed.installation_id
+                  code, health = _native(install, "health", case)
+                  assert code == 0, health
+                  with contextlib.closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as conn:
+                      assert conn.execute("PRAGMA quick_check").fetchone() == ("ok",)
+                      assert conn.execute("SELECT schema_version FROM enterprise_schema_state").fetchone() == (6,)
+                      assert conn.execute("SELECT id FROM users WHERE username='migration-fixture-admin'").fetchone() == (seed.first_user_id,)
+                      assert conn.execute("SELECT canvas_id FROM user_canvas_map WHERE user_id=?", (seed.first_user_id,)).fetchone() == ("update-drill",)
+                  for path, data in sample.items():
+                      if path not in ("InfiniteCanvas.exe", "state\\installation.json", "state/installation.json"):
+                          assert (install / path).read_bytes() == data, path
+                  print(json.dumps({"source": tag, "source_schema": before, "schema": 6, "account": True,
+                      "canvas": True, "media": True, "native_health": True, "windows_registration_tested": False}), flush=True)
+              finally:
+                  pointer = json.loads((install / "state" / "current-release.json").read_text(encoding="utf-8"))
+                  if pointer["release_id"] != old.manifest.release_id:
+                      code, stop = _native(install, "stop", case)
+                      assert code == 0, stop
+          '@
+          $test=Join-Path $root 'historical.py'
+          Set-Content -LiteralPath $test -Encoding utf8 -Value $fixture
+          $record=Get-Content (Join-Path $setup 'unsigned-installer-build-record.json') -Raw | ConvertFrom-Json
+          Run-Checked @('-B',$test,$root,$view,$native,(Join-Path $setup $record.unsigned_setup_filename))
