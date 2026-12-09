@@ -2336,8 +2336,10 @@ def recover_archive_import_sessions_on_startup() -> dict[str, int]:
                                     "connection_count": len(doc.get("connections") or []),
                                     "recovered_finalize_only": True,
                                 }
-                        except Exception:
-                            persisted_doc = None
+                        except (OSError, ValueError):
+                            # A temporary read failure is not proof that the
+                            # atomic write did not happen. Keep cancellation blocked.
+                            continue
                 elif mode == "append_workflow" and str(row["target_canvas_id"] or ""):
                     cid = str(row["target_canvas_id"])
                     cpath = data_root / "canvases" / f"{cid}.json"
@@ -2353,8 +2355,8 @@ def recover_archive_import_sessions_on_startup() -> dict[str, int]:
                                     "applied_batch_id": sid,
                                     "recovered_finalize_only": True,
                                 }
-                        except Exception:
-                            persisted_doc = None
+                        except (OSError, ValueError):
+                            continue
 
                 if persisted_doc is not None and result_payload is not None:
                     # Finalize-Only：补齐 DB 归属／空间授权并标 completed（0 重复画布）

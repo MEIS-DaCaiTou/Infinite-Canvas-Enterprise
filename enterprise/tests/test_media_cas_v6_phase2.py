@@ -90,7 +90,7 @@ def test_import_checks_current_read_access_for_unbundled_media(env_v6_p2, archiv
     assert not interceptors.can_access_resource(users["a"], private)
 
 
-def test_finalizing_io_failure_keeps_published_canvas_recoverable(env_v6_p2):
+def test_finalizing_io_failure_keeps_published_canvas_recoverable(env_v6_p2, monkeypatch):
     users, roots = env_v6_p2["users"], env_v6_p2["roots"]
     payload = json.dumps({"title": "收尾重试", "nodes": [], "connections": []}).encode()
     session = _upload_bytes_via_chunks(users["a"], payload, filename="recover.json")
@@ -105,6 +105,15 @@ def test_finalizing_io_failure_keeps_published_canvas_recoverable(env_v6_p2):
         pass
     state = get_import_session(users["a"], session_id=session["session_id"])
     assert state["status"] == "finalizing"
+    from enterprise.media import archive_stream as archive
+
+    def unavailable_canvas(_path):
+        raise OSError("temporary canvas read failure")
+
+    with monkeypatch.context() as recovery:
+        recovery.setattr(archive, "read_json", unavailable_canvas)
+        assert recover_archive_import_sessions_on_startup()["downgraded_to_interrupted"] == 0
+        assert get_import_session(users["a"], session_id=session["session_id"])["status"] == "finalizing"
     with pytest.raises(ArchiveImportError) as cancellation:
         cancel_import_session(users["a"], session_id=session["session_id"])
     assert cancellation.value.status_code == 409
