@@ -92,7 +92,8 @@ def default_commands(
         if not all((python_executable, runtime_root, instance_id, launch_context_identity)):
             raise ProcessControlError("portable child identity is incomplete")
         executable = str(python_executable)
-        python_prefix = (executable, "-I", "-B")
+        # Redirected role output must support Unicode on every Windows locale.
+        python_prefix = (executable, "-I", "-B", "-X", "utf8")
         portable_arguments = (
             "--runtime-mode", "portable-release",
             "--runtime-root", str(runtime_root),

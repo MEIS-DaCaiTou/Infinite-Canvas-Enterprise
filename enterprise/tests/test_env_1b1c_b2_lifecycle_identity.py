@@ -174,7 +174,7 @@ def test_portable_child_commands_require_fixed_python_and_context(tmp_path: Path
         launch_context_identity="b" * 64,
     )
     for command in commands.values():
-        assert command.arguments[:3] == (str(app / "python" / "python.exe"), "-I", "-B")
+        assert command.arguments[:5] == (str(app / "python" / "python.exe"), "-I", "-B", "-X", "utf8")
         assert "--runtime-mode" in command.arguments
         assert "--launch-context-identity" in command.arguments
         assert "-m" not in command.arguments
