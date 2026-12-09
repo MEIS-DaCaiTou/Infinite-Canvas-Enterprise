@@ -1,0 +1,225 @@
+name: Publish reviewed Windows 2026.12.2 upgrade
+on:
+  push:
+    branches: ['codex/publish-release-2026.12.2']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 65
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: eaeff6667f0371fd6cd605fd491d0e6eb03a1499
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14.6'
+      - name: Build exact candidate and rehearse offline upgrade on isolated Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Get-Pinned($url, $path, $digest) {
+            Invoke-WebRequest -Uri $url -OutFile $path -TimeoutSec 180
+            if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $digest) { throw 'Pinned artifact hash mismatch' }
+          }
+          function Run-Checked([string[]]$CommandArgs) {
+            & python @CommandArgs
+            if ($LASTEXITCODE -ne 0) { throw ('Candidate command failed: ' + $CommandArgs[1]) }
+          }
+          $root = Join-Path $env:RUNNER_TEMP 'ICE-dec-upgrade'
+          $source = Join-Path $root 'bridge-build'
+          $sourceNative = Join-Path $root 'bridge-native'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $repo = $PWD.Path
+          $head = git rev-parse HEAD
+          git -c core.autocrlf=false fetch --no-tags --depth=1 https://github.com/hero8152/Infinite-Canvas.git f1dd6834a72f3e7ff8340be05a84347d931e9cb9
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned upstream source unavailable' }
+          $pythonSource = Get-Content runtime/windows/python-source.json -Raw | ConvertFrom-Json
+          $pythonArchive = Join-Path $root $pythonSource.archive_filename
+          Get-Pinned $pythonSource.official_source_url $pythonArchive $pythonSource.sha256
+          $lock = Get-Content runtime/windows/wheelhouse.lock.json -Raw | ConvertFrom-Json
+          $policy = Get-Content runtime/windows/build-policy.json -Raw | ConvertFrom-Json
+          foreach ($set in @(@{ name='wheels'; items=$lock.wheels }, @{ name='bootstrap'; items=$policy.bootstrap_wheels })) {
+            $dir = Join-Path $root $set.name
+            New-Item -ItemType Directory -Path $dir | Out-Null
+            foreach ($wheel in $set.items) {
+              $metadata = Invoke-RestMethod -Uri ('https://pypi.org/pypi/'+$wheel.package+'/'+$wheel.version+'/json') -TimeoutSec 40
+              $matches = @($metadata.urls | Where-Object { $_.filename -eq $wheel.filename -and $_.digests.sha256 -eq $wheel.sha256 -and $_.url.StartsWith('https://files.pythonhosted.org/') })
+              if ($matches.Count -ne 1) { throw 'Pinned wheel unavailable' }
+              Get-Pinned $matches[0].url (Join-Path $dir $wheel.filename) $wheel.sha256
+            }
+          }
+          $runtime = Join-Path $root 'runtime-build'
+          $runtimeArgs = @('--source-archive',$pythonArchive,'--source-policy',(Join-Path $repo 'runtime/windows/python-source.json'),'--requirements-lock',(Join-Path $repo 'runtime/windows/requirements.lock'),'--wheelhouse-lock',(Join-Path $repo 'runtime/windows/wheelhouse.lock.json'),'--build-policy',(Join-Path $repo 'runtime/windows/build-policy.json'),'--wheelhouse',(Join-Path $root 'wheels'),'--bootstrap-wheelhouse',(Join-Path $root 'bootstrap'),'--enterprise-commit',$head,'--enterprise-worktree',$repo,'--output',$runtime)
+          python -B -c "import pathlib,subprocess; from pathlib import Path; [Path('runtime/windows/'+n).write_bytes(subprocess.check_output(['git','show','HEAD:runtime/windows/'+n])) for n in ('python-source.json','requirements.lock','wheelhouse.lock.json','build-policy.json')]"
+          if ($LASTEXITCODE -ne 0) { throw 'Git blob extraction failed' }
+          git -c core.autocrlf=false add -- runtime/windows/build-policy.json runtime/windows/requirements.lock runtime/windows/wheelhouse.lock.json
+          foreach ($subcommand in @('build-runtime','build-archive','verify-archive')) {
+            Run-Checked (@('-B','tools/build_windows_runtime.py',$subcommand) + $runtimeArgs)
+          }
+          $target = Join-Path $root 'target'
+          Run-Checked @('-B','tools/build_release_manifest_v2.py','build','--repo',$repo,'--output-root',$target,'--runtime-root',(Join-Path $runtime 'runtime'),'--runtime-evidence-root',(Join-Path $runtime 'evidence'),'--database-contract-mode','versioned-forward-migration','--database-schema-version','6')
+          $compiler = Get-Content installer/windows/native-entry-build-policy.json -Raw | ConvertFrom-Json
+          $compilerPackage = Join-Path $root $compiler.compiler_package
+          Get-Pinned $compiler.compiler_package_url $compilerPackage $compiler.compiler_package_sha256
+          $compilerRoot = Join-Path $root 'roslyn'
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::ExtractToDirectory($compilerPackage,$compilerRoot)
+          $native = Join-Path $root 'target-native'
+          Run-Checked @('-B','tools/build_native_entry.py','--repo',$repo,'--compiler-package',$compilerPackage,'--compiler-root',$compilerRoot,'--output-root',$native)
+          $bridgeRepo = Join-Path $root 'bridge-source'
+          git -c core.autocrlf=false worktree add --detach $bridgeRepo 8310247880cb4547519a7acda42f8074f8ec271b
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot check out the exact staging source' }
+          $bridgeRuntime=Join-Path $root 'bridge-runtime'
+          $bridgeArgs=@('--source-archive',$pythonArchive,'--source-policy',(Join-Path $bridgeRepo 'runtime/windows/python-source.json'),'--requirements-lock',(Join-Path $bridgeRepo 'runtime/windows/requirements.lock'),'--wheelhouse-lock',(Join-Path $bridgeRepo 'runtime/windows/wheelhouse.lock.json'),'--build-policy',(Join-Path $bridgeRepo 'runtime/windows/build-policy.json'),'--wheelhouse',(Join-Path $root 'wheels'),'--bootstrap-wheelhouse',(Join-Path $root 'bootstrap'),'--enterprise-commit','8310247880cb4547519a7acda42f8074f8ec271b','--enterprise-worktree',$bridgeRepo,'--output',$bridgeRuntime)
+          foreach ($subcommand in @('build-runtime','build-archive','verify-archive')) {
+            Run-Checked (@('-B','tools/build_windows_runtime.py',$subcommand) + $bridgeArgs)
+          }
+          Run-Checked @('-B','tools/build_release_manifest_v2.py','build','--repo',$bridgeRepo,'--output-root',$source,'--runtime-root',(Join-Path $bridgeRuntime 'runtime'),'--runtime-evidence-root',(Join-Path $bridgeRuntime 'evidence'),'--database-contract-mode','same-versioned-schema-no-migration','--database-schema-version','4')
+          Run-Checked @('-B','tools/build_native_entry.py','--repo',$bridgeRepo,'--compiler-package',$compilerPackage,'--compiler-root',$compilerRoot,'--output-root',$sourceNative)
+          $inno = Get-Content installer/windows/inno-setup-toolchain-policy.json -Raw | ConvertFrom-Json
+          $innoPackage = Join-Path $root $inno.official_installer_filename
+          Get-Pinned $inno.official_installer_url $innoPackage $inno.official_installer_sha256
+          $innoRoot = Join-Path $root 'inno-portable'
+          $installArgs = @('/PORTABLE=1','/CURRENTUSER','/VERYSILENT','/SUPPRESSMSGBOXES','/SP-','/NORESTART','/NOICONS','/TASKS=',('/DIR="'+$innoRoot+'"'))
+          $process=Start-Process -FilePath $innoPackage -ArgumentList $installArgs -WindowStyle Hidden -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw 'Portable Inno toolchain unavailable' }
+          $view=Join-Path $root 'target-assets'
+          New-Item -ItemType Directory -Path $view | Out-Null
+          $manifest=Get-Content (Join-Path $target 'ops-release-manifest-v2.json') -Raw | ConvertFrom-Json
+          foreach ($file in @('ops-release-manifest-v2.json','release-payload-inventory.json',$manifest.archive.filename)) { Copy-Item -LiteralPath (Join-Path $target $file) -Destination $view }
+          $setup=Join-Path $root 'target-setup'
+          Run-Checked @('-B','tools/build_install_ux_1.py','--repo',$repo,'--release-dir',$view,'--native-entry-dir',$native,'--output-root',$setup,'--iscc',(Join-Path $innoRoot 'ISCC.exe'),'--official-installer',$innoPackage)
+          $record=Get-Content (Join-Path $setup 'unsigned-installer-build-record.json') -Raw | ConvertFrom-Json
+          try {
+            Run-Checked @('-B','-m','enterprise.tests.offline_upgrade_windows_smoke','--source-build',$source,'--source-native-entry',$sourceNative,'--target-build',$target,'--target-native-entry',$native,'--target-setup',(Join-Path $setup $record.unsigned_setup_filename),'--evidence-root',(Join-Path $root 'smoke'),'--scenarios','in-place','interrupted','rollback')
+          } finally {
+            $smoke=Join-Path $root 'smoke'
+            Get-ChildItem -LiteralPath $smoke -Recurse -Filter 'gateway.stderr.log' -File -ErrorAction SilentlyContinue | Where-Object Length -gt 0 | ForEach-Object { Get-Content -LiteralPath $_.FullName -Tail 25 }
+            Get-ChildItem -LiteralPath $smoke -Recurse -Filter 'upgrade-process.json' -File -ErrorAction SilentlyContinue | ForEach-Object { Get-Content -LiteralPath $_.FullName }
+          }
+          $db=Join-Path $root 'smoke/in-place/install/data/enterprise.db'
+          Run-Checked @('-B','-c','import sqlite3,sys; from pathlib import Path; db=sqlite3.connect(Path(sys.argv[1]).as_uri()+"?mode=ro",uri=True); assert db.execute("PRAGMA quick_check").fetchone()==("ok",); assert db.execute("SELECT schema_version FROM enterprise_schema_state").fetchone()==(6,); assert db.execute("SELECT COUNT(*) FROM users WHERE username = ?",("c6-owned-fixture-admin",)).fetchone()==(1,); assert db.execute("SELECT COUNT(*) FROM user_canvas_map WHERE canvas_id = ?",("update-drill",)).fetchone()==(1,); print("Verified migrated Schema 6 and preserved owner and canvas")',$db)
+          foreach ($scenario in @('interrupted','rollback')) {
+            $db=Join-Path $root ('smoke/'+$scenario+'/install/data/enterprise.db')
+            Run-Checked @('-B','-c','import sqlite3,sys; from pathlib import Path; db=sqlite3.connect(Path(sys.argv[1]).as_uri()+"?mode=ro",uri=True); assert db.execute("PRAGMA quick_check").fetchone()==("ok",); assert db.execute("SELECT schema_version FROM enterprise_schema_state").fetchone()==(4,); assert db.execute("SELECT COUNT(*) FROM user_canvas_map WHERE canvas_id = ?",("update-drill",)).fetchone()==(1,); print("Verified restored Schema 4 and original canvas")',$db)
+          }
+          $review = Get-Content (Join-Path $root 'smoke/summary.json') -Raw | ConvertFrom-Json
+          if ($review.production_touched -or $review.scenarios.Count -ne 3) { throw 'Upgrade verification incomplete' }
+          $distribution=Join-Path $root 'distribution'
+          Run-Checked @('-B','tools/build_maintenance_assets.py','--release-dir',$view,'--native-dir',$native,'--setup-dir',$setup,'--output',$distribution)
+          foreach ($file in @('ops-release-manifest-v2.json','release-payload-inventory.json',$manifest.archive.filename)) { Copy-Item -LiteralPath (Join-Path $view $file) -Destination $distribution }
+          $bridgeAssets=Join-Path $root 'bridge-assets'
+          New-Item -ItemType Directory -Path $bridgeAssets | Out-Null
+          $bridgeManifest=Get-Content (Join-Path $source 'ops-release-manifest-v2.json') -Raw | ConvertFrom-Json
+          if ($bridgeManifest.enterprise_source.version -ne '2026.12.1' -or $bridgeManifest.database_contract.migration_compatibility -ne 'same-schema-no-migration') { throw 'Incorrect Schema 4 staging build' }
+          foreach ($file in @('ops-release-manifest-v2.json','release-payload-inventory.json',$bridgeManifest.archive.filename)) { Copy-Item -LiteralPath (Join-Path $source $file) -Destination $bridgeAssets }
+          $bridgeSetup=Join-Path $root 'bridge-setup'
+          Run-Checked @('-B','tools/build_install_ux_1.py','--repo',$bridgeRepo,'--release-dir',$bridgeAssets,'--native-entry-dir',$sourceNative,'--output-root',$bridgeSetup,'--iscc',(Join-Path $innoRoot 'ISCC.exe'),'--official-installer',$innoPackage)
+          $bridgeRecord=Get-Content (Join-Path $bridgeSetup 'unsigned-installer-build-record.json') -Raw | ConvertFrom-Json
+          $companion=Join-Path $distribution 'InfiniteCanvasSetup-2026.12.1-Schema4-Staging.exe'
+          Copy-Item -LiteralPath (Join-Path $bridgeSetup $bridgeRecord.unsigned_setup_filename) -Destination $companion
+          if ((Get-FileHash -LiteralPath $companion -Algorithm SHA256).Hash.ToLowerInvariant() -ne $bridgeRecord.unsigned_setup_sha256) { throw 'Staging installer hash mismatch' }
+          if ($bridgeRecord.unsigned_setup_sha256 -ne '53b6aa97b0782367a3f617882cd4a0481a71dc51c30d1196ec6912d68ece7bd4') { throw 'Staging installer does not match the verified first-hop build' }
+          if ((Get-ChildItem -LiteralPath $distribution -File).Count -ne 9) { throw 'Expected eight release assets plus the verified staging installer' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frozen-release-verification-records
+          path: |
+            ${{ runner.temp }}/ICE-dec-upgrade/smoke/summary.json
+            ${{ runner.temp }}/ICE-dec-upgrade/target/build-report.json
+            ${{ runner.temp }}/ICE-dec-upgrade/target-setup/unsigned-installer-build-record.json
+          retention-days: 14
+      - name: Check main CI and publish both upgrade installers with their release assets
+        shell: pwsh
+        env:
+          RELEASE_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $repository=$env:GITHUB_REPOSITORY
+          if ($repository -ne 'MEIS-DaCaiTou/Infinite-Canvas-Enterprise') { throw 'Unexpected repository' }
+          $tag='v2026.12.2'
+          $head=(git rev-parse HEAD).Trim()
+          $root=Join-Path $env:RUNNER_TEMP 'ICE-dec-upgrade'
+          $distribution=Join-Path $root 'distribution'
+          $manifest=Get-Content (Join-Path $distribution 'ops-release-manifest-v2.json') -Raw | ConvertFrom-Json
+          if ($manifest.enterprise_source.commit -ne $head -or $manifest.enterprise_source.version -ne '2026.12.2') { throw 'Built assets do not identify the frozen source' }
+          $headers=@{'Authorization'=('Bearer '+$env:RELEASE_TOKEN);'Accept'='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
+          $api='https://api.github.com/repos/'+$repository
+          $deadline=[DateTime]::UtcNow.AddMinutes(24)
+          do {
+            $list=Invoke-RestMethod -Uri ($api+'/actions/runs?head_sha='+$head+'&event=push&per_page=100') -Headers $headers
+            $checks=@(foreach ($name in @('Enterprise checks','Documentation checks')) {
+              $list.workflow_runs | Where-Object { $_.name -eq $name -and $_.head_branch -eq 'main' } | Sort-Object run_number -Descending | Select-Object -First 1
+            })
+            if (@($checks | Where-Object { $_.status -eq 'completed' -and $_.conclusion -ne 'success' }).Count) { throw 'Main CI blocked the release' }
+            if ($checks.Count -eq 2 -and @($checks | Where-Object { $_.conclusion -eq 'success' }).Count -eq 2) { break }
+            if ([DateTime]::UtcNow -gt $deadline) { throw 'Timed out waiting for the frozen main CI' }
+            Start-Sleep -Seconds 20
+          } while ($true)
+          $main=Invoke-RestMethod -Uri ($api+'/branches/main') -Headers $headers
+          if ($main.commit.sha -ne $head) { throw 'Main changed after the release freeze' }
+          $notes=@'
+          ## 2026.12.2 企业版升级
+          
+          - 三层空间 v5 保留既有个人资源，并增加团队与项目访问边界。
+          - Schema v6 对媒体内容去重，兼容既有素材地址。大画布支持流式 ZIP64 导出，并在发送归档前报告缺失资源。
+          - 导入支持历史 ZIP、站内引用 JSON 和 16 MiB 分片。提交时复核权限和配额，复用既有 CAS 数据。重启后可以继续已写入画布的导入。
+          - 修复英文 Windows 上便携运行时输出中文启动日志时的编码错误。
+          
+          ## 从 2026.11.3 离线升级
+          
+          1. 备份现有安装与数据，停止旧版服务并关闭固定启动窗口。运行 `InfiniteCanvasSetup-2026.12.1-Schema4-Staging.exe`，选择原安装目录和保留数据升级。此步骤预置迁移注册表，数据库保持 Schema 4。
+          2. 等预置向导完成后，停止服务并关闭固定启动窗口。运行 `InfiniteCanvasSetup.exe`，选择同一原安装目录和保留数据升级。此步骤将数据库迁移到 Schema v6。
+          
+          全新安装可直接运行 `InfiniteCanvasSetup.exe`。发布包适用于 Windows x64。
+          '@
+          $releaseRows=[array](Invoke-RestMethod -Uri ($api+'/releases?per_page=100') -Headers $headers)
+          $release=@($releaseRows | Where-Object { $_.tag_name -eq $tag })
+          if ($release.Count -gt 1) { throw 'Ambiguous release state' }
+          if ($release.Count -eq 1) {
+            $draft=$release[0]
+            if (!$draft.draft -or $draft.target_commitish -ne $head) { throw 'Version is already bound to a different release state' }
+          } else {
+            $ref=Invoke-WebRequest -Uri ($api+'/git/ref/tags/'+$tag) -Headers $headers -SkipHttpErrorCheck
+            if ($ref.StatusCode -ne 404) { throw 'Release tag already exists or could not be checked' }
+            $payload=@{tag_name=$tag;target_commitish=$head;name='无限画布企业版 2026.12.2';body=$notes;draft=$true;prerelease=$false;make_latest='false'} | ConvertTo-Json -Compress
+            $draft=Invoke-RestMethod -Method Post -Uri ($api+'/releases') -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($payload))
+          }
+          $upload=[Uri]($draft.upload_url.Split('{')[0])
+          if ($upload.Scheme -ne 'https' -or $upload.Host -ne 'uploads.github.com') { throw 'Unexpected release upload endpoint' }
+          $assetApi=$api+'/releases/'+$draft.id+'/assets'
+          $staged=[array](Invoke-RestMethod -Uri ($assetApi+'?per_page=100') -Headers $headers)
+          $expected=@(Get-ChildItem -LiteralPath $distribution -File)
+          $digestMap=@{}
+          foreach ($file in $expected) {
+            $digest='sha256:'+(Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $digestMap[$file.Name]=$digest
+            $already=@($staged | Where-Object name -eq $file.Name)
+            if ($already.Count -gt 1) { throw 'Duplicate staged asset name' }
+            if ($already.Count -eq 1) { $asset=$already[0] }
+            else {
+              $uri=$upload.AbsoluteUri+'?name='+[Uri]::EscapeDataString($file.Name)
+              $asset=Invoke-RestMethod -Method Post -Uri $uri -Headers $headers -ContentType 'application/octet-stream' -InFile $file.FullName -TimeoutSec 360
+            }
+            if ($asset.name -ne $file.Name -or $asset.size -ne $file.Length -or $asset.digest -ne $digest -or $asset.state -ne 'uploaded') { throw ('Release asset verification failed: '+$file.Name) }
+          }
+          $staged=[array](Invoke-RestMethod -Uri ($assetApi+'?per_page=100') -Headers $headers)
+          if ($staged.Count -ne $expected.Count -or @($staged | Where-Object { $digestMap[$_.name] -ne $_.digest }).Count) { throw 'Draft asset set did not match the verified build' }
+          $published=Invoke-RestMethod -Method Patch -Uri ($api+'/releases/'+$draft.id) -Headers $headers -ContentType 'application/json' -Body '{"draft":false,"make_latest":"true"}'
+          if ($published.draft -or $published.tag_name -ne $tag) { throw 'GitHub did not publish the requested release' }
+          $actualTag=Invoke-RestMethod -Uri ($api+'/git/ref/tags/'+$tag) -Headers $headers
+          $latest=Invoke-RestMethod -Uri ($api+'/releases/latest') -Headers $headers
+          if ($actualTag.object.sha -ne $head -or $latest.id -ne $published.id) { throw 'Published release did not resolve to the intended source and latest slot' }
+          $anonymous=Invoke-RestMethod -Uri ($api+'/releases/tags/'+$tag)
+          if ($anonymous.id -ne $published.id -or $anonymous.assets.Count -ne $expected.Count) { throw 'Public release could not be read back' }
+          foreach ($publishedAsset in $anonymous.assets) {
+            if ($digestMap[$publishedAsset.name] -ne $publishedAsset.digest) { throw ('Public asset digest differs: '+$publishedAsset.name) }
+          }
+          Write-Output $published.html_url
