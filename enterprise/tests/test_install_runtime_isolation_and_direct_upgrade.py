@@ -342,6 +342,9 @@ def test_dead_lock_unified_self_healing_across_stop_repair_and_fail_closed_guard
     store.lock_path.write_text("{corrupt-lock", encoding="utf-8")
     with pytest.raises(repair.ProgramRepairError, match="INSTALL_PROGRAM_RUNTIME_BUSY"):
         repair._runtime_quiescent(evidence.roots)
+    _, code = execute_portable_command(app_root=app, command="stop")
+    assert code == 2
+    assert store.lock_path.exists()
     store.lock_path.unlink()
 
     # 场景 4：端口被外部进程占用时，start 返回安全可诊断的 start_disposition，且不包含本地路径

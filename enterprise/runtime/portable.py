@@ -518,10 +518,10 @@ def execute_portable_command(
         result = str(payload.get("result"))
         return _public_runtime_snapshot(payload), 0 if result in {"started", "already_running"} else 2
     if command == "stop":
-        if snapshot.get("start_disposition") in {"stopped", "stale_runtime_state"}:
-            return {"result": "already_stopped", "state": "stopped"}, 0
         payload = controller.send_command("stop")
         result = str(payload.get("result"))
+        if result == "already_stopped":
+            payload["state"] = "stopped"
         return _public_runtime_snapshot(payload), 0 if result in {"stopped", "already_stopped"} else 2
     if command == "restart":
         payload = controller.send_command("restart", wait_seconds=90)

@@ -1113,6 +1113,12 @@ class RuntimeController:
 
     def _stop_is_fully_quiescent(self, snapshot: dict[str, Any]) -> bool:
         state = snapshot.get("runtime_state")
+        lock = snapshot.get("lock")
+        if self.config.runtime_mode == "portable-release" and (
+            (state is None and os.path.lexists(self.store.state_path))
+            or (lock is None and os.path.lexists(self.store.lock_path))
+        ):
+            return False
         if type(state) is dict and state.get("state") not in {"stopped", None}:
             return False
         upstream_listener, gateway_listener = _port_snapshots(self.config)
@@ -1120,7 +1126,6 @@ class RuntimeController:
             return False
         if snapshot.get("supervisor_identity_current") or snapshot.get("owned_child_current"):
             return False
-        lock = snapshot.get("lock")
         if type(lock) is dict and lock.get("lock_phase") in {"reserved", "adopted"}:
             return False
         instance_id = state.get("supervisor_instance_id") if type(state) is dict else None
