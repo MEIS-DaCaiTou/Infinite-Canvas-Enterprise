@@ -1,4 +1,4 @@
-name: Isolated Windows 11.3 migration-registry staging validation
+name: Isolated Windows Schema 4 staging to Schema 6 activation
 on:
   push:
     branches: ['codex/verify-release-2026.12.1']
@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 8310247880cb4547519a7acda42f8074f8ec271b
+          ref: b29fa8f914df6832139f153dff7afa7da5659b9f
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -32,20 +32,13 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw ('Candidate command failed: ' + $CommandArgs[1]) }
           }
           $root = Join-Path $env:RUNNER_TEMP 'ICE-dec-upgrade'
-          $source = Join-Path $root 'source'
-          $sourceNative = Join-Path $root 'source-native'
-          New-Item -ItemType Directory -Path $root,$source,$sourceNative | Out-Null
+          $source = Join-Path $root 'bridge-build'
+          $sourceNative = Join-Path $root 'bridge-native'
+          New-Item -ItemType Directory -Path $root | Out-Null
           $repo = $PWD.Path
           $head = git rev-parse HEAD
           git -c core.autocrlf=false fetch --no-tags --depth=1 https://github.com/hero8152/Infinite-Canvas.git f1dd6834a72f3e7ff8340be05a84347d931e9cb9
           if ($LASTEXITCODE -ne 0) { throw 'Pinned upstream source unavailable' }
-            Get-Pinned 'https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/releases/download/v2026.11.3/Infinite-Canvas-Enterprise-ice-2026.11.3-a5613dabb630-win-x64.zip' (Join-Path $source 'Infinite-Canvas-Enterprise-ice-2026.11.3-a5613dabb630-win-x64.zip') 'c1b588892ecdad491374ebe5340cdb30031c9068e4b3a729760d42f1f9279efc'
-            Get-Pinned 'https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/releases/download/v2026.11.3/InfiniteCanvas.exe' (Join-Path $source 'InfiniteCanvas.exe') 'f2f55d80d287b8bced5c68ea6debc2e3079a0ff2d337f8de9e7ebbe3b54ed9bc'
-            Get-Pinned 'https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/releases/download/v2026.11.3/ops-release-manifest-v2.json' (Join-Path $source 'ops-release-manifest-v2.json') 'e25481466791a0118fdca6587c4681a289fc9cb7b7cb977b075a88a0f0d32468'
-            Get-Pinned 'https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/releases/download/v2026.11.3/release-payload-inventory.json' (Join-Path $source 'release-payload-inventory.json') '7ccf795441672f1c7395121f7fd963bc2b7f9feb4168d62b625eaa4ecd210965'
-            Get-Pinned 'https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/releases/download/v2026.11.3/native-entry-build-record.json' (Join-Path $source 'native-entry-build-record.json') '22475cd18b1e78db7a8b7580a96ba31c80353e47d3509854242456008d84b7a4'
-          Move-Item -LiteralPath (Join-Path $source 'InfiniteCanvas.exe') -Destination $sourceNative
-          Move-Item -LiteralPath (Join-Path $source 'native-entry-build-record.json') -Destination $sourceNative
           $pythonSource = Get-Content runtime/windows/python-source.json -Raw | ConvertFrom-Json
           $pythonArchive = Join-Path $root $pythonSource.archive_filename
           Get-Pinned $pythonSource.official_source_url $pythonArchive $pythonSource.sha256
@@ -70,7 +63,7 @@ jobs:
             Run-Checked (@('-B','tools/build_windows_runtime.py',$subcommand) + $runtimeArgs)
           }
           $target = Join-Path $root 'target'
-          Run-Checked @('-B','tools/build_release_manifest_v2.py','build','--repo',$repo,'--output-root',$target,'--runtime-root',(Join-Path $runtime 'runtime'),'--runtime-evidence-root',(Join-Path $runtime 'evidence'),'--database-contract-mode','same-versioned-schema-no-migration','--database-schema-version','4')
+          Run-Checked @('-B','tools/build_release_manifest_v2.py','build','--repo',$repo,'--output-root',$target,'--runtime-root',(Join-Path $runtime 'runtime'),'--runtime-evidence-root',(Join-Path $runtime 'evidence'),'--database-contract-mode','versioned-forward-migration','--database-schema-version','6')
           $compiler = Get-Content installer/windows/native-entry-build-policy.json -Raw | ConvertFrom-Json
           $compilerPackage = Join-Path $root $compiler.compiler_package
           Get-Pinned $compiler.compiler_package_url $compilerPackage $compiler.compiler_package_sha256
@@ -79,6 +72,16 @@ jobs:
           [IO.Compression.ZipFile]::ExtractToDirectory($compilerPackage,$compilerRoot)
           $native = Join-Path $root 'target-native'
           Run-Checked @('-B','tools/build_native_entry.py','--repo',$repo,'--compiler-package',$compilerPackage,'--compiler-root',$compilerRoot,'--output-root',$native)
+          $bridgeRepo = Join-Path $root 'bridge-source'
+          git -c core.autocrlf=false worktree add --detach $bridgeRepo 8310247880cb4547519a7acda42f8074f8ec271b
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot check out the exact staging source' }
+          $bridgeRuntime=Join-Path $root 'bridge-runtime'
+          $bridgeArgs=@('--source-archive',$pythonArchive,'--source-policy',(Join-Path $bridgeRepo 'runtime/windows/python-source.json'),'--requirements-lock',(Join-Path $bridgeRepo 'runtime/windows/requirements.lock'),'--wheelhouse-lock',(Join-Path $bridgeRepo 'runtime/windows/wheelhouse.lock.json'),'--build-policy',(Join-Path $bridgeRepo 'runtime/windows/build-policy.json'),'--wheelhouse',(Join-Path $root 'wheels'),'--bootstrap-wheelhouse',(Join-Path $root 'bootstrap'),'--enterprise-commit','8310247880cb4547519a7acda42f8074f8ec271b','--enterprise-worktree',$bridgeRepo,'--output',$bridgeRuntime)
+          foreach ($subcommand in @('build-runtime','build-archive','verify-archive')) {
+            Run-Checked (@('-B','tools/build_windows_runtime.py',$subcommand) + $bridgeArgs)
+          }
+          Run-Checked @('-B','tools/build_release_manifest_v2.py','build','--repo',$bridgeRepo,'--output-root',$source,'--runtime-root',(Join-Path $bridgeRuntime 'runtime'),'--runtime-evidence-root',(Join-Path $bridgeRuntime 'evidence'),'--database-contract-mode','same-versioned-schema-no-migration','--database-schema-version','4')
+          Run-Checked @('-B','tools/build_native_entry.py','--repo',$bridgeRepo,'--compiler-package',$compilerPackage,'--compiler-root',$compilerRoot,'--output-root',$sourceNative)
           $inno = Get-Content installer/windows/inno-setup-toolchain-policy.json -Raw | ConvertFrom-Json
           $innoPackage = Join-Path $root $inno.official_installer_filename
           Get-Pinned $inno.official_installer_url $innoPackage $inno.official_installer_sha256
@@ -93,47 +96,25 @@ jobs:
           $setup=Join-Path $root 'target-setup'
           Run-Checked @('-B','tools/build_install_ux_1.py','--repo',$repo,'--release-dir',$view,'--native-entry-dir',$native,'--output-root',$setup,'--iscc',(Join-Path $innoRoot 'ISCC.exe'),'--official-installer',$innoPackage)
           $record=Get-Content (Join-Path $setup 'unsigned-installer-build-record.json') -Raw | ConvertFrom-Json
-          python -B -c "from enterprise.runtime.windows import current_job_diagnostics; import json; print('Runner isolation: '+json.dumps(current_job_diagnostics()))"
           try {
-            $script=Join-Path $root 'drill-stopped-11.3.py'
-            @'
-          import contextlib
-          import sqlite3
-          import sys
-          from pathlib import Path
-
-          sys.path.insert(0, str(Path.cwd()))
-          from enterprise.tests import offline_upgrade_windows_smoke as smoke
-
-          path = Path(smoke.__file__)
-          source = path.read_text(encoding="utf-8")
-          start = source.index("                code, started = _native(root, \"start\", evidence)")
-          stop = source.index("                if empty_logs:", start)
-          replacement = (
-              '                with contextlib.closing(sqlite3.connect((roots.DATA_ROOT / "enterprise.db").as_uri() + "?mode=ro", uri=True)) as conn:\n'
-              '                    assert conn.execute("SELECT schema_version FROM enterprise_schema_state").fetchone() == (4,)\n'
-              '                print("Verified stopped 11.3 source with Schema 4", flush=True)\n'
-          )
-          scope = dict(vars(smoke), __name__="release_stopped_fixture")
-          exec(compile(source[:start] + replacement + source[stop:], str(path), "exec"), scope)
-          raise SystemExit(scope["main"]())
-          '@ | Set-Content -LiteralPath $script -Encoding utf8
-            Run-Checked @('-B',$script,'--source-build',$source,'--source-native-entry',$sourceNative,'--target-build',$target,'--target-native-entry',$native,'--target-setup',(Join-Path $setup $record.unsigned_setup_filename),'--evidence-root',(Join-Path $root 'smoke'),'--scenarios','in-place')
-          $db=Join-Path $root 'smoke/in-place/install/data/enterprise.db'
-            Run-Checked @('-B','-c','import sqlite3,sys; from pathlib import Path; db=sqlite3.connect(Path(sys.argv[1]).as_uri()+"?mode=ro",uri=True); assert db.execute("PRAGMA quick_check").fetchone()==("ok",); assert db.execute("SELECT schema_version FROM enterprise_schema_state").fetchone()==(4,); assert db.execute("SELECT COUNT(*) FROM users WHERE username = ?",("c6-owned-fixture-admin",)).fetchone()==(1,); assert db.execute("SELECT COUNT(*) FROM user_canvas_map WHERE canvas_id = ?",("update-drill",)).fetchone()==(1,); print("Verified unchanged Schema 4, preserved owner and canvas, and healthy SQLite")',$db)
+            Run-Checked @('-B','-m','enterprise.tests.offline_upgrade_windows_smoke','--source-build',$source,'--source-native-entry',$sourceNative,'--target-build',$target,'--target-native-entry',$native,'--target-setup',(Join-Path $setup $record.unsigned_setup_filename),'--evidence-root',(Join-Path $root 'smoke'),'--scenarios','in-place','interrupted','rollback')
           } finally {
             $smoke=Join-Path $root 'smoke'
-            Get-ChildItem -LiteralPath $smoke -Recurse -Filter 'start-*.json' -File -ErrorAction SilentlyContinue | ForEach-Object { Write-Output ('Native start receipt: ' + $_.Name); Get-Content -LiteralPath $_.FullName }
-            Get-ChildItem -LiteralPath $smoke -Recurse -Filter '*stderr.log' -File -ErrorAction SilentlyContinue | Where-Object Length -gt 0 | ForEach-Object { Write-Output ('Owned drill diagnostic: ' + $_.Name); Get-Content -LiteralPath $_.FullName -Tail 20 }
-            Get-ChildItem -LiteralPath $smoke -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(gateway|upstream|supervisor).*\.log$' -and $_.Length -gt 0 } | ForEach-Object { Write-Output ('Owned role log: ' + $_.Name); Get-Content -LiteralPath $_.FullName -Tail 20 }
+            Get-ChildItem -LiteralPath $smoke -Recurse -Filter 'gateway.stderr.log' -File -ErrorAction SilentlyContinue | Where-Object Length -gt 0 | ForEach-Object { Get-Content -LiteralPath $_.FullName -Tail 25 }
+            Get-ChildItem -LiteralPath $smoke -Recurse -Filter 'upgrade-process.json' -File -ErrorAction SilentlyContinue | ForEach-Object { Get-Content -LiteralPath $_.FullName }
+          }
+          $db=Join-Path $root 'smoke/in-place/install/data/enterprise.db'
+          Run-Checked @('-B','-c','import sqlite3,sys; from pathlib import Path; db=sqlite3.connect(Path(sys.argv[1]).as_uri()+"?mode=ro",uri=True); assert db.execute("PRAGMA quick_check").fetchone()==("ok",); assert db.execute("SELECT schema_version FROM enterprise_schema_state").fetchone()==(6,); assert db.execute("SELECT COUNT(*) FROM users WHERE username = ?",("c6-owned-fixture-admin",)).fetchone()==(1,); assert db.execute("SELECT COUNT(*) FROM user_canvas_map WHERE canvas_id = ?",("update-drill",)).fetchone()==(1,); print("Verified migrated Schema 6 and preserved owner and canvas")',$db)
+          foreach ($scenario in @('interrupted','rollback')) {
+            $db=Join-Path $root ('smoke/'+$scenario+'/install/data/enterprise.db')
+            Run-Checked @('-B','-c','import sqlite3,sys; from pathlib import Path; db=sqlite3.connect(Path(sys.argv[1]).as_uri()+"?mode=ro",uri=True); assert db.execute("PRAGMA quick_check").fetchone()==("ok",); assert db.execute("SELECT schema_version FROM enterprise_schema_state").fetchone()==(4,); assert db.execute("SELECT COUNT(*) FROM user_canvas_map WHERE canvas_id = ?",("update-drill",)).fetchone()==(1,); print("Verified restored Schema 4 and original canvas")',$db)
           }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: 11.3-schema4-registry-staging-evidence
+          name: staged-schema4-to-schema6-offline-upgrade-evidence
           path: |
             ${{ runner.temp }}/ICE-dec-upgrade/smoke/summary.json
-            ${{ runner.temp }}/ICE-dec-upgrade/smoke/*/start-*.json
             ${{ runner.temp }}/ICE-dec-upgrade/target/build-report.json
             ${{ runner.temp }}/ICE-dec-upgrade/target-setup/unsigned-installer-build-record.json
           retention-days: 7
