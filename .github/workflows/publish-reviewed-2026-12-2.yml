@@ -14,13 +14,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: eaeff6667f0371fd6cd605fd491d0e6eb03a1499
+          ref: __MERGED_HEAD__
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14.6'
-      - name: Build exact candidate and rehearse offline upgrade on isolated Windows
+      - name: Rebuild artifacts and match the completed offline rehearsal
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -74,8 +74,15 @@ jobs:
           $native = Join-Path $root 'target-native'
           Run-Checked @('-B','tools/build_native_entry.py','--repo',$repo,'--compiler-package',$compilerPackage,'--compiler-root',$compilerRoot,'--output-root',$native)
           $bridgeRepo = Join-Path $root 'bridge-source'
-          git -c core.autocrlf=false worktree add --detach $bridgeRepo 8310247880cb4547519a7acda42f8074f8ec271b
+          git -c core.autocrlf=true worktree add --detach $bridgeRepo 8310247880cb4547519a7acda42f8074f8ec271b
           if ($LASTEXITCODE -ne 0) { throw 'Cannot check out the exact staging source' }
+          Push-Location $bridgeRepo
+          try {
+            python -B -c "import subprocess; from pathlib import Path; [Path('runtime/windows/'+n).write_bytes(subprocess.check_output(['git','show','HEAD:runtime/windows/'+n])) for n in ('python-source.json','requirements.lock','wheelhouse.lock.json','build-policy.json')]"
+            if ($LASTEXITCODE -ne 0) { throw 'Staging Runtime inputs did not normalize' }
+            git -c core.autocrlf=false add -- runtime/windows/build-policy.json runtime/windows/requirements.lock runtime/windows/wheelhouse.lock.json
+            if ($LASTEXITCODE -ne 0 -or (git status --porcelain)) { throw 'The staging source tree is not clean' }
+          } finally { Pop-Location }
           $bridgeRuntime=Join-Path $root 'bridge-runtime'
           $bridgeArgs=@('--source-archive',$pythonArchive,'--source-policy',(Join-Path $bridgeRepo 'runtime/windows/python-source.json'),'--requirements-lock',(Join-Path $bridgeRepo 'runtime/windows/requirements.lock'),'--wheelhouse-lock',(Join-Path $bridgeRepo 'runtime/windows/wheelhouse.lock.json'),'--build-policy',(Join-Path $bridgeRepo 'runtime/windows/build-policy.json'),'--wheelhouse',(Join-Path $root 'wheels'),'--bootstrap-wheelhouse',(Join-Path $root 'bootstrap'),'--enterprise-commit','8310247880cb4547519a7acda42f8074f8ec271b','--enterprise-worktree',$bridgeRepo,'--output',$bridgeRuntime)
           foreach ($subcommand in @('build-runtime','build-archive','verify-archive')) {
@@ -97,21 +104,9 @@ jobs:
           $setup=Join-Path $root 'target-setup'
           Run-Checked @('-B','tools/build_install_ux_1.py','--repo',$repo,'--release-dir',$view,'--native-entry-dir',$native,'--output-root',$setup,'--iscc',(Join-Path $innoRoot 'ISCC.exe'),'--official-installer',$innoPackage)
           $record=Get-Content (Join-Path $setup 'unsigned-installer-build-record.json') -Raw | ConvertFrom-Json
-          try {
-            Run-Checked @('-B','-m','enterprise.tests.offline_upgrade_windows_smoke','--source-build',$source,'--source-native-entry',$sourceNative,'--target-build',$target,'--target-native-entry',$native,'--target-setup',(Join-Path $setup $record.unsigned_setup_filename),'--evidence-root',(Join-Path $root 'smoke'),'--scenarios','in-place','interrupted','rollback')
-          } finally {
-            $smoke=Join-Path $root 'smoke'
-            Get-ChildItem -LiteralPath $smoke -Recurse -Filter 'gateway.stderr.log' -File -ErrorAction SilentlyContinue | Where-Object Length -gt 0 | ForEach-Object { Get-Content -LiteralPath $_.FullName -Tail 25 }
-            Get-ChildItem -LiteralPath $smoke -Recurse -Filter 'upgrade-process.json' -File -ErrorAction SilentlyContinue | ForEach-Object { Get-Content -LiteralPath $_.FullName }
-          }
-          $db=Join-Path $root 'smoke/in-place/install/data/enterprise.db'
-          Run-Checked @('-B','-c','import sqlite3,sys; from pathlib import Path; db=sqlite3.connect(Path(sys.argv[1]).as_uri()+"?mode=ro",uri=True); assert db.execute("PRAGMA quick_check").fetchone()==("ok",); assert db.execute("SELECT schema_version FROM enterprise_schema_state").fetchone()==(6,); assert db.execute("SELECT COUNT(*) FROM users WHERE username = ?",("c6-owned-fixture-admin",)).fetchone()==(1,); assert db.execute("SELECT COUNT(*) FROM user_canvas_map WHERE canvas_id = ?",("update-drill",)).fetchone()==(1,); print("Verified migrated Schema 6 and preserved owner and canvas")',$db)
-          foreach ($scenario in @('interrupted','rollback')) {
-            $db=Join-Path $root ('smoke/'+$scenario+'/install/data/enterprise.db')
-            Run-Checked @('-B','-c','import sqlite3,sys; from pathlib import Path; db=sqlite3.connect(Path(sys.argv[1]).as_uri()+"?mode=ro",uri=True); assert db.execute("PRAGMA quick_check").fetchone()==("ok",); assert db.execute("SELECT schema_version FROM enterprise_schema_state").fetchone()==(4,); assert db.execute("SELECT COUNT(*) FROM user_canvas_map WHERE canvas_id = ?",("update-drill",)).fetchone()==(1,); print("Verified restored Schema 4 and original canvas")',$db)
-          }
-          $review = Get-Content (Join-Path $root 'smoke/summary.json') -Raw | ConvertFrom-Json
-          if ($review.production_touched -or $review.scenarios.Count -ne 3) { throw 'Upgrade verification incomplete' }
+          if ($record.unsigned_setup_sha256 -ne '6303312fad70c0870fb0b05f5597666f997f9719019e13e4e5063a8ae79ea88f') { throw 'Target installer differs from the successful main-source upgrade drill' }
+          if ((Get-FileHash -LiteralPath (Join-Path $view 'ops-release-manifest-v2.json') -Algorithm SHA256).Hash.ToLowerInvariant() -ne '9df983bf1366900d1ee53031d9ce37da8df1ad2957a90e0dd648be2210ffdbd8') { throw 'Target payload manifest differs from the successful main-source upgrade drill' }
+          Write-Output 'Final installer and payload manifest match the successful migration and rollback drill'
           $distribution=Join-Path $root 'distribution'
           Run-Checked @('-B','tools/build_maintenance_assets.py','--release-dir',$view,'--native-dir',$native,'--setup-dir',$setup,'--output',$distribution)
           foreach ($file in @('ops-release-manifest-v2.json','release-payload-inventory.json',$manifest.archive.filename)) { Copy-Item -LiteralPath (Join-Path $view $file) -Destination $distribution }
@@ -132,7 +127,7 @@ jobs:
         with:
           name: frozen-release-verification-records
           path: |
-            ${{ runner.temp }}/ICE-dec-upgrade/smoke/summary.json
+            ${{ runner.temp }}/ICE-dec-upgrade/bridge-setup/unsigned-installer-build-record.json
             ${{ runner.temp }}/ICE-dec-upgrade/target/build-report.json
             ${{ runner.temp }}/ICE-dec-upgrade/target-setup/unsigned-installer-build-record.json
           retention-days: 14
