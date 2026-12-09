@@ -93,24 +93,14 @@ jobs:
           $setup=Join-Path $root 'target-setup'
           Run-Checked @('-B','tools/build_install_ux_1.py','--repo',$repo,'--release-dir',$view,'--native-entry-dir',$native,'--output-root',$setup,'--iscc',(Join-Path $innoRoot 'ISCC.exe'),'--official-installer',$innoPackage)
           $record=Get-Content (Join-Path $setup 'unsigned-installer-build-record.json') -Raw | ConvertFrom-Json
+          python -B -c "from enterprise.runtime.windows import current_job_diagnostics; import json; print('Runner isolation: '+json.dumps(current_job_diagnostics()))"
           try {
             Run-Checked @('-B','-m','enterprise.tests.offline_upgrade_windows_smoke','--source-build',$source,'--source-native-entry',$sourceNative,'--target-build',$target,'--target-native-entry',$native,'--target-setup',(Join-Path $setup $record.unsigned_setup_filename),'--evidence-root',(Join-Path $root 'smoke'),'--scenarios','in-place','interrupted','rollback')
           } finally {
             $smoke=Join-Path $root 'smoke'
             Get-ChildItem -LiteralPath $smoke -Recurse -Filter 'start-*.json' -File -ErrorAction SilentlyContinue | ForEach-Object { Write-Output ('Native start receipt: ' + $_.Name); Get-Content -LiteralPath $_.FullName }
             Get-ChildItem -LiteralPath $smoke -Recurse -Filter '*stderr.log' -File -ErrorAction SilentlyContinue | Where-Object Length -gt 0 | ForEach-Object { Write-Output ('Owned drill diagnostic: ' + $_.Name); Get-Content -LiteralPath $_.FullName -Tail 20 }
-            Get-ChildItem -LiteralPath $smoke -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(gateway|upstream|supervisor).*\.log
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: 11.3-to-2026.12.1-offline-upgrade-evidence
-          path: |
-            ${{ runner.temp }}/ICE-dec-upgrade/smoke/summary.json
-            ${{ runner.temp }}/ICE-dec-upgrade/smoke/*/start-*.json
-            ${{ runner.temp }}/ICE-dec-upgrade/target/build-report.json
-            ${{ runner.temp }}/ICE-dec-upgrade/target-setup/unsigned-installer-build-record.json
-          retention-days: 7
- -and $_.Length -gt 0 } | ForEach-Object { Write-Output ('Owned role log: ' + $_.Name); Get-Content -LiteralPath $_.FullName -Tail 20 }
+            Get-ChildItem -LiteralPath $smoke -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(gateway|upstream|supervisor).*\.log$' -and $_.Length -gt 0 } | ForEach-Object { Write-Output ('Owned role log: ' + $_.Name); Get-Content -LiteralPath $_.FullName -Tail 20 }
           }
       - uses: actions/upload-artifact@v4
         if: always()
@@ -118,6 +108,7 @@ jobs:
           name: 11.3-to-2026.12.1-offline-upgrade-evidence
           path: |
             ${{ runner.temp }}/ICE-dec-upgrade/smoke/summary.json
+            ${{ runner.temp }}/ICE-dec-upgrade/smoke/*/start-*.json
             ${{ runner.temp }}/ICE-dec-upgrade/target/build-report.json
             ${{ runner.temp }}/ICE-dec-upgrade/target-setup/unsigned-installer-build-record.json
           retention-days: 7
