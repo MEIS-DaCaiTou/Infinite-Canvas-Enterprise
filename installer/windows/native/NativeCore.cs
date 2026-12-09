@@ -74,7 +74,20 @@ namespace InfiniteCanvas.Native {
                     .Any(marker => File.Exists(Core.Under(root, "state/" + marker, true)))) return null;
                 var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
                 if (String.IsNullOrEmpty(local)) return null;
-                var runtime = Core.Under(local, "InfiniteCanvasEnterprise/runtime", true);
+                foreach (var relative in new[] { Core.PortableRuntimeRelative(root), "InfiniteCanvasEnterprise/runtime" }) {
+                    var observed = ObserveAt(root, local, relative);
+                    if (observed != null) return observed;
+                }
+                return null;
+            } catch (IOException) { return null; }
+              catch (UnauthorizedAccessException) { return null; }
+              catch (InvalidOperationException) { return null; }
+              catch (ArgumentException) { return null; }
+        }
+
+        private static RuntimeMailbox ObserveAt(string root, string local, string relativeRuntime) {
+            try {
+                var runtime = Core.Under(local, relativeRuntime, true);
                 var contextPath = Core.Under(runtime, "launch-context.json", true);
                 var lockPath = Core.Under(runtime, "runtime-supervisor.lock", true);
                 var statePath = Core.Under(runtime, "runtime-state.json", true);
@@ -190,6 +203,14 @@ namespace InfiniteCanvas.Native {
         }
         internal static string Hash(byte[] bytes) {
             using (var hash = SHA256.Create()) return BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+        }
+        internal static string PortableRuntimeInstanceKey(string installRoot) {
+            string full = Path.GetFullPath(installRoot).Replace('/', '\\');
+            if (full.Length > 3) full = full.TrimEnd('\\');
+            return Hash(Encoding.UTF8.GetBytes(full.ToLowerInvariant())).Substring(0, 16);
+        }
+        internal static string PortableRuntimeRelative(string installRoot) {
+            return "InfiniteCanvasEnterprise/instances/" + PortableRuntimeInstanceKey(installRoot) + "/runtime";
         }
         internal static string HashFile(string path) {
             SafePath(path, false);
@@ -412,7 +433,7 @@ namespace InfiniteCanvas.Native {
             "pid process_created_at parent_pid health restart_count started_at updated_at created_at activated_at stop_phase").Split(' ');
         private static readonly string[] OperationKeys = ("result code worker_exit_code launcher_exit_code job_id operation_id " +
             "source_release_id target_release_id release_id command state recovery_required failure_code result_code failure_stage " +
-            "startup_instance_id startup_state_settled upstream_last_startup_phase upstream_last_startup_outcome upstream_port_status " +
+            "start_disposition startup_instance_id startup_state_settled upstream_last_startup_phase upstream_last_startup_outcome upstream_port_status " +
             "gateway_last_startup_phase gateway_last_startup_outcome gateway_port_status host_exit_code bootstrap_failure_category " +
             "recorded_at created_at updated_at").Split(' ');
         private static readonly string[] EventKeys = OperationKeys.Concat(("event phase role ts supervisor_instance_id " +
@@ -587,7 +608,8 @@ namespace InfiniteCanvas.Native {
             CollectJobs(root, job);
             string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             if (!String.IsNullOrEmpty(local)) {
-                const string runtime = "InfiniteCanvasEnterprise/runtime/";
+                string runtime = Core.PortableRuntimeRelative(root) + "/";
+                evidence["runtime_instance_key"] = Core.PortableRuntimeInstanceKey(root);
                 evidence["launch_context"] = Select(CollectJson(local, runtime + "launch-context.json", "launch_context"), RuntimeKeys);
                 var state = CollectJson(local, runtime + "runtime-state.json", "runtime_state");
                 var runtimeLock = CollectJson(local, runtime + "runtime-supervisor.lock", "runtime_lock");
@@ -604,6 +626,11 @@ namespace InfiniteCanvas.Native {
                 evidence["runtime_state"] = runtimeState;
                 evidence["runtime_lock"] = Select(runtimeLock, RuntimeKeys);
                 evidence["processes"] = processes;
+                try {
+                    evidence["legacy_shared_lock_present"] = File.Exists(Core.Under(local, "InfiniteCanvasEnterprise/runtime/runtime-supervisor.lock", true));
+                } catch (Exception error) when (CollectionError(error)) {
+                    evidence["legacy_shared_lock_present"] = false;
+                }
             } else sources["runtime_state"] = "unavailable";
             CollectListeners(root);
             foreach (string name in new[] { "launcher.log", "launcher.log.1", "supervisor.log", "health.log", "crash-events.jsonl" })

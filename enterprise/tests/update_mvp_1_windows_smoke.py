@@ -466,7 +466,7 @@ def _stop_current_install(install_root: Path) -> None:
         return
     try:
         release_id = json.loads(pointer_path.read_text(encoding="utf-8"))["release_id"]
-        from enterprise.paths import validate_release_component
+        from enterprise.paths import portable_runtime_root, validate_release_component
 
         release_id = validate_release_component(release_id)
         app_root = install_root / "releases" / release_id
@@ -476,7 +476,7 @@ def _stop_current_install(install_root: Path) -> None:
             exit_code, _ = _launcher(app_root, "stop")
             if exit_code != 0:
                 raise RuntimeError("UPDATE_MVP_R1_FORMAL_CLEANUP_FAILED")
-            runtime_lock = Path(os.environ["LOCALAPPDATA"]) / "InfiniteCanvasEnterprise" / "runtime" / "runtime-supervisor.lock"
+            runtime_lock = portable_runtime_root(install_root, Path(os.environ["LOCALAPPDATA"])) / "runtime-supervisor.lock"
             _wait(lambda: not runtime_lock.exists(), seconds=60, label="formal-cleanup-lock-release")
             if identities:
                 _wait(lambda: _owned_identities_absent(identities), seconds=60, label="formal-cleanup-process-release")

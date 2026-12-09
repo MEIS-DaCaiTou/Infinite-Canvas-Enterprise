@@ -27,6 +27,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Mapping, Sequence
 
 from enterprise.path_safety import PathSafetyError, assert_no_reparse_ancestors, has_reparse_point
+from enterprise.paths import portable_runtime_root
 from enterprise.release import runtime_provenance as provenance
 from enterprise.release.current_release import (
     SCHEMA_VERSION as CURRENT_RELEASE_SCHEMA,
@@ -947,7 +948,7 @@ def verify_b2_fixture(
         install_root / "backups",
         install_root / "state",
         install_root / "staging",
-        local_base / "InfiniteCanvasEnterprise" / "runtime",
+        portable_runtime_root(install_root, local_base),
         local_base / "Infinite-Canvas-Enterprise" / "cache",
         local_base / "Infinite-Canvas-Enterprise" / "temp",
     ):

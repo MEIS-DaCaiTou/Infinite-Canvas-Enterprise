@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from enterprise.path_safety import PathSafetyError
+from enterprise.paths import portable_runtime_root
 from enterprise.release import release_manifest_v2
 from enterprise.release.current_release import (
     CurrentRelease,
@@ -100,7 +101,7 @@ def _fixture(tmp_path: Path) -> tuple[Path, Path, dict[str, object]]:
         install / "data",
         install / "logs",
         install / "state",
-        tmp_path / "local" / "InfiniteCanvasEnterprise" / "runtime",
+        portable_runtime_root(install, tmp_path / "local"),
         tmp_path / "local" / "Infinite-Canvas-Enterprise" / "cache",
         tmp_path / "local" / "Infinite-Canvas-Enterprise" / "temp",
     ):
@@ -162,7 +163,7 @@ def test_portable_preflight_prepares_missing_writable_roots_before_probe(tmp_pat
     writable_roots = (
         app.parents[1] / "data",
         app.parents[1] / "logs",
-        local / "InfiniteCanvasEnterprise" / "runtime",
+        portable_runtime_root(app.parents[1], local),
         local / "Infinite-Canvas-Enterprise" / "cache",
         local / "Infinite-Canvas-Enterprise" / "temp",
     )

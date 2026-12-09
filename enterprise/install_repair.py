@@ -22,7 +22,7 @@ from enterprise.ops.update.mvp import UpdateJobStore
 from enterprise.paths import PortableRootInputs, derive_portable_path_roots, validate_path_roots_for_use
 from enterprise.release.current_release import read_current_release_result_from_state_root, sync_state_root_directory
 from enterprise.release.release_manifest_v2 import build_inventory, canonical_json, materialize_release_fixture, verify_materialized_release
-from enterprise.runtime.control import inspect_runtime
+from enterprise.runtime.control import RuntimeController, inspect_runtime
 from enterprise.runtime.state import RuntimeStateStore
 from enterprise.runtime.supervisor import SupervisorConfig
 
@@ -154,13 +154,30 @@ def _runtime_quiescent(roots):
     store = RuntimeStateStore(roots.RUNTIME_ROOT)
     for name in (store.state_path, store.lock_path):
         _safe(name, missing=True)
-    if store.lock_path.exists() or (store.state_path.exists() and store.read_state() is None):
+    if store.state_path.exists() and store.read_state() is None:
         _fail("INSTALL_PROGRAM_RUNTIME_BUSY")
     ports = _ports(roots)
-    config = SupervisorConfig(app_root=roots.APP_ROOT, runtime_root=roots.RUNTIME_ROOT,
-                              mode="service-host",
-                              upstream_port=ports["UPSTREAM_PORT"], gateway_port=ports["GATEWAY_PORT"])
+    config = SupervisorConfig(
+        app_root=roots.APP_ROOT,
+        runtime_root=roots.RUNTIME_ROOT,
+        mode="service-host",
+        upstream_port=ports["UPSTREAM_PORT"],
+        gateway_port=ports["GATEWAY_PORT"],
+    )
     status = inspect_runtime(config)
+    if store.lock_path.exists():
+        # 若残留锁文件属于本安装目录且进程树与端口已完全静止，允许升级／维护视作已停机；
+        # 任何损坏锁、存活进程或端口占用仍严格阻断。
+        if store.read_lock() is None:
+            _fail("INSTALL_PROGRAM_RUNTIME_BUSY")
+        controller = RuntimeController(config)
+        if not controller.can_reconcile_dead_runtime(
+            status,
+            allow_during_maintenance=True,
+            allow_other_release_in_same_install=True,
+        ):
+            _fail("INSTALL_PROGRAM_RUNTIME_BUSY")
+        return
     if (status.get("supervisor_identity_current") or status.get("owned_child_current")
             or status.get("start_disposition") not in {"stopped", "stale_runtime_state"}):
         _fail("INSTALL_PROGRAM_RUNTIME_BUSY")

@@ -165,6 +165,16 @@ class PortablePreflight:
     result: StartupPreflightResult
 
 
+def _app_uses_legacy_shared_runtime(app_root: Path) -> bool:
+    """仅在回滚启动历史版本时探测目标源码是否仍使用旧版全局共享运行态路径。"""
+    paths_file = Path(app_root) / "enterprise" / "paths.py"
+    try:
+        content = paths_file.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    return "portable_runtime_instance_key" not in content
+
+
 def build_portable_preflight(
     app_root: Path,
     *,
@@ -173,12 +183,17 @@ def build_portable_preflight(
     python_probe: dict[str, object] | None = None,
     probe: Callable[[Path, str], WritableProbeResult] = probe_writable_root,
     verify_full_payload: bool = True,
+    use_legacy_shared_runtime: bool = False,
 ) -> PortablePreflight:
     """Run the full read-only trust chain plus self-cleaning writable probes."""
 
     app_root = Path(app_root).absolute()
     install_root = _derive_install_root(app_root)
-    inputs = PortableRootInputs(install_root=install_root, local_app_data_base=local_app_data_resolver())
+    inputs = PortableRootInputs(
+        install_root=install_root,
+        local_app_data_base=local_app_data_resolver(),
+        use_legacy_shared_runtime=use_legacy_shared_runtime,
+    )
     layout = derive_portable_root_layout(inputs)
     pointer = read_current_release_result_from_state_root(layout.STATE_ROOT)
     roots = derive_portable_path_roots(inputs, pointer.release.release_id)
@@ -335,15 +350,25 @@ def _public_runtime_snapshot(value: object, *, key: str = "") -> object:
     return value
 
 
-def execute_portable_command(*, app_root: Path, command: str, start_wait_seconds: int = 60) -> tuple[dict[str, object], int]:
+def execute_portable_command(
+    *,
+    app_root: Path,
+    command: str,
+    start_wait_seconds: int = 60,
+    rollback: bool = False,
+) -> tuple[dict[str, object], int]:
     """Run one formal command through the existing STAB-1 lifecycle."""
 
     if command not in PORTABLE_COMMANDS:
         raise RuntimeContractError("RELEASE_MISMATCH_COMMAND_INVALID")
+    legacy_runtime = rollback and _app_uses_legacy_shared_runtime(app_root)
     preflight: PortablePreflight | None = None
     manifest_error: BaseException | None = None
     try:
-        preflight = build_portable_preflight(app_root, verify_full_payload=command in {"start", "restart", "health"})
+        preflight_kwargs: dict[str, object] = {"verify_full_payload": command in {"start", "restart", "health"}}
+        if legacy_runtime:
+            preflight_kwargs["use_legacy_shared_runtime"] = True
+        preflight = build_portable_preflight(app_root, **preflight_kwargs)
         roots = install_path_roots_for_process(preflight.roots)
         portable_identity: StartupPreflightResult | RuntimeLaunchContext = preflight.result
     except (RuntimeContractError, CurrentReleaseError) as exc:
@@ -354,7 +379,11 @@ def execute_portable_command(*, app_root: Path, command: str, start_wait_seconds
         # plus the existing adopted lock/state/process identity. It never turns
         # damaged current Release files back into start/restart/health trust.
         install_root = _derive_install_root(Path(app_root).absolute())
-        inputs = PortableRootInputs(install_root, windows_local_app_data_known_folder())
+        inputs = PortableRootInputs(
+            install_root,
+            windows_local_app_data_known_folder(),
+            use_legacy_shared_runtime=legacy_runtime,
+        )
         provisional = derive_portable_path_roots(inputs, Path(app_root).name)
         try:
             context = read_launch_context(provisional.RUNTIME_ROOT / LAUNCH_CONTEXT_FILENAME)
@@ -409,8 +438,14 @@ def execute_portable_command(*, app_root: Path, command: str, start_wait_seconds
     )
     controller = RuntimeController(config)
     snapshot = inspect_runtime(config)
-    if command == "start" and snapshot.get("start_disposition") in {"startup_in_progress", "stale_runtime_state"}:
-        if controller.reconcile_reboot_stale_runtime(snapshot):
+    if command in {"start", "stop", "restart"} and snapshot.get("start_disposition") in {
+        "startup_in_progress",
+        "stale_runtime_state",
+    }:
+        reconciled = controller.reconcile_reboot_stale_runtime(snapshot)
+        if not reconciled and hasattr(controller, "reconcile_superseded_dead_release_runtime"):
+            reconciled = controller.reconcile_superseded_dead_release_runtime(snapshot)
+        if reconciled:
             snapshot = inspect_runtime(config)
     if command == "stop" and preflight is not None and snapshot.get("start_disposition") in {
         "startup_in_progress", "stale_runtime_state",
@@ -455,6 +490,7 @@ def execute_portable_command(*, app_root: Path, command: str, start_wait_seconds
     if command != "status" and snapshot.get("start_disposition") in unsafe_dispositions:
         return {
             "code": "PORTABLE_RUNTIME_OWNERSHIP_UNTRUSTED",
+            "start_disposition": snapshot.get("start_disposition"),
             "status": "blocked",
         }, 2
     if (
@@ -462,7 +498,11 @@ def execute_portable_command(*, app_root: Path, command: str, start_wait_seconds
         and snapshot.get("start_disposition") not in {"stopped", "stale_runtime_state"}
         and snapshot.get("portable_ownership_valid") is not True
     ):
-        return {"code": "PORTABLE_RUNTIME_OWNERSHIP_UNTRUSTED", "status": "blocked"}, 2
+        return {
+            "code": "PORTABLE_RUNTIME_OWNERSHIP_UNTRUSTED",
+            "start_disposition": snapshot.get("start_disposition"),
+            "status": "blocked",
+        }, 2
     if not decision.allowed:
         return {
             "code": decision.status_code,
@@ -471,10 +511,13 @@ def execute_portable_command(*, app_root: Path, command: str, start_wait_seconds
         }, 2
     if command == "start":
         assert preflight is not None
+        controller.store.purge_control()
         payload = controller.start(preflight=preflight.result, wait_seconds=start_wait_seconds)
         result = str(payload.get("result"))
         return _public_runtime_snapshot(payload), 0 if result in {"started", "already_running"} else 2
     if command == "stop":
+        if snapshot.get("start_disposition") in {"stopped", "stale_runtime_state"}:
+            return {"result": "already_stopped", "state": "stopped"}, 0
         payload = controller.send_command("stop")
         result = str(payload.get("result"))
         return _public_runtime_snapshot(payload), 0 if result in {"stopped", "already_stopped"} else 2

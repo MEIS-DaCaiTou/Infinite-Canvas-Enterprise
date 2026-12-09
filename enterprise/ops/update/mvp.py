@@ -660,6 +660,7 @@ def _database_update_plan(
     registry: tuple[MigrationStep, ...],
     operation_id: str,
     database_inspector: Callable[[Path], dict[str, Any]] | None = None,
+    allow_direct_registry_prefix: bool = False,
 ) -> dict[str, Any]:
     inspect_database = database_inspector or inspect_schema_metadata
     mode = _database_contract_mode(source_manifest, target_manifest)
@@ -744,7 +745,7 @@ def _database_update_plan(
     registry_sha = migration_registry_sha256(steps)
     registry_ids = [step.migration_id for step in steps]
     source_steps = steps
-    if mode == "same-schema-no-migration":
+    if mode == "same-schema-no-migration" or allow_direct_registry_prefix:
         source_ids = source_evidence.get("versioned_migration_ids")
         if type(source_ids) is list:
             prefix = steps[:len(source_ids)]
@@ -876,8 +877,16 @@ class UpdateMvpService:
         self.migration_registry = validate_registry(migration_registry)
         self.database_inspector = database_inspector
 
-    def prepare_from_artifacts(self, *, actor_user_id: str, manifest_path: Path, archive_path: Path, inventory_path: Path,
-                               execution_context: dict | None = None) -> PreparedUpdate:
+    def prepare_from_artifacts(
+        self,
+        *,
+        actor_user_id: str,
+        manifest_path: Path,
+        archive_path: Path,
+        inventory_path: Path,
+        execution_context: dict | None = None,
+        allow_direct_registry_prefix: bool = False,
+    ) -> PreparedUpdate:
         job_id, job_root = self.store.create(actor_user_id)
         partial: Path | None = None
         partial_identity: tuple[int, int] | None = None
@@ -937,6 +946,7 @@ class UpdateMvpService:
                 registry=self.migration_registry,
                 operation_id=job_id,
                 database_inspector=self.database_inspector,
+                allow_direct_registry_prefix=allow_direct_registry_prefix,
             )
             context = execution_context or {}
             controller = context.get("sequence_controller")
@@ -1109,6 +1119,7 @@ def execute_update_job(
     database_path: Path | None = None,
     migration_registry: tuple[MigrationStep, ...] = RELEASE_MIGRATIONS,
     database_inspector: Callable[[Path], dict[str, Any]] | None = None,
+    allow_direct_registry_prefix: bool = False,
 ) -> int:
     """Execute one READY job after the source supervisor has handed off."""
     store = UpdateJobStore(roots)
@@ -1192,6 +1203,7 @@ def execute_update_job(
             registry=registry,
             operation_id=job_id,
             database_inspector=database_inspector,
+            allow_direct_registry_prefix=allow_direct_registry_prefix,
         )
         if database_update != expected_database_update:
             raise UpdateMvpError("SYSTEM_UPDATE_DATABASE_MIGRATION_PLAN_INVALID")

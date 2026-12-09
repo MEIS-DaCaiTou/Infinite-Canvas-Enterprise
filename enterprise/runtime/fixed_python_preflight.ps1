@@ -44,24 +44,48 @@ function Test-ProcessIdentity($State,[string]$ExpectedPython,[string]$ExpectedHo
         ([string]$line.Value).IndexOf([string]$State.supervisor_instance_id,[StringComparison]::Ordinal)-ge0-and
         ([string]$line.Value).IndexOf([string]$State.launch_context_identity,[StringComparison]::Ordinal)-ge0
 }
+function Get-PortableRuntimeRoots([string]$AppRootPath){
+    $local=[Environment]::GetFolderPath('LocalApplicationData')
+    $candidates=@()
+    $releaseRoot=[IO.Path]::GetDirectoryName($AppRootPath)
+    $installRoot=if([string]::IsNullOrEmpty($releaseRoot)){$null}else{[IO.Path]::GetDirectoryName($releaseRoot)}
+    if(-not[string]::IsNullOrEmpty($installRoot)){
+        $norm=[IO.Path]::GetFullPath($installRoot).Replace('/','\')
+        if($norm.Length-gt3){$norm=$norm.TrimEnd('\')}
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try{$key=([BitConverter]::ToString($sha.ComputeHash((New-Object Text.UTF8Encoding($false)).GetBytes($norm.ToLowerInvariant())))).Replace('-','').ToLowerInvariant().Substring(0,16)}finally{$sha.Dispose()}
+        $candidates+=(Join-Path $local ('InfiniteCanvasEnterprise\instances\'+$key+'\runtime'))
+    }
+    $candidates+=(Join-Path $local 'InfiniteCanvasEnterprise\runtime')
+    return $candidates
+}
 function Invoke-OwnedStop([string]$Root){
-    $runtimeRoot=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'InfiniteCanvasEnterprise\runtime'
-    foreach($required in @('runtime-state.json','runtime-supervisor.lock','launch-context.json')){
-        if(-not(Test-Path -LiteralPath (Join-Path $runtimeRoot $required) -PathType Leaf)){Write-Result blocked PORTABLE_RUNTIME_OWNERSHIP_UNTRUSTED 2}
+    $python=[IO.Path]::GetFullPath((Join-Path $Root 'python\python.exe'));$hostScript=[IO.Path]::GetFullPath((Join-Path $Root 'enterprise\runtime\host.py'))
+    $runtimeRoot=$null;$state=$null;$lock=$null;$context=$null
+    foreach($candidate in (Get-PortableRuntimeRoots $Root)){
+        $ok=$true
+        foreach($required in @('runtime-state.json','runtime-supervisor.lock','launch-context.json')){
+            if(-not(Test-Path -LiteralPath (Join-Path $candidate $required) -PathType Leaf)){$ok=$false;break}
+        }
+        if(-not$ok){continue}
+        try{
+            $cState=Read-BoundedJson (Join-Path $candidate 'runtime-state.json') 65536
+            $cLock=Read-BoundedJson (Join-Path $candidate 'runtime-supervisor.lock') 65536
+            $cContextPath=Join-Path $candidate 'launch-context.json';$cContext=Read-BoundedJson $cContextPath 16384
+            $cContextSha=Get-Sha256 $cContextPath
+        }catch{continue}
+        $fields=@('supervisor_instance_id','release_id','release_manifest_sha256','release_payload_tree_sha256','enterprise_commit','enterprise_tree','runtime_manifest_sha256','startup_preflight_sha256','launch_context_identity','supervisor_command_identity')
+        foreach($name in $fields){
+            if($null-eq$cState.PSObject.Properties[$name]-or$null-eq$cLock.PSObject.Properties[$name]-or[string]$cState.$name-ne[string]$cLock.$name){$ok=$false;break}
+        }
+        if(-not$ok){continue}
+        if(([string]$cState.supervisor_command_identity)-notmatch'^[0-9a-f]{64}$'){continue}
+        if($cLock.lock_phase-ne'adopted'-or$cState.runtime_mode-ne'portable-release'-or$cLock.runtime_mode-ne'portable-release'-or
+            $cContext.instance_id-ne$cState.supervisor_instance_id-or$cContext.release_id-ne$cState.release_id-or$cContextSha-ne$cState.launch_context_identity){continue}
+        if(-not(Test-ProcessIdentity $cState $python $hostScript $Root $candidate)){continue}
+        $runtimeRoot=$candidate;$state=$cState;$lock=$cLock;$context=$cContext;break
     }
-    $state=Read-BoundedJson (Join-Path $runtimeRoot 'runtime-state.json') 65536
-    $lock=Read-BoundedJson (Join-Path $runtimeRoot 'runtime-supervisor.lock') 65536
-    $contextPath=Join-Path $runtimeRoot 'launch-context.json';$context=Read-BoundedJson $contextPath 16384
-    $contextSha=Get-Sha256 $contextPath
-    $fields=@('supervisor_instance_id','release_id','release_manifest_sha256','release_payload_tree_sha256','enterprise_commit','enterprise_tree','runtime_manifest_sha256','startup_preflight_sha256','launch_context_identity','supervisor_command_identity')
-    foreach($name in $fields){
-        if($null-eq$state.PSObject.Properties[$name]-or$null-eq$lock.PSObject.Properties[$name]-or[string]$state.$name-ne[string]$lock.$name){Write-Result blocked PORTABLE_RUNTIME_OWNERSHIP_UNTRUSTED 2}
-    }
-    if(([string]$state.supervisor_command_identity)-notmatch'^[0-9a-f]{64}$'){Write-Result blocked PORTABLE_RUNTIME_OWNERSHIP_UNTRUSTED 2}
-    if($lock.lock_phase-ne'adopted'-or$state.runtime_mode-ne'portable-release'-or$lock.runtime_mode-ne'portable-release'-or
-        $context.instance_id-ne$state.supervisor_instance_id-or$context.release_id-ne$state.release_id-or$contextSha-ne$state.launch_context_identity){Write-Result blocked PORTABLE_RUNTIME_OWNERSHIP_UNTRUSTED 2}
-    $python=[IO.Path]::GetFullPath((Join-Path $Root 'python\python.exe'));$host=[IO.Path]::GetFullPath((Join-Path $Root 'enterprise\runtime\host.py'))
-    if(-not(Test-ProcessIdentity $state $python $host $Root $runtimeRoot)){Write-Result blocked PORTABLE_RUNTIME_OWNERSHIP_UNTRUSTED 2}
+    if($null-eq$runtimeRoot){Write-Result blocked PORTABLE_RUNTIME_OWNERSHIP_UNTRUSTED 2}
     $control=Join-Path $runtimeRoot 'control';if(-not(Test-Path -LiteralPath $control -PathType Container)){Write-Result blocked PORTABLE_RUNTIME_OWNERSHIP_UNTRUSTED 2}
     $request=[Guid]::NewGuid().ToString('N');$path=Join-Path $control ('cmd-'+$request.Substring(0,16)+'.json')
     $document=[ordered]@{schema_version='runtime-supervisor-state-v1';request_id=$request;command='stop';supervisor_instance_id=[string]$state.supervisor_instance_id;issued_at=[DateTime]::UtcNow.ToString('o');expected_state_generation=[int]$state.state_generation;launch_context_identity=[string]$state.launch_context_identity}

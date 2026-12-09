@@ -115,10 +115,20 @@ def _eligible(roots, source, target):
     if (evidence.get("schema_version") != metadata["schema_version"]
             or metadata["schema_sha256"] != evidence.get("schema_objects_sha256")):
         _fail("INSTALL_UPGRADE_DATABASE_CONTRACT_UNSUPPORTED")
-    if mode == "versioned-forward-migration" and (
-            evidence.get("migration_registry_sha256") != mvp.migration_registry_sha256(mvp.RELEASE_MIGRATIONS)
-            or evidence.get("versioned_migration_ids") != [step.migration_id for step in mvp.RELEASE_MIGRATIONS]):
-        _fail("INSTALL_UPGRADE_REGISTRY_STAGING_REQUIRED")
+    if mode == "versioned-forward-migration":
+        # 离线安装包自带目标版本完整迁移注册表：只要源版本已登记的迁移清单是目标注册表的精确前缀
+        # （且当前数据库对象摘要与源证据一致），即可单包一步完成备份、顺序迁移与失败回滚，
+        # 不再强迫用户先装过渡预置包再装正式包。
+        source_ids = evidence.get("versioned_migration_ids")
+        target_steps = mvp.RELEASE_MIGRATIONS
+        if not isinstance(source_ids, list) or len(source_ids) > len(target_steps):
+            _fail("INSTALL_UPGRADE_DATABASE_CONTRACT_UNSUPPORTED")
+        prefix = target_steps[:len(source_ids)]
+        if (
+            [step.migration_id for step in prefix] != source_ids
+            or evidence.get("migration_registry_sha256") != mvp.migration_registry_sha256(prefix)
+        ):
+            _fail("INSTALL_UPGRADE_DATABASE_CONTRACT_UNSUPPORTED")
     return metadata, preparation
 
 
@@ -473,8 +483,13 @@ def upgrade_retained(*, install_root, release_dir, native_entry_dir, setup_execu
         lifecycle._runtime_quiescent(roots)
         tx.prepare_database()
         _checkpoint("source_fenced")
-        prepared = mvp.UpdateMvpService(roots, database_inspector=tx.inspect_database).prepare_from_artifacts(actor_user_id="local-installation-owner:" + record["installation_id"],
-            manifest_path=assets.manifest_path, archive_path=assets.archive_path, inventory_path=assets.inventory_path)
+        prepared = mvp.UpdateMvpService(roots, database_inspector=tx.inspect_database).prepare_from_artifacts(
+            actor_user_id="local-installation-owner:" + record["installation_id"],
+            manifest_path=assets.manifest_path,
+            archive_path=assets.archive_path,
+            inventory_path=assets.inventory_path,
+            allow_direct_registry_prefix=True,
+        )
         store = mvp.UpdateJobStore(roots)
         if prepared.database_update_mode != plan["database_update_mode"]:
             _fail("INSTALL_UPGRADE_DATABASE_CONTRACT_UNSUPPORTED")
@@ -491,7 +506,13 @@ def upgrade_retained(*, install_root, release_dir, native_entry_dir, setup_execu
         tx.state("EXECUTING", job_id=prepared.job_id)
         if notify_progress is not None:
             notify_progress("UPGRADING", operation)
-        mvp.execute_update_job(roots, prepared.job_id, launcher=tx.launcher, database_inspector=tx.inspect_database)
+        mvp.execute_update_job(
+            roots,
+            prepared.job_id,
+            launcher=tx.launcher,
+            database_inspector=tx.inspect_database,
+            allow_direct_registry_prefix=True,
+        )
         result = store.read_status(prepared.job_id)
         if result["state"] == "SUCCEEDED":
             tx.state("AWAITING_REGISTRATION", job_id=prepared.job_id)
