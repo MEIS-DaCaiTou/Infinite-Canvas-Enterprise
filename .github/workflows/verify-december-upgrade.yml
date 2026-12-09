@@ -1,4 +1,4 @@
-name: Isolated Windows 11.3 to 2026.12.1 upgrade validation
+name: Isolated Windows 11.3 migration-registry staging validation
 on:
   push:
     branches: ['codex/verify-release-2026.12.1']
@@ -70,7 +70,7 @@ jobs:
             Run-Checked (@('-B','tools/build_windows_runtime.py',$subcommand) + $runtimeArgs)
           }
           $target = Join-Path $root 'target'
-          Run-Checked @('-B','tools/build_release_manifest_v2.py','build','--repo',$repo,'--output-root',$target,'--runtime-root',(Join-Path $runtime 'runtime'),'--runtime-evidence-root',(Join-Path $runtime 'evidence'),'--database-contract-mode','versioned-forward-migration','--database-schema-version','6')
+          Run-Checked @('-B','tools/build_release_manifest_v2.py','build','--repo',$repo,'--output-root',$target,'--runtime-root',(Join-Path $runtime 'runtime'),'--runtime-evidence-root',(Join-Path $runtime 'evidence'),'--database-contract-mode','same-versioned-schema-no-migration','--database-schema-version','4')
           $compiler = Get-Content installer/windows/native-entry-build-policy.json -Raw | ConvertFrom-Json
           $compilerPackage = Join-Path $root $compiler.compiler_package
           Get-Pinned $compiler.compiler_package_url $compilerPackage $compiler.compiler_package_sha256
@@ -120,7 +120,7 @@ jobs:
           '@ | Set-Content -LiteralPath $script -Encoding utf8
             Run-Checked @('-B',$script,'--source-build',$source,'--source-native-entry',$sourceNative,'--target-build',$target,'--target-native-entry',$native,'--target-setup',(Join-Path $setup $record.unsigned_setup_filename),'--evidence-root',(Join-Path $root 'smoke'),'--scenarios','in-place')
           $db=Join-Path $root 'smoke/in-place/install/data/enterprise.db'
-            Run-Checked @('-B','-c','import sqlite3,sys; from pathlib import Path; db=sqlite3.connect(Path(sys.argv[1]).as_uri()+"?mode=ro",uri=True); assert db.execute("PRAGMA quick_check").fetchone()==("ok",); assert db.execute("SELECT schema_version FROM enterprise_schema_state").fetchone()==(6,); assert db.execute("SELECT COUNT(*) FROM users WHERE username = ?",("c6-owned-fixture-admin",)).fetchone()==(1,); assert db.execute("SELECT COUNT(*) FROM user_canvas_map WHERE canvas_id = ?",("update-drill",)).fetchone()==(1,); print("Verified migrated Schema 6, preserved owner and canvas, and healthy SQLite")',$db)
+            Run-Checked @('-B','-c','import sqlite3,sys; from pathlib import Path; db=sqlite3.connect(Path(sys.argv[1]).as_uri()+"?mode=ro",uri=True); assert db.execute("PRAGMA quick_check").fetchone()==("ok",); assert db.execute("SELECT schema_version FROM enterprise_schema_state").fetchone()==(4,); assert db.execute("SELECT COUNT(*) FROM users WHERE username = ?",("c6-owned-fixture-admin",)).fetchone()==(1,); assert db.execute("SELECT COUNT(*) FROM user_canvas_map WHERE canvas_id = ?",("update-drill",)).fetchone()==(1,); print("Verified unchanged Schema 4, preserved owner and canvas, and healthy SQLite")',$db)
           } finally {
             $smoke=Join-Path $root 'smoke'
             Get-ChildItem -LiteralPath $smoke -Recurse -Filter 'start-*.json' -File -ErrorAction SilentlyContinue | ForEach-Object { Write-Output ('Native start receipt: ' + $_.Name); Get-Content -LiteralPath $_.FullName }
@@ -130,7 +130,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: 11.3-to-2026.12.1-offline-upgrade-evidence
+          name: 11.3-schema4-registry-staging-evidence
           path: |
             ${{ runner.temp }}/ICE-dec-upgrade/smoke/summary.json
             ${{ runner.temp }}/ICE-dec-upgrade/smoke/*/start-*.json
