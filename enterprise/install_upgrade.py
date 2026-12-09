@@ -601,6 +601,21 @@ def _valid_file(value):
             and type(value["sha256"]) is str and files.SHA.fullmatch(value["sha256"]))
 
 
+def _valid_database_preparation(proof, identity):
+    if (type(proof) is not dict or set(proof) - {"checkpointed_sha256"} != {"database", "sidecars"}
+            or not _valid_file(proof["database"]) or proof["database"]["identity"] != identity):
+        return False
+    sidecars = proof["sidecars"]
+    if (type(sidecars) is not dict or set(sidecars) != {"-wal", "-shm"}
+            or not all(_valid_file(token) for token in sidecars.values())
+            or sidecars["-shm"]["size_bytes"] != 32768):
+        return False
+    if "checkpointed_sha256" not in proof:
+        return sidecars["-wal"]["size_bytes"] == 0
+    digest = proof["checkpointed_sha256"]
+    return sidecars["-wal"]["size_bytes"] > 32 and isinstance(digest, str) and bool(files.SHA.fullmatch(digest))
+
+
 def _load(install_root, local_app_data_base, assets):
     root = files._safe(Path(install_root))
     active, _ = _read(root / "state" / ACTIVE_NAME)
@@ -632,13 +647,7 @@ def _load(install_root, local_app_data_base, assets):
         _fail()
     if "database_preparation" in plan:
         proof = plan["database_preparation"]
-        if (plan["retained_source"] or type(proof) is not dict or set(proof) != {"database", "sidecars"}
-                or not _valid_file(proof["database"]) or proof["database"]["identity"] != plan["database_identity"]
-                or type(proof["sidecars"]) is not dict or set(proof["sidecars"]) != {"-wal", "-shm"}
-                or not any(proof["sidecars"].values())
-                or any(token is not None and (not _valid_file(token) or token["size_bytes"] != size)
-                       for suffix, size in (("-wal", 0), ("-shm", 32768))
-                       for token in (proof["sidecars"][suffix],))):
+        if plan["retained_source"] or not _valid_database_preparation(proof, plan["database_identity"]):
             _fail()
     for spec in plan["slots"].values():
         if (type(spec) is not dict or set(spec) != {"before", "candidate"}
