@@ -616,6 +616,196 @@ class RuntimeController:
             **({"adopted_state": adopted_state} if adopted_state is not None else {}),
         )
 
+    def _validate_dead_install_runtime(
+        self,
+        snapshot: dict[str, Any],
+        *,
+        allow_during_maintenance: bool = False,
+        allow_other_release_in_same_install: bool = False,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any] | None, Callable[[], bool]] | None:
+        """统一校验当前安装实例内的残留运行锁是否已完全死亡且端口空闲（纯只读判定）。
+
+        仅当同时满足以下全部条件时返回可安全收尾上下文，绝不误判运行中进程或外部端口占用：
+        1. `launch-context.json`、`runtime-supervisor.lock` 与 `runtime-state.json`（若存在）结构合法且互相绑定；
+        2. 记录的 `supervisor`／`upstream`／`gateway` 可执行文件均位于本 `INSTALL_ROOT/releases/<release_id>/python/python.exe`；
+        3. 若锁阶段为 `reserved`，须超过 `STARTUP_LOCK_GRACE_SECONDS` 宽限期，绝不抢占刚启动中的并发进程；
+        4. `owner`、`supervisor`、`upstream`、`gateway` 全部进程与子进程树均确认退出，且双端口完全空闲。
+        """
+        if not allow_other_release_in_same_install and self.config.runtime_mode != "portable-release":
+            return None
+        state = snapshot.get("runtime_state")
+        lock = snapshot.get("lock")
+        if state is not None and type(state) is not dict:
+            return None
+        if lock is None or type(lock) is not dict:
+            return None
+        lock_phase = lock.get("lock_phase")
+        if lock_phase == "reserved":
+            age = snapshot.get("lock_age_seconds")
+            if not isinstance(age, (int, float)) or age < STARTUP_LOCK_GRACE_SECONDS:
+                return None
+        elif lock_phase != "adopted":
+            return None
+        try:
+            context = read_launch_context(self.config.runtime_root / LAUNCH_CONTEXT_FILENAME)
+        except Exception:
+            return None
+        instance_id = context.instance_id
+        if lock.get("supervisor_instance_id") != instance_id:
+            return None
+        if not allow_other_release_in_same_install and context.release_id != self.config.release_id:
+            return None
+        release_root = self.config.app_root.parent
+        lock_app_root = release_root / context.release_id
+        expected_python = lock_app_root / "python" / "python.exe"
+        expected_executable = os.path.normcase(os.path.abspath(str(expected_python)))
+
+        owner = self.store.lock_owner_identity(lock)
+        if owner is None or owner.pid <= 0 or owner.created_at <= 0:
+            return None
+        supervisor = _supervisor_identity_from_state(lock)
+        if lock_phase == "adopted":
+            if supervisor is None or supervisor.pid <= 0 or supervisor.created_at <= 0 or owner.created_at > supervisor.created_at:
+                return None
+        state_is_current = type(state) is dict and state.get("supervisor_instance_id") == instance_id
+        if lock_phase == "adopted" and state_is_current and not same_process(supervisor, _supervisor_identity_from_state(state)):
+            return None
+
+        identities: list[ProcessIdentity] = [owner]
+        if supervisor is not None:
+            identities.append(supervisor)
+        previous_supervisor = None
+        role_identity_fields = ("pid", "process_created_at", "executable")
+        if state is not None:
+            if not state_is_current:
+                previous_supervisor = _supervisor_identity_from_state(state)
+                if (
+                    state.get("state") != "stopped"
+                    or previous_supervisor is None
+                    or previous_supervisor.pid <= 0
+                    or not 0 < previous_supervisor.created_at <= (supervisor or owner).created_at
+                    or any(state.get(key) is not None for key in (
+                        "active_control_request", "active_control_command", "active_control_request_id", "stop_phase",
+                    ))
+                    or any(
+                        type(state.get(role)) is not dict
+                        or any(state[role].get(field) is not None for field in role_identity_fields)
+                        for role in ("upstream", "gateway")
+                    )
+                ):
+                    return None
+            else:
+                for role in ("upstream", "gateway"):
+                    role_state = state.get(role)
+                    if type(role_state) is not dict or not all(field in role_state for field in role_identity_fields):
+                        return None
+                    if all(role_state[field] is None for field in role_identity_fields):
+                        continue
+                    identity = _identity_from_role(role_state)
+                    if identity is None or identity.pid <= 0 or identity.created_at < (supervisor or owner).created_at:
+                        return None
+                    identities.append(identity)
+
+        if any(os.path.normcase(os.path.abspath(item.executable)) != expected_executable for item in identities):
+            return None
+        expected_command = portable_supervisor_command_identity(
+            app_root=lock_app_root,
+            runtime_root=self.config.runtime_root,
+            instance_id=instance_id,
+            launch_context_identity=context.identity,
+            python_executable=str(expected_python),
+            upstream_port=self.config.upstream_port,
+            gateway_port=self.config.gateway_port,
+        )
+        expected = {
+            "supervisor_instance_id": instance_id,
+            "supervisor_command_identity": expected_command,
+            "portable_identity_schema": "env-1b1c-portable-runtime-identity-v2",
+            "runtime_mode": "portable-release",
+            "launch_context_identity": context.identity,
+            "release_id": context.release_id,
+            "release_manifest_sha256": context.release_manifest_sha256,
+            "release_payload_tree_sha256": context.release_payload_tree_sha256,
+            "runtime_manifest_sha256": context.runtime_manifest_sha256,
+            "enterprise_commit": context.enterprise_commit,
+            "enterprise_tree": context.enterprise_tree,
+            "startup_preflight_sha256": context.startup_preflight_sha256,
+        }
+        records_to_check = [lock] + ([state] if state_is_current else [])
+        if any(record.get(key) != value for record in records_to_check for key, value in expected.items()):
+            return None
+
+        def still_quiescent() -> bool:
+            state_root = self.config.app_root.parent.parent / "state"
+            if not allow_during_maintenance and (
+                maintenance_active(state_root) or os.path.lexists(state_root / "system-update-active.lock")
+            ):
+                return False
+            try:
+                if read_launch_context(self.config.runtime_root / LAUNCH_CONTEXT_FILENAME).identity != context.identity:
+                    return False
+            except (RuntimeError, OSError):
+                return False
+            saved_processes = tuple(item for item in (*identities, previous_supervisor) if item is not None)
+            if any(_current(item) for item in saved_processes):
+                return False
+            parents = windows_process_parents()
+            if parents is None:
+                return False
+            if not all(_saved_process_is_quiescent(item, parents) for item in saved_processes):
+                return False
+            return _ports_are_confirmed_clear(*_port_snapshots(self.config))
+
+        if not still_quiescent():
+            return None
+
+        adopted_state = None
+        if not state_is_current:
+            ref_proc = supervisor or owner
+            adopted_state = initial_state(
+                instance_id=instance_id,
+                supervisor=ref_proc,
+                mode="service-host",
+                runtime_mode="portable-release",
+                runtime_identity={key: expected[key] for key in PORTABLE_IDENTITY_FIELDS},
+                supervisor_command_identity=expected_command,
+            )
+        return lock, state, adopted_state, still_quiescent
+
+    def can_reconcile_dead_runtime(
+        self,
+        snapshot: dict[str, Any],
+        *,
+        allow_during_maintenance: bool = False,
+        allow_other_release_in_same_install: bool = True,
+    ) -> bool:
+        """只读判定当前实例目录中残留的运行锁是否已完全退出且可安全自愈（不写磁盘）。"""
+        return (
+            self._validate_dead_install_runtime(
+                snapshot,
+                allow_during_maintenance=allow_during_maintenance,
+                allow_other_release_in_same_install=allow_other_release_in_same_install,
+            )
+            is not None
+        )
+
+    def reconcile_superseded_dead_release_runtime(self, snapshot: dict[str, Any]) -> bool:
+        """安全收尾同一安装目录下旧版本异常退出遗留的死亡运行锁（绝不触碰存活进程或外部目录）。"""
+        validated = self._validate_dead_install_runtime(
+            snapshot,
+            allow_during_maintenance=False,
+            allow_other_release_in_same_install=True,
+        )
+        if validated is None:
+            return False
+        lock, state, adopted_state, still_quiescent = validated
+        return self.store.reconcile_reboot_stale_state(
+            expected_lock=lock,
+            expected_state=state,
+            still_quiescent=still_quiescent,
+            **({"adopted_state": adopted_state} if adopted_state is not None else {}),
+        )
+
     def _finish_failed_start(self, instance_id: str, *, timed_out: bool) -> bool:
         lock = self.store.read_lock()
         if self.config.runtime_mode == "portable-release":
@@ -923,6 +1113,12 @@ class RuntimeController:
 
     def _stop_is_fully_quiescent(self, snapshot: dict[str, Any]) -> bool:
         state = snapshot.get("runtime_state")
+        lock = snapshot.get("lock")
+        if self.config.runtime_mode == "portable-release" and (
+            (state is None and os.path.lexists(self.store.state_path))
+            or (lock is None and os.path.lexists(self.store.lock_path))
+        ):
+            return False
         if type(state) is dict and state.get("state") not in {"stopped", None}:
             return False
         upstream_listener, gateway_listener = _port_snapshots(self.config)
@@ -930,7 +1126,6 @@ class RuntimeController:
             return False
         if snapshot.get("supervisor_identity_current") or snapshot.get("owned_child_current"):
             return False
-        lock = snapshot.get("lock")
         if type(lock) is dict and lock.get("lock_phase") in {"reserved", "adopted"}:
             return False
         instance_id = state.get("supervisor_instance_id") if type(state) is dict else None

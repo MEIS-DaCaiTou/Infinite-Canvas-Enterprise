@@ -515,12 +515,13 @@ class RuntimeStateStore:
         if not self.control_root.exists():
             return
         cutoff = time.time() - max_age_seconds
-        for path in self.control_root.glob("*.json"):
-            try:
-                if path.stat().st_mtime < cutoff:
-                    path.unlink()
-            except OSError:
-                continue
+        for pattern in ("*.json", "child-stop-*.request", "child-stop-*.complete"):
+            for path in self.control_root.glob(pattern):
+                try:
+                    if path.stat().st_mtime < cutoff:
+                        path.unlink()
+                except OSError:
+                    continue
 
     def has_pending_control(
         self,

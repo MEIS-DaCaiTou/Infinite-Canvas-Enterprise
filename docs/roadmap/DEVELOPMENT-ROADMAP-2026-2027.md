@@ -1,6 +1,9 @@
 # Infinite Canvas Enterprise 开发路线图（2026–2027）
 
-更新时间：2026-12-08
+更新时间：2026-12-09
+
+**2026-12-09 安装运行锁按目录隔离、统一死亡锁自愈与单安装包 `11.3 → Schema v6` 直升根治修复（分支 `fix/install-runtime-isolation-and-single-step-upgrade`，已提交 Draft PR 待 Codex 审查打包与替换发布包）。**
+- 针对实机升级暴露的跨目录共享运行锁互卡、死亡锁判定割裂与两跳预置安装包过重三项结构性问题，在 Python／C#／PowerShell 三端统一实现按 `INSTALL_ROOT` 哈希隔离运行态目录（`%LOCALAPPDATA%\InfiniteCanvasEnterprise\instances\<hash16>\runtime`）并向下兼容旧版回滚与活进程停机；统一 `start`/`stop`/`restart` 与 `install_repair._runtime_quiescent` 的死亡锁只读核验与自愈、清理过期 `child-stop` 文件并补齐中文故障提示；允许离线单安装包在严格校验源注册表前缀与摘要后直接将 `11.3 (Schema v4)` 连续迁移至 `Schema v6`（免去 `2026.12.1` 预置跳板），同时保持在线更新默认约束与失败回滚能力不变。本机固定 CPython `3.14.6` 共 **53 模块 1,385 项通过（38 跳过，0 失败）**，不改变既有营销业务演进顺序。详见[集成修复记录](../ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#install-runtime-isolation-direct-upgrade-20261209)。
 
 **2026-12-08 PR #219／#220 已合入 `main`（`47132bd`），Schema v6 第二阶段（跨环境流式 ZIP64 导出、16 MiB 分片导入与恢复状态机）完成分支实现与 Draft PR 交付（状态：部分可用，待 Codex 复核与发行验收）。**
 - **WS-v5 与 MEDIA-CAS-v6 Phase 1（已合入 `main`；正式安装包与真实脱敏 `11.3` 副本升级待发行验收，维持「部分可用」）**：PR #219（`567e0ed`）与 PR #220（`47132bd`）已按依赖顺序并经 CI 全绿合入 `main`，不改变原有营销功能优先级。

@@ -118,6 +118,31 @@ class PortableRootInputs:
     install_root: Path
     local_app_data_base: Path
     expected_manifest_sha256: str | None = None
+    use_legacy_shared_runtime: bool = False
+
+
+def portable_runtime_instance_key(install_root: Path | str) -> str:
+    """根据规范化后的安装根目录派生 16 位十六进制运行态隔离键（零 I/O，与原生 EXE／PowerShell 同源）。"""
+    normalised = str(_normalise(install_root, "INSTALL_ROOT")).replace("/", "\\")
+    if len(normalised) > 3:
+        normalised = normalised.rstrip("\\")
+    # Windows uses simple invariant lowercase. Python's string mapping can
+    # expand dotted I and change Greek sigma according to its context.
+    invariant = "".join(lower if len(lower := char.lower()) == 1 else char for char in normalised)
+    return hashlib.sha256(invariant.encode("utf-8")).hexdigest()[:16]
+
+
+def portable_runtime_root(
+    install_root: Path | str,
+    local_app_data_base: Path | str,
+    *,
+    use_legacy_shared_runtime: bool = False,
+) -> Path:
+    """返回指定安装目录对应的隔离运行态目录；仅在回滚启动旧版源码时按需兼容历史共享路径。"""
+    local = _normalise(local_app_data_base, "LOCALAPPDATA")
+    if use_legacy_shared_runtime:
+        return local / "InfiniteCanvasEnterprise" / "runtime"
+    return local / "InfiniteCanvasEnterprise" / "instances" / portable_runtime_instance_key(install_root) / "runtime"
 
 
 @dataclass(frozen=True)
@@ -203,7 +228,7 @@ def derive_development_path_roots(code_root: Path | str | None = None) -> PathRo
         CONFIG_ROOT=app_root, DATA_ROOT=app_root / "data", UPLOAD_ROOT=app_root,
         LOG_ROOT=app_root / "logs", BACKUP_ROOT=app_root / "ops_backups",
         STATE_ROOT=app_root / "state", STAGING_ROOT=app_root / "ops_artifacts",
-        RUNTIME_ROOT=local / "InfiniteCanvasEnterprise" / "runtime",
+        RUNTIME_ROOT=local / "InfiniteCanvasEnterprise" / "dev" / portable_runtime_instance_key(app_root) / "runtime",
         CACHE_ROOT=app_root / "data", TEMP_ROOT=Path(tempfile_root()),
         PYTHON_RUNTIME=app_root / "python", profile=DEVELOPMENT_PROFILE,
         legacy_app_relative_layout=True,
@@ -244,7 +269,11 @@ def derive_portable_root_layout(inputs: PortableRootInputs) -> PortableRootLayou
         BACKUP_ROOT=install / "backups",
         STATE_ROOT=install / "state",
         STAGING_ROOT=install / "staging",
-        RUNTIME_ROOT=local / "InfiniteCanvasEnterprise" / "runtime",
+        RUNTIME_ROOT=portable_runtime_root(
+            install,
+            local,
+            use_legacy_shared_runtime=inputs.use_legacy_shared_runtime,
+        ),
         CACHE_ROOT=local / "Infinite-Canvas-Enterprise" / "cache",
         TEMP_ROOT=local / "Infinite-Canvas-Enterprise" / "temp",
         expected_manifest_sha256=inputs.expected_manifest_sha256,

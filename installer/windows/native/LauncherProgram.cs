@@ -108,13 +108,30 @@ namespace InfiniteCanvas.Native {
                 lastResult = result;
                 int exit = Convert.ToInt32(result["worker_exit_code"]);
                 state.Text = exit == 0 ? "操作完成。" + (result.ContainsKey("state") ? "服务状态：" + result["state"] : "") + " 关闭本窗口不停止服务。" :
-                    "操作未完成。" + (result.ContainsKey("code") ? "错误代码：" + result["code"] + "。" : "") + "请导出故障诊断 ZIP。";
+                    FormatFailureMessage(result);
                 if (exit == 0 && command == "status" && result.ContainsKey("inspection_source"))
                     state.Text = "已识别当前服务实例。服务状态为 " + result["state"] + "。程序完整性在启动和重启时校验。";
                 string url = Core.BrowserUrl(result);
                 if (exit == 0 && command == "start" && url != null) Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
             } catch (Exception exc) { lastResult = new Dictionary<string, object> { { "result", "blocked" }, { "code", Core.Code(exc) } }; state.Text = "操作被安全阻止：" + Core.Code(exc); }
             finally { busy = false; buttons.Enabled = true; }
+        }
+        private static string FormatFailureMessage(Dictionary<string, object> result) {
+            string code = result.ContainsKey("code") && result["code"] != null ? Convert.ToString(result["code"]) : "";
+            string disposition = result.ContainsKey("start_disposition") && result["start_disposition"] != null
+                ? Convert.ToString(result["start_disposition"]) : "";
+            string hint = "";
+            if (code == "PORTABLE_RUNTIME_OWNERSHIP_UNTRUSTED") {
+                if (disposition == "foreign_port_occupant" || disposition == "unresolved_port_occupant")
+                    hint = "检测到服务端口正被其他程序或另一处运行中的实例占用，请先停止旧实例或调整端口配置后重试。";
+                else if (disposition == "upstream_only" || disposition == "gateway_only" || disposition == "owned_orphan_process")
+                    hint = "检测到服务处于半启动或孤儿进程状态，请先点击“停止”或重启主机后再试。";
+                else
+                    hint = "运行态身份校验未通过，请先点击“查看状态”或停止当前运行实例后再试。";
+            } else if (code == "PORTABLE_RELEASE_MISMATCH") {
+                hint = "当前运行中的版本与本目录激活版本不一致，请先点击“停止”后再启动。";
+            }
+            return "操作未完成。" + (hint.Length > 0 ? hint : "") + (code.Length > 0 ? "错误代码：" + code + "。" : "") + "必要时可导出故障诊断 ZIP。";
         }
     }
 }

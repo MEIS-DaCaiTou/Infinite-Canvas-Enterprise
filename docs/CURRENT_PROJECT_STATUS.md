@@ -2,6 +2,26 @@
 
 更新时间：2026-12-09
 
+## 2026-12-09 安装运行锁按目录隔离、统一死亡锁自愈与单安装包 11.3 直升 Schema v6 根治修复（Draft PR 待 Codex 审查打包与替换发布包）
+
+针对测试主机实测 `11.3 → 12.1 → 12.2` 升级链路暴露的 `PORTABLE_RUNTIME_OWNERSHIP_UNTRUSTED` 启动阻断及多版本演进反复卡锁问题，基于 `main`（`eaeff66`，`VERSION = 2026.12.2`）切出独立修复分支 **`fix/install-runtime-isolation-and-single-step-upgrade`**，完成三项根治性架构修复、本机 CPython `3.14.6` 全量关联回归（**53 模块 1,385 通过 / 38 跳过 / 0 失败**）与脏机／单包直升专项回归，并提交 Draft PR 交由 Codex 审查、重新打包、跑通全版本脏机验收并替换存在缺陷的发布包。本轮未合并 `main`、未改动 `VERSION`（仍为 `2026.12.2`）、未直接发布正式版、未操作生产数据、0 付费模型调用。
+
+1. **按安装目录隔离运行态目录（消除多安装副本互卡）**：
+   - 在 Python（`enterprise/paths.py`、`enterprise/release/windows_runtime_build.py`）、C# 原生入口（`installer/windows/native/NativeCore.cs`）与 PowerShell 预检脚本（`enterprise/runtime/fixed_python_preflight.ps1`）统一按规范化 `INSTALL_ROOT` 的 SHA-256 前 16 位派生隔离实例目录：`%LOCALAPPDATA%\InfiniteCanvasEnterprise\instances\<hash16>\runtime`（开发模式为 `dev/<hash16>/runtime`），彻底消除同一 Windows 账户下多个安装目录／测试备份副本共用一套运行锁导致的互相阻断；
+   - 保持对历史版本（`11.3`/`12.1`/`12.2`）的向下兼容：`launcher.py portable rollback-start` 回滚至未包含实例隔离代码的旧版时自动切回旧共享运行目录（`use_legacy_shared_runtime=True`），`NativeCore.cs` 与 `fixed_python_preflight.ps1` 先查隔离目录、再仅针对仍在运行的旧版活进程回落查旧共享目录，避免误读历史死亡锁。
+2. **统一启动／停机／升级的死亡锁自愈与可操作错误提示**：
+   - 在 `enterprise/runtime/control.py` 新增只读判定 `can_reconcile_dead_runtime` 与同安装目录旧版本死亡锁安全收尾 `reconcile_superseded_dead_release_runtime`，统一服务 `portable.py`（`start`/`stop`/`restart` 均支持核实收尾同安装目录已退出进程树且双端口空闲的死亡锁，`stop` 返回幂等 `already_stopped`）与 `enterprise/install_repair.py`（`_runtime_quiescent` 放行已证实死亡锁，避免升级与修复误报 `INSTALL_PROGRAM_RUNTIME_BUSY`），同时对存活进程、损坏锁、未过宽限期预占锁及外部端口占用继续严格 Fail-Closed；
+   - 扩展 `enterprise/runtime/state.py` 的 `purge_control()` 清理过期 `child-stop-*.request|complete` 残留文件并在 `start` 时触发清理；同步修正 `fixed_python_preflight.ps1` 中误写只读自动变量 `$host` 的潜在故障；
+   - 在 `portable.py` 与 `LauncherProgram.cs`（`FormatFailureMessage`）补齐安全无路径 `start_disposition` 透传与清晰中文指引，并在 `NativeCore.cs` 诊断导出纳入 `runtime_instance_key`、`start_disposition` 与 `legacy_shared_lock_present`。
+3. **取消两跳预置安装包，实现单安装包直接将 `11.3 (Schema v4)` 升级至 `Schema v6`**：
+   - 在 `enterprise/ops/update/mvp.py`（`_database_update_plan`、`prepare_from_artifacts`、`execute_update_job`）新增显式受控参数 `allow_direct_registry_prefix: bool = False`，并在离线安装器 `enterprise/install_upgrade.py`（`_eligible`、`upgrade_retained`）校验源版本注册表确为目标注册表的严格前缀且 `migration_registry_sha256` 逐字节一致后显式启用；
+   - 用户只需运行单一目标版本 `Setup.exe` 即可直接从 `11.3 (Schema v4)`（或 `v5`）完成数据库备份、连续版本化迁移至 `Schema v6`、健康校验与失败字节级回滚（不再要求先装 `2026.12.1` 预置包再装 `2026.12.2`）；默认在线更新路径保持 `allow_direct_registry_prefix=False` 严格不变，篡改前缀注册表摘要仍严格阻断。
+4. **验证结果（固定 CPython `3.14.6`）**：
+   - 新增 `enterprise/tests/test_install_runtime_isolation_and_direct_upgrade.py`（7/7 通过，覆盖中文路径跨语言 Python/PowerShell 哈希一致性、旧共享目录 19 天死亡锁零阻断、`purge_control` 清理、同目录死亡锁在 `stop`/`_runtime_quiescent` 统一自愈及损坏锁／新鲜锁／端口占用强阻断、回滚旧版兼容、以及单安装包 `11.3 (v4) → Schema v6` 直升与失败回滚）；
+   - 完整 53 个安装／运行时／升级／序列／原生构建策略／v5／v6／安全／写审计与文档契约模块共 **1,385 项通过、38 项跳过、0 失败**（含 `test_env_1b1a_static_build.py` 应用写审计与 `test_native_entry_build.py` C# LF 契约）；`tools/check_development_runtime.py` 通过；`tools/check_docs.py` 0 错误。正式编译 `InfiniteCanvas.exe`、Inno Setup 打包、真实脏机全版本（`11.1/11.2/11.3 → 新单包` 及回滚）实机验收与替换 GitHub Release 交由 Codex 执行。
+
+详见[集成修复记录](ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#install-runtime-isolation-direct-upgrade-20261209)。本地开发：`fix/install-runtime-isolation-and-single-step-upgrade`（代码与本机验证完成，待 Codex 审查打包）；GitHub：Draft PR 待审；正式版：待 Codex 审查与全版本验收后统一替换；生产：本轮未操作。
+
 ## 2026-12-09 PR #221 第二阶段复核
 
 第二阶段仍记为**部分可用**。本轮补齐导出读取校验和断连释放、站内素材实时授权及撤下回收、并发写入的磁盘预留、历史包引用重写、最终落盘后的恢复和取消收尾。编辑器追加大工作流后走原画布同步和冲突保护。源码检查及发行验收范围见[集成记录](ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#pr221-review-20261209)。

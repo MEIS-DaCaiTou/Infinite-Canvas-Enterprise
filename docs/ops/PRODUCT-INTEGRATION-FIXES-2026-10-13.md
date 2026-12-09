@@ -1,5 +1,35 @@
 # 产品集成修复：供应商图像适配、个人模型与企业入口
 
+<a id="install-runtime-isolation-direct-upgrade-20261209"></a>
+## 2026-12-09 安装运行锁按目录隔离、统一死亡锁自愈与单安装包 11.3 直升 Schema v6 根治修复
+
+**状态：代码与本机 CPython `3.14.6` 全量关联验证已完成（分支 `fix/install-runtime-isolation-and-single-step-upgrade`，基线 `main` @ `eaeff66`），以 Draft PR 交付 Codex 复核、编译打包、执行全版本脏机验收并替换有问题的发布包。** 本轮未合并 `main`、未提升 `VERSION`（保持 `2026.12.2`）、未直接发布正式版、未触碰生产数据、0 付费模型调用。
+
+### 一、现场故障根因与结构性缺陷
+
+1. **同一 Windows 账户下多安装目录共用全局运行锁**：`11.3` 及 `2026.12.1/12.2` 的所有安装目录均把运行态写入共享路径 `%LOCALAPPDATA%\InfiniteCanvasEnterprise\runtime`，而运行校验严格绑定单一 `INSTALL_ROOT` 与 `release_id`。测试机留存 19 天前的旧目录运行锁，直接导致新装 `11.3` 首次启动即报 `PORTABLE_RUNTIME_OWNERSHIP_UNTRUSTED`，并使历史目录彼此阻断。
+2. **启动、停机与升级的死亡锁判定割裂**：`start` 仅收尾同版本重启遗留锁，`stop`/`restart` 缺少统一死亡锁自愈，`install_repair._runtime_quiescent` 只要见锁即报 `INSTALL_PROGRAM_RUNTIME_BUSY`；同时 `purge_control()` 未清理历史 `child-stop-*.request|complete`，且 `LauncherProgram.cs` 对错误码未呈现可操作中文指引。
+3. **两跳预置安装包放大状态机复杂度**：`install_upgrade._eligible` 与 `mvp._database_update_plan` 强制要求离线安装器先经过一次同 Schema 预置版本（`2026.12.1`）登记注册表、完成 Windows 登记并停机，再跑第二份安装包（`2026.12.2`）迁移至 `Schema v6`，成倍增加现场操作与中间态中断面。
+
+### 二、三项根治性修复范围
+
+1. **按安装目录隔离 `RUNTIME_ROOT`（跨 Python / C# / PowerShell 逐字节一致）**：
+   - `enterprise/paths.py` 新增 `portable_runtime_instance_key(install_root)` 与 `portable_runtime_root(install_root, local_base, use_legacy_shared_runtime=False)`，统一按规范化小写 `INSTALL_ROOT` 的 SHA-256 前 16 位派生 `%LOCALAPPDATA%\InfiniteCanvasEnterprise\instances\<hash16>\runtime`（开发模式为 `dev/<hash16>/runtime`），同步更新 `enterprise/release/windows_runtime_build.py`、`installer/windows/native/NativeCore.cs`（`Core.PortableRuntimeInstanceKey` / `Core.PortableRuntimeRelative` / `RuntimeMailbox.Observe` / `NativeDiagnostics.Collect`）与 `enterprise/runtime/fixed_python_preflight.ps1`（`Get-PortableRuntimeRoots`，并顺手修复原脚本中误赋值给只读自动变量 `$host` 的隐藏缺陷）；
+   - `enterprise/runtime/launcher.py` 在 `rollback-start` 传递 `rollback=True`，`enterprise/runtime/portable.py` 通过 `_app_uses_legacy_shared_runtime` 在回滚至无隔离代码的旧版（如 `11.3`/`12.1`/`12.2`）时自动兼容旧共享目录，确保跨版本回滚不断链。
+2. **统一死亡锁自愈、控制文件清理与中文故障提示**：
+   - `enterprise/runtime/control.py` 新增 `_validate_dead_install_runtime`、`can_reconcile_dead_runtime`（纯只读）与 `reconcile_superseded_dead_release_runtime`，在严格核验 `launch-context.json`／锁／状态一致、全部已记录进程及子进程树退出、双端口完全空闲及预占锁超过宽限期后，允许安全收尾同安装目录死亡锁；
+   - `enterprise/runtime/portable.py` 在 `start`/`stop`/`restart` 统一执行死亡锁自愈（`stop` 幂等返回 `already_stopped`）、在 `start` 时触发 `purge_control()` 清理过期 `child-stop-*.request|complete`（`enterprise/runtime/state.py`），并在 `PORTABLE_RUNTIME_OWNERSHIP_UNTRUSTED` 时透传安全无路径 `start_disposition`；
+   - `enterprise/install_repair.py` 的 `_runtime_quiescent` 复用 `can_reconcile_dead_runtime` 放行已证实死亡锁，对损坏锁、新鲜预占锁、存活进程与外部端口占用保持强阻断；`installer/windows/native/LauncherProgram.cs` 新增 `FormatFailureMessage` 输出可操作中文提示，`NativeCore.cs` 诊断导出纳入 `runtime_instance_key`、`start_disposition` 与 `legacy_shared_lock_present`。
+3. **离线安装器单包直接前向迁移（消除 `12.1` 预置跳板）**：
+   - `enterprise/ops/update/mvp.py` 为 `_database_update_plan`、`UpdateMvpService.prepare_from_artifacts` 与 `execute_update_job` 增加显式受控参数 `allow_direct_registry_prefix: bool = False`（默认在线更新路径维持严格不变）；
+   - `enterprise/install_upgrade.py` 在 `_eligible` 移除 `INSTALL_UPGRADE_REGISTRY_STAGING_REQUIRED` 阻断，改为校验源版本注册表为目标注册表严格前缀且 `migration_registry_sha256(prefix)` 精确一致，并在 `upgrade_retained` 显式启用 `allow_direct_registry_prefix=True`，使单一 `Setup.exe` 可直接将 `11.3 (Schema v4)` 备份并连续迁移至 `Schema v6`、失败时自动字节级回滚至 `v4`。
+
+### 三、本机验证证据（固定 CPython `3.14.6`）
+
+- **新增专项回归** `enterprise/tests/test_install_runtime_isolation_and_direct_upgrade.py`：**7/7 通过**（含中文路径 Python/PowerShell 哈希一致性、旧共享目录 19 天死亡锁零阻断、`purge_control` 清理、同目录旧版死亡锁统一自愈及损坏锁／新鲜锁／端口占用强阻断、旧版回滚路径探测、以及单安装包 `11.3 (v4) → Schema v6` 直升、健康失败回滚与在线更新严格性保持）。
+- **全量关联回归（53 个模块）**：安装、运行时、升级、升级序列（短临时目录 `15/15` 通过）、原生构建策略（含 C# 源码 LF 换行契约）、三层空间 v5、媒体 CAS v6（第一／二阶段）、浏览器边界与文档契约合计 **1,385 项通过、38 项跳过、0 失败**；`test_env_1b1a_static_build.py` 应用写审计全绿（0 未登记写入、0 清单漂移）；`tools/check_development_runtime.py` 返回 `OK`；`tools/check_docs.py` 返回 `ok: true`（0 错误）。
+- **待 Codex 发行验收项**：远端 CI（含 `native-entry-checks.yml` 编译 `NativeCore.cs` + `LauncherProgram.cs`）、重新构建正式单安装包（替换现有两跳包）、并在带历史安装与残留锁的脏机上完整实测 `11.1/11.2/11.3 → 新单包` 安装、启动、重启、升级、中断恢复与回滚。
+
 <a id="pr221-review-20261209"></a>
 ## 2026-12-09 PR #221 第二阶段独立复核
 

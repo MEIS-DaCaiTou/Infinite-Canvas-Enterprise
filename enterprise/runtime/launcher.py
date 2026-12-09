@@ -118,7 +118,12 @@ def main(argv: list[str] | None = None) -> int:
         if rollback:
             # The source supervisor keeps its own readiness budget per role.
             # Allow its gateway time to start after a slow upstream cold start.
-            payload, exit_code = execute_portable_command(app_root=app_root, command="start", start_wait_seconds=120)
+            payload, exit_code = execute_portable_command(
+                app_root=app_root,
+                command="start",
+                start_wait_seconds=120,
+                rollback=True,
+            )
         else:
             payload, exit_code = execute_portable_command(app_root=app_root, command=arguments[1])
     except BaseException as exc:
