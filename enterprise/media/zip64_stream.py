@@ -24,6 +24,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
+from starlette.responses import StreamingResponse
+from starlette.types import Receive, Scope, Send
+
 from enterprise.media.paths import (
     has_unsafe_media_path_segment,
     is_forbidden_blob_url,
@@ -187,6 +190,37 @@ def _comfy_file_dict_to_url(obj: Mapping[str, Any]) -> str:
     return f"/assets/{media_type}/{filename}"
 
 
+def replace_archive_media_references(value: Any, mapping: Mapping[str, str]) -> Any:
+    """重写资源 URL 及 Comfy 文件元组，保持两种归档导入入口使用相同规则。"""
+    if isinstance(value, dict):
+        rewritten = {k: replace_archive_media_references(v, mapping) for k, v in value.items()}
+        source_url = _comfy_file_dict_to_url(value)
+        normalized = normalize_media_logical_url(source_url) if source_url else ""
+        replacement = mapping.get(source_url) or (mapping.get(normalized) if normalized else None)
+        if replacement:
+            target_url = normalize_media_logical_url(replacement)
+            for prefix, media_type in (("/assets/input/", "input"), ("/assets/output/", "output"), ("/output/", "output")):
+                if target_url.startswith(prefix):
+                    relative = target_url[len(prefix):]
+                    subfolder, _, filename = relative.rpartition("/")
+                    rewritten["filename"] = filename
+                    rewritten["subfolder"] = subfolder
+                    for type_key in ("type", "file_type"):
+                        if type_key in value:
+                            rewritten[type_key] = media_type
+                    break
+        return rewritten
+    if isinstance(value, list):
+        return [replace_archive_media_references(item, mapping) for item in value]
+    if isinstance(value, str):
+        direct = mapping.get(value)
+        if direct is not None:
+            return direct
+        normalized = normalize_media_logical_url(value)
+        return mapping.get(normalized, value) if normalized else value
+    return value
+
+
 def _is_public_static_asset_url(normalized_url: str) -> bool:
     return normalized_url.startswith("/assets/images/")
 
@@ -216,7 +250,13 @@ def collect_archive_media_urls(
                 order.append(key)
             return
         norm = normalize_media_logical_url(raw_val)
-        if not norm or _is_public_static_asset_url(norm):
+        if not norm:
+            key = f"__invalid__:{raw_val}"
+            if key not in by_key:
+                by_key[key] = CollectedResourceRef(raw_val, [raw_val], node_id, field_path, "invalid_url")
+                order.append(key)
+            return
+        if _is_public_static_asset_url(norm):
             return
         if norm not in by_key:
             by_key[norm] = CollectedResourceRef(
@@ -287,6 +327,7 @@ def preflight_export_resources(
     missing: list[dict[str, Any]] = []
     sha_to_archive: dict[str, str] = {}
     path_sha_cache: dict[Path, tuple[str, int]] = {}
+    readable_cas: set[Path] = set()
 
     for ref in refs:
         if ref.invalid_reason:
@@ -336,6 +377,10 @@ def preflight_export_resources(
 
         try:
             actual_size = resolved.physical_path.stat().st_size
+            if resolved.source == "cas" and resolved.physical_path not in readable_cas:
+                with resolved.physical_path.open("rb") as source:
+                    source.read(1)
+                readable_cas.add(resolved.physical_path)
         except OSError:
             missing.append(
                 {
@@ -644,6 +689,24 @@ class PreparedArchiveExport:
 
     def iter_bytes(self) -> Iterator[bytes]:
         return iter_zip64_stream(self.entries)
+
+
+class ArchiveStreamingResponse(StreamingResponse):
+    """在完成、取消或客户端断开时显式关闭 ZIP 源迭代器。"""
+
+    def __init__(self, content: Iterator[bytes], **kwargs: Any) -> None:
+        self._archive_iterator = content
+        super().__init__(content, **kwargs)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            # Starlette 的线程池适配器不负责关闭同步迭代器；close 不含资源读取，
+            # 可在取消作用域中同步执行，确保源文件句柄立即退出 with 块。
+            close = getattr(self._archive_iterator, "close", None)
+            if close is not None:
+                close()
 
 
 def prepare_portable_canvas_archive(

@@ -60,6 +60,124 @@ from enterprise.migrations.versioned import initialize_current_schema_in_transac
 from enterprise.paths import derive_development_path_roots
 from enterprise.policies import workspace_scope as ws_scope
 
+
+@pytest.mark.parametrize("archive_format", ["json", "zip"])
+@pytest.mark.parametrize("target_scope", ["personal", "department"])
+def test_import_checks_current_read_access_for_unbundled_media(env_v6_p2, archive_format, target_scope):
+    env = env_v6_p2
+    users, roots = env["users"], env["roots"]
+    private = ingest_media_bytes(
+        _make_png(12, 12, (30, 90, 140)), logical_url="/assets/input/member_b_reference.png",
+        ext=".png", media_kind="image", owner_user_id="u_b", upload_root=roots.UPLOAD_ROOT,
+    ).logical_url
+    assert not interceptors.can_access_resource(users["a"], private)
+    document = {"title": "站内引用校验", "kind": "smart", "nodes": [{"id": "ref", "url": private}]}
+    payload = json.dumps(document).encode()
+    if archive_format == "zip":
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr("canvas.json", payload)
+        payload = archive.getvalue()
+    session = _upload_bytes_via_chunks(
+        users["a"], payload, filename=f"reference.{archive_format}",
+        target_scope=target_scope, target_department_id="dept_design" if target_scope == "department" else "",
+    )
+    before = set((roots.DATA_ROOT / "canvases").iterdir())
+    with pytest.raises(ArchiveImportError):
+        commit_import_session(users["a"], session_id=session["session_id"], wait_seconds=5)
+    assert get_import_session(users["a"], session_id=session["session_id"])["status"] == "failed"
+    assert set((roots.DATA_ROOT / "canvases").iterdir()) == before
+    assert not interceptors.can_access_resource(users["a"], private)
+
+
+def test_finalizing_io_failure_keeps_published_canvas_recoverable(env_v6_p2):
+    users, roots = env_v6_p2["users"], env_v6_p2["roots"]
+    payload = json.dumps({"title": "收尾重试", "nodes": [], "connections": []}).encode()
+    session = _upload_bytes_via_chunks(users["a"], payload, filename="recover.json")
+
+    def fail_after_write(*_):
+        raise OSError("temporary finalize failure")
+
+    try:
+        commit_import_session(users["a"], session_id=session["session_id"], wait_seconds=5,
+                              test_hooks={"on_after_canvas_write_before_complete": fail_after_write})
+    except ArchiveImportError:
+        pass
+    state = get_import_session(users["a"], session_id=session["session_id"])
+    assert state["status"] == "finalizing"
+    with pytest.raises(ArchiveImportError) as cancellation:
+        cancel_import_session(users["a"], session_id=session["session_id"])
+    assert cancellation.value.status_code == 409
+    assert recover_archive_import_sessions_on_startup()["finalized_completed"] == 1
+    done = get_import_session(users["a"], session_id=session["session_id"])
+    assert done["status"] == "completed"
+    assert interceptors.can_access_canvas(users["a"], done["result_canvas_id"])
+    assert len(list((roots.DATA_ROOT / "canvases").glob("canvas_imp_*.json"))) == 1
+
+
+def test_append_workflow_only_grants_new_public_media(env_v6_p2):
+    users, roots = env_v6_p2["users"], env_v6_p2["roots"]
+    image = ingest_media_bytes(
+        _make_png(12, 12, (80, 120, 160)), logical_url="/assets/input/shared_append_reference.png",
+        ext=".png", media_kind="image", owner_user_id="u_sys", upload_root=roots.UPLOAD_ROOT,
+    ).logical_url
+    _seed_canvas(roots, "append_public", "u_sys", {"nodes": [{"id": "original", "url": image}]}, scope="company")
+    ws_scope.sync_resource_scope_diff([], [image], scope="company")
+    assert ws_scope.resource_public_ref_count(image) == 1
+    payload = json.dumps({"nodes": [{"id": "another", "url": image}], "connections": []}).encode()
+    session = _upload_bytes_via_chunks(users["sys"], payload, filename="append.json",
+                                      mode="append_workflow", target_canvas_id="append_public")
+    code, done = commit_import_session(users["sys"], session_id=session["session_id"], wait_seconds=5)
+    assert code == 200 and done["status"] == "completed"
+    assert ws_scope.resource_public_ref_count(image) == 1
+
+
+def test_site_reference_access_tracks_current_workflow_scope(env_v6_p2):
+    users, roots = env_v6_p2["users"], env_v6_p2["roots"]
+    image = ingest_media_bytes(
+        b"workflow-reference", logical_url="/assets/input/workflow_reference.png",
+        ext=".png", media_kind="image", owner_user_id="u_a", upload_root=roots.UPLOAD_ROOT,
+    ).logical_url
+    ws_scope.set_asset_scope("item", "workflow_item", scope="department", department_id="dept_design", contributor_user_id="u_a")
+    asset_library = roots.DATA_ROOT / "asset_library.json"
+    item = {"id": "workflow_item", "export_mode": "in_site_reference", "referenced_urls": [image]}
+    document = {"libraries": [{"id": "team", "categories": [{"id": "workflows", "items": [item]}]}]}
+    asset_library.write_text(json.dumps(document), encoding="utf-8")
+    assert interceptors.can_access_resource(users["b"], image)
+    assert not interceptors.can_access_resource(users["c"], image)
+
+    document["libraries"][0]["categories"][0]["items"].clear()
+    asset_library.write_text(json.dumps(document), encoding="utf-8")
+    assert not interceptors.can_access_resource(users["b"], image)
+    assert interceptors.can_access_resource(users["a"], image)
+
+
+def test_append_nested_workflow_remaps_group_references_and_rejects_wrong_canvas_kind(env_v6_p2):
+    users, roots = env_v6_p2["users"], env_v6_p2["roots"]
+    path = _seed_canvas(roots, "append_private", "u_a", {"kind": "classic", "nodes": [], "connections": []})
+    document = {"canvas_kind": "smart", "workflow": {
+        "nodes": [{"id": "group", "type": "group", "items": ["image"]}, {"id": "image", "type": "image"}],
+        "connections": [{"id": "old", "from": "group", "to": "image"}],
+    }}
+    def upload():
+        return _upload_bytes_via_chunks(users["a"], json.dumps(document).encode(), filename="nested.json",
+                                        mode="append_workflow", target_canvas_id="append_private")
+    before = path.read_bytes()
+    with pytest.raises(ArchiveImportError) as rejected:
+        commit_import_session(users["a"], session_id=upload()["session_id"], wait_seconds=5)
+    assert rejected.value.code == "ARCHIVE_IMPORT_CANVAS_KIND_MISMATCH"
+    assert path.read_bytes() == before
+
+    document["canvas_kind"] = "classic"
+    status, done = commit_import_session(users["a"], session_id=upload()["session_id"], wait_seconds=5)
+    assert status == 200 and done["status"] == "completed"
+    persisted = json.loads(path.read_text(encoding="utf-8"))
+    group, image = persisted["nodes"]
+    connection, = persisted["connections"]
+    assert group["items"] == [image["id"]]
+    assert (connection["from"], connection["to"]) == (group["id"], image["id"])
+    assert connection["id"] != "old"
+
 _DiskUsage = namedtuple("_DiskUsage", ["total", "used", "free"])
 
 
@@ -122,9 +240,13 @@ def _upload_bytes_via_chunks(
 @pytest.fixture
 def env_v6_p2(tmp_path: Path, monkeypatch):
     """构建隔离的 Schema v6 运行环境（含多角色、部门、独立磁盘与零生产触碰）。"""
-    import main as app_main
+    from enterprise import paths as process_paths
 
     roots = derive_development_path_roots(tmp_path)
+    monkeypatch.setattr(process_paths, "_installed_roots", None)
+    process_paths.install_path_roots_for_process(roots)
+    (roots.APP_ROOT / "static").mkdir(exist_ok=True)
+    import main as app_main
     for d in (
         roots.DATA_ROOT / "canvases",
         roots.DATA_ROOT / "conversations",

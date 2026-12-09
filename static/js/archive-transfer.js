@@ -232,123 +232,151 @@
         const onStatus = typeof opts.onStatus === 'function' ? opts.onStatus : () => {};
 
         let sessionId = '';
-        let cancelled = false;
+        let cancelRequested = false;
+        let cancelResult = null;
         let activeAbort = null;
+        const inProgress = ['committing', 'cancelling', 'finalizing'];
 
-        const panel = createProgressPanel(file.name, file.size, async () => {
-            cancelled = true;
+        const panel = createProgressPanel(file.name, file.size, () => {
+            cancelRequested = true;
             panel.setCancelDisabled(true, '取消中…');
             panel.update(95, '正在通知服务端取消并清理暂存…');
-            if (activeAbort) {
-                try { activeAbort.abort(); } catch (_) {}
-            }
-            if (!sessionId) {
-                panel.close();
-                return;
-            }
-            try {
+            activeAbort?.abort();
+            if (sessionId) requestCancellation();
+        });
+        function requestCancellation() {
+            if (cancelResult) return cancelResult;
+            cancelResult = (async () => {
                 const delRes = await fetch(`/api/archive-imports/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
                 const delBody = await delRes.json().catch(() => ({}));
-                if (delRes.status === 409) {
+                if (delRes.status === 409 && ['ARCHIVE_IMPORT_FINALIZING_NON_CANCELLABLE', 'ARCHIVE_IMPORT_ALREADY_COMPLETED'].includes(delBody.code)) {
                     const msg = delBody.error || '导入已进入画布最终落盘临界阶段，无法取消，将等待完成。';
                     onStatus(msg);
                     panel.update(98, msg);
-                    cancelled = false;
-                } else {
-                    onStatus('归档导入已取消并清理暂存');
-                    panel.close();
+                    return delBody;
                 }
-            } catch (err) {
-                onStatus(err.message || '取消导入请求失败');
-            }
-        });
+                if (!delRes.ok) throw new Error(delBody.error || delBody.detail || `取消导入失败（HTTP ${delRes.status}）`);
+                return delBody;
+            })().then(state => ({state}), error => ({error}));
+            return cancelResult;
+        }
+        async function cancellationState() {
+            const result = await requestCancellation();
+            if (result.error) throw result.error;
+            return result.state;
+        }
 
         try {
-            const idemKey = makeIdempotencyKey(file, mode, `${targetScope}:${targetDepartmentId}:${targetProjectId}:${targetCanvasId}`);
-            onStatus('正在初始化分片导入会话…');
-            const initRes = await fetch('/api/archive-imports/init', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Idempotency-Key': idemKey,
-                },
-                body: JSON.stringify({
-                    filename: file.name,
-                    total_size: file.size,
-                    mode,
-                    target_project_id: targetProjectId,
-                    target_canvas_id: targetCanvasId,
-                    target_scope: targetScope,
-                    target_department_id: targetDepartmentId,
-                    chunk_size: opts.chunkSize || DEFAULT_CHUNK_BYTES,
-                }),
-            });
-            const initData = await initRes.json().catch(() => ({}));
-            if (!initRes.ok) {
-                throw new Error(initData.error || initData.detail || `初始化导入会话失败（HTTP ${initRes.status}）`);
-            }
-            sessionId = initData.session_id;
-            if (initData.status === 'completed') {
-                panel.update(100, '已幂等复用导入结果');
-                setTimeout(() => panel.close(), 1200);
+            const baseKey = makeIdempotencyKey(file, mode, `${targetScope}:${targetDepartmentId}:${targetProjectId}:${targetCanvasId}`);
+            const keySlot = `ice.archive.${baseKey}`;
+            let idemKey = baseKey;
+            try { idemKey = global.sessionStorage?.getItem(keySlot) || baseKey; } catch (_) {}
+            const initialize = async (key) => {
+                onStatus('正在初始化分片导入会话…');
+                const initRes = await fetch('/api/archive-imports/init', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Idempotency-Key': key,
+                    },
+                    body: JSON.stringify({
+                        filename: file.name,
+                        total_size: file.size,
+                        mode,
+                        target_project_id: targetProjectId,
+                        target_canvas_id: targetCanvasId,
+                        target_scope: targetScope,
+                        target_department_id: targetDepartmentId,
+                        chunk_size: opts.chunkSize || DEFAULT_CHUNK_BYTES,
+                    }),
+                });
+                const initData = await initRes.json().catch(() => ({}));
+                if (!initRes.ok) {
+                    throw new Error(initData.error || initData.detail || `初始化导入会话失败（HTTP ${initRes.status}）`);
+                }
                 return initData;
+            };
+            let sessionState = await initialize(idemKey);
+            if (!cancelRequested && ['aborted', 'failed'].includes(sessionState.status)) {
+                const randomBytes = global.crypto.getRandomValues(new Uint8Array(12));
+                idemKey = `${baseKey}_${Array.from(randomBytes, n => n.toString(16).padStart(2, '0')).join('')}`;
+                try { global.sessionStorage?.setItem(keySlot, idemKey); } catch (_) {}
+                sessionState = await initialize(idemKey);
             }
+            sessionId = sessionState.session_id;
+            if (cancelRequested) sessionState = await cancellationState();
 
-            const chunkSize = Number(initData.chunk_size || DEFAULT_CHUNK_BYTES);
-            const totalChunks = Number(initData.total_chunks || 1);
-            const receivedSet = new Set(Array.isArray(initData.received_chunks) ? initData.received_chunks : []);
+            if (['uploading', 'interrupted'].includes(sessionState.status)) {
+                const chunkSize = Number(sessionState.chunk_size || DEFAULT_CHUNK_BYTES);
+                const totalChunks = Number(sessionState.total_chunks || 1);
+                const receivedSet = new Set(Array.isArray(sessionState.received_chunks) ? sessionState.received_chunks : []);
 
-            for (let idx = 0; idx < totalChunks; idx++) {
-                if (cancelled) throw new Error('导入已取消');
-                if (receivedSet.has(idx)) {
-                    const pct = Math.round(((idx + 1) / totalChunks) * 80);
-                    panel.update(pct, `跳过已上传分片 ${idx + 1}/${totalChunks}`);
-                    continue;
-                }
-                const start = idx * chunkSize;
-                const end = Math.min(file.size, start + chunkSize);
-                const sliceBlob = file.slice(start, end);
-                const buf = await sliceBlob.arrayBuffer();
-                const chunkSha = await sha256Hex(buf);
-
-                let attempt = 0;
-                while (true) {
-                    if (cancelled) throw new Error('导入已取消');
-                    attempt++;
-                    activeAbort = new AbortController();
-                    const putRes = await fetch(`/api/archive-imports/${encodeURIComponent(sessionId)}/chunks/${idx}`, {
-                        method: 'PUT',
-                        headers: {
-                            'Content-Type': 'application/octet-stream',
-                            'X-Chunk-SHA256': chunkSha,
-                        },
-                        body: buf,
-                        signal: activeAbort.signal,
-                    });
-                    activeAbort = null;
-                    if (putRes.ok) break;
-                    const errBody = await putRes.json().catch(() => ({}));
-                    if (attempt >= 3 || putRes.status === 409 || putRes.status === 401 || putRes.status === 403 || putRes.status === 413) {
-                        throw new Error(errBody.error || errBody.detail || `分片 #${idx} 上传失败（HTTP ${putRes.status}）`);
+                for (let idx = 0; idx < totalChunks; idx++) {
+                    if (cancelRequested) break;
+                    if (receivedSet.has(idx)) {
+                        const pct = Math.round(((idx + 1) / totalChunks) * 80);
+                        panel.update(pct, `跳过已上传分片 ${idx + 1}/${totalChunks}`);
+                        continue;
                     }
+                    const start = idx * chunkSize;
+                    const end = Math.min(file.size, start + chunkSize);
+                    const sliceBlob = file.slice(start, end);
+                    const buf = await sliceBlob.arrayBuffer();
+                    const chunkSha = await sha256Hex(buf);
+
+                    let attempt = 0;
+                    while (true) {
+                        if (cancelRequested) break;
+                        attempt++;
+                        activeAbort = new AbortController();
+                        let putRes;
+                        try {
+                            putRes = await fetch(`/api/archive-imports/${encodeURIComponent(sessionId)}/chunks/${idx}`, {
+                                method: 'PUT',
+                                headers: {
+                                    'Content-Type': 'application/octet-stream',
+                                    'X-Chunk-SHA256': chunkSha,
+                                },
+                                body: buf,
+                                signal: activeAbort.signal,
+                            });
+                        } catch (error) {
+                            if (cancelRequested) break;
+                            if (attempt >= 3) throw error;
+                            continue;
+                        } finally {
+                            activeAbort = null;
+                        }
+                        if (putRes.ok) break;
+                        const errBody = await putRes.json().catch(() => ({}));
+                        if (attempt >= 3 || putRes.status === 409 || putRes.status === 401 || putRes.status === 403 || putRes.status === 413) {
+                            throw new Error(errBody.error || errBody.detail || `分片 #${idx} 上传失败（HTTP ${putRes.status}）`);
+                        }
+                    }
+                    if (cancelRequested) break;
+                    const pct = Math.round(((idx + 1) / totalChunks) * 80);
+                    const msg = `上传分片 ${idx + 1}/${totalChunks}（${formatBytes(end)} / ${formatBytes(file.size)}）`;
+                    panel.update(pct, msg);
+                    onStatus(msg);
                 }
-                const pct = Math.round(((idx + 1) / totalChunks) * 80);
-                const msg = `上传分片 ${idx + 1}/${totalChunks}（${formatBytes(end)} / ${formatBytes(file.size)}）`;
-                panel.update(pct, msg);
-                onStatus(msg);
+
+                if (cancelRequested) {
+                    sessionState = await cancellationState();
+                } else {
+                    panel.update(85, '分片上传完成，正在后台去重入库并构建画布…');
+                    onStatus('正在提交归档并去重入库…');
+
+                    const commitRes = await fetch(`/api/archive-imports/${encodeURIComponent(sessionId)}/commit`, { method: 'POST' });
+                    sessionState = await commitRes.json().catch(() => ({}));
+                    if (!commitRes.ok && sessionState.code !== 'ARCHIVE_IMPORT_IN_PROGRESS' && !cancelRequested) {
+                        throw new Error(sessionState.error || sessionState.detail || `提交归档失败（HTTP ${commitRes.status}）`);
+                    }
+                    if (sessionState.code === 'ARCHIVE_IMPORT_IN_PROGRESS') sessionState.status ||= 'committing';
+                    if (cancelRequested) sessionState = await cancellationState();
+                }
             }
 
-            if (cancelled) throw new Error('导入已取消');
-            panel.update(85, '分片上传完成，正在后台去重入库并构建画布…');
-            onStatus('正在提交归档并去重入库…');
-
-            const commitRes = await fetch(`/api/archive-imports/${encodeURIComponent(sessionId)}/commit`, { method: 'POST' });
-            let sessionState = await commitRes.json().catch(() => ({}));
-            if (!commitRes.ok && commitRes.status !== 202) {
-                throw new Error(sessionState.error || sessionState.detail || `提交归档失败（HTTP ${commitRes.status}）`);
-            }
-
-            while (sessionState && ['committing', 'cancelling', 'finalizing'].includes(sessionState.status)) {
+            while (sessionState && inProgress.includes(sessionState.status)) {
                 if (sessionState.status === 'finalizing') {
                     panel.setCancelDisabled(true, '落盘收尾中');
                     panel.update(96, '正在原子写入画布并提交归属（不可取消）…');
@@ -362,6 +390,11 @@
                 const pollRes = await fetch(`/api/archive-imports/${encodeURIComponent(sessionId)}`, { cache: 'no-store' });
                 if (!pollRes.ok) throw new Error(`查询导入进度失败（HTTP ${pollRes.status}）`);
                 sessionState = await pollRes.json();
+                if (cancelResult) {
+                    const cancellation = await cancelResult;
+                    cancelResult = null;
+                    if (cancellation.error) throw cancellation.error;
+                }
             }
 
             if (sessionState.status === 'aborted') {

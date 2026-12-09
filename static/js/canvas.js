@@ -14601,6 +14601,14 @@ async function importWorkflowFile(file){
     if(!canvas || !file) return;
     try {
         if(window.ICEArchiveTransfer && file.size > window.ICEArchiveTransfer.LARGE_FILE_CHUNK_THRESHOLD){
+            if(!await CanvasSaveNavigation.leave({
+                cancelDebounce:()=>{ clearTimeout(saveTimer); saveTimer = null; },
+                isSaving:()=>savingCanvasNow,
+                save:()=>localCanvasDirty ? saveCanvas() : Promise.resolve(true),
+                hasPending:()=>localCanvasDirty || savingCanvasNow || saveCanvasAgain,
+                failed:()=>setStatus('保存尚未完成，请先处理当前草稿'),
+                navigate:()=>{},
+            })) return;
             closeWorkflowTransferModal();
             const session = await window.ICEArchiveTransfer.importArchiveChunked(file, {
                 mode: 'append_workflow',
@@ -14608,8 +14616,7 @@ async function importWorkflowFile(file){
                 onStatus: (msg) => setStatus(msg),
             });
             if(session && session.status === 'completed'){
-                if(typeof loadCanvas === 'function') await loadCanvas(canvas.id);
-                else location.reload();
+                await syncRemoteCanvasNow();
             }
             return;
         }

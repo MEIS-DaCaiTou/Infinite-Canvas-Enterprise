@@ -6,11 +6,12 @@
 from __future__ import annotations
 
 import urllib.parse
+import re
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
@@ -29,6 +30,7 @@ from enterprise.media.archive_stream import (
     write_import_chunk,
 )
 from enterprise.proxy_transport import read_request_body
+from enterprise.media.zip64_stream import ArchiveStreamingResponse
 
 
 class ArchiveImportInitRequest(BaseModel):
@@ -53,7 +55,7 @@ def _require_user(request: Request) -> dict[str, Any]:
 
 def _load_canvas_for_export(user: dict[str, Any], canvas_id: str) -> dict[str, Any]:
     cid = str(canvas_id or "").strip()
-    if not cid or "/" in cid or "\\" in cid or ".." in cid:
+    if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,159}", cid):
         raise HTTPException(status_code=400, detail="画布标识无效")
     if not interceptors.can_access_canvas(user, cid):
         raise HTTPException(status_code=404, detail="画布不存在或无权限访问")
@@ -66,6 +68,8 @@ def _load_canvas_for_export(user: dict[str, Any], canvas_id: str) -> dict[str, A
         raise HTTPException(status_code=503, detail=f"画布文档不可读：{exc}") from None
     if not isinstance(doc, dict):
         raise HTTPException(status_code=503, detail="画布文档格式异常")
+    if doc.get("deleted_at"):
+        raise HTTPException(status_code=404, detail="画布不存在或已撤下")
     return doc
 
 
@@ -114,7 +118,7 @@ def create_router() -> APIRouter:
             "X-Archive-Unique-Blob-Count": str(prepared.unique_blob_count),
             "Cache-Control": "no-store",
         }
-        return StreamingResponse(
+        return ArchiveStreamingResponse(
             prepared.iter_bytes(),
             media_type="application/zip",
             headers=headers,

@@ -14738,13 +14738,9 @@ def canvas_workflow_unique_archive_name(base, used):
     return archive
 
 def canvas_workflow_replace_strings(value, mapping):
-    if isinstance(value, dict):
-        return {k: canvas_workflow_replace_strings(v, mapping) for k, v in value.items()}
-    if isinstance(value, list):
-        return [canvas_workflow_replace_strings(item, mapping) for item in value]
-    if isinstance(value, str):
-        return mapping.get(value, value)
-    return value
+    from enterprise.media.zip64_stream import replace_archive_media_references
+
+    return replace_archive_media_references(value, mapping)
 
 def canvas_workflow_payload(nodes, connections, resources=None):
     return {
@@ -14787,12 +14783,21 @@ def build_canvas_workflow_archive(payload: CanvasWorkflowExportRequest) -> Tuple
     return buffer.getvalue(), {"resources": resources, "node_count": len(nodes_payload), "connection_count": len(connections_payload)}
 
 @app.post("/api/canvas-workflows/export")
-async def export_canvas_workflow(payload: CanvasWorkflowExportRequest):
+async def export_canvas_workflow(payload: CanvasWorkflowExportRequest, request: Request = None):
     """跨环境流式 ZIP64 导出工作流（缺失任意本地资源立即返回 409，绝不静默丢图）。"""
     from enterprise.media.archive_stream import ArchiveExportError, prepare_portable_workflow_archive
+    from enterprise.media.zip64_stream import ArchiveStreamingResponse
+    from enterprise import db, interceptors
 
+    user_id = request.headers.get("x-enterprise-user-id") if request is not None else None
+    user = await asyncio.to_thread(db.get_user_by_id, user_id) if user_id else None
+    if user_id and user is None:
+        raise HTTPException(401, "当前账号不可用")
+    if user is not None:
+        user = {**user, "user_id": user_id}
     try:
-        prepared = prepare_portable_workflow_archive(
+        prepared = await asyncio.to_thread(
+            prepare_portable_workflow_archive,
             payload.nodes or [],
             payload.connections or [],
             include_resources=bool(payload.include_resources),
@@ -14800,6 +14805,8 @@ async def export_canvas_workflow(payload: CanvasWorkflowExportRequest):
             canvas_kind=payload.canvas_kind or "",
             assets_dir=ASSETS_DIR,
             output_dir=OUTPUT_DIR,
+            user=user,
+            access_checker=interceptors.can_access_resource,
         )
     except ArchiveExportError as exc:
         return JSONResponse(exc.to_payload(), status_code=exc.status_code)
@@ -14811,7 +14818,7 @@ async def export_canvas_workflow(payload: CanvasWorkflowExportRequest):
         "X-Archive-Unique-Blob-Count": str(prepared.unique_blob_count),
         "Cache-Control": "no-store",
     }
-    return StreamingResponse(prepared.iter_bytes(), media_type="application/zip", headers=headers)
+    return ArchiveStreamingResponse(prepared.iter_bytes(), media_type="application/zip", headers=headers)
 
 @app.post("/api/canvas-workflows/export-to-library")
 async def export_canvas_workflow_to_library(payload: CanvasWorkflowExportRequest):
@@ -14968,6 +14975,11 @@ async def import_canvas_workflow(file: UploadFile = File(...), request: Request 
                         old_url = str(res.get("url") or "").strip()
                         if old_url:
                             resource_mapping[old_url] = new_url
+                        raw_urls = res.get("raw_urls")
+                        if isinstance(raw_urls, list):
+                            for raw_url in raw_urls:
+                                if isinstance(raw_url, str) and raw_url:
+                                    resource_mapping[raw_url] = new_url
                         resource_mapping[archive] = new_url
                         resource_mapping[f"./{archive}"] = new_url
                         resource_mapping[os.path.basename(archive)] = new_url

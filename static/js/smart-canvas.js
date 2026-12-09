@@ -1124,6 +1124,15 @@ async function importSmartWorkflowFile(file){
     if(!canvas || !file) return;
     try {
         if(window.ICEArchiveTransfer && file.size > window.ICEArchiveTransfer.LARGE_FILE_CHUNK_THRESHOLD){
+            savePromptDraftForCurrent();
+            if(!await CanvasSaveNavigation.leave({
+                cancelDebounce:()=>{ clearTimeout(saveTimer); saveTimer = null; },
+                isSaving:()=>canvasSyncInFlight,
+                save:saveCanvas,
+                hasPending:()=>canvasSyncInFlight || hasSmartCanvasChanges(),
+                failed:()=>toast('保存尚未完成，请先处理当前草稿'),
+                navigate:()=>{},
+            })) return;
             closeSmartWorkflowTransferModal();
             const session = await window.ICEArchiveTransfer.importArchiveChunked(file, {
                 mode: 'append_workflow',
@@ -1131,8 +1140,7 @@ async function importSmartWorkflowFile(file){
                 onStatus: (msg) => toast(msg),
             });
             if(session && session.status === 'completed'){
-                if(typeof loadCanvas === 'function') await loadCanvas(canvas.id);
-                else location.reload();
+                await mergeReloadCanvasNow();
             }
             return;
         }

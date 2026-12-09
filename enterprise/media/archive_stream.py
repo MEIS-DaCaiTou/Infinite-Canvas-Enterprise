@@ -29,6 +29,7 @@ import threading
 import time
 import uuid
 import zipfile
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -86,8 +87,8 @@ MAX_JSON_COMPRESSION_RATIO = 1000
 _CANCEL_CHECK_STEP_BYTES = 1 * 1024 * 1024  # 每 1 MiB 媒体流检查一次协作取消信号
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,160}$")
-_ACTIVE_STATUSES = ("uploading", "committing", "cancelling", "finalizing")
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,159}$")
+_ACTIVE_STATUSES = ("uploading", "interrupted", "committing", "cancelling", "finalizing")
 _VIDEO_EXTS = frozenset({".mp4", ".webm", ".mov", ".m4v", ".avi", ".mkv"})
 _IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"})
 _AUDIO_EXTS = frozenset({".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"})
@@ -288,6 +289,45 @@ _WORKERS_LOCK = threading.Lock()
 _ACTIVE_COMMIT_WORKERS: dict[str, _CommitWorkerState] = {}
 _CHUNK_LOCKS_GUARD = threading.Lock()
 _SESSION_CHUNK_LOCKS: dict[str, threading.Lock] = {}
+_STORAGE_WRITE_LOCK = threading.Lock()
+
+
+@contextmanager
+def _archive_storage_write_budget(
+    cache_root: Path,
+    upload_root: Path,
+    required_bytes: int,
+    *,
+    target: str = "upload",
+    cancel_event: threading.Event | None = None,
+):
+    """Serialize actual archive writes across processes and preserve disk reserve.
+
+    Deduplication reads need no lease. The caller holds this lease until newly
+    written bytes are visible to disk_usage, so another writer cannot spend the
+    same free bytes. Both cache and media writers use the same sidecar lock.
+    """
+    while not _STORAGE_WRITE_LOCK.acquire(timeout=0.1):
+        if cancel_event is not None and cancel_event.is_set():
+            raise _ImportCancelled()
+    stack = ExitStack()
+    try:
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                raise _ImportCancelled()
+            try:
+                stack.enter_context(document_lock(_staging_root(cache_root) / ".storage-budget", timeout=0.1))
+                break
+            except TimeoutError:
+                continue
+        usage = _disk_usage(cache_root if target == "cache" else upload_root)
+        reserve = _partition_reserve_bytes(int(usage.total), load_quota_config())
+        if int(usage.free) - max(0, int(required_bytes)) < reserve:
+            raise ArchiveImportError(507, "ARCHIVE_IMPORT_INSUFFICIENT_STORAGE", "归档写入将超出磁盘安全预留，已停止导入")
+        yield
+    finally:
+        stack.close()
+        _STORAGE_WRITE_LOCK.release()
 
 
 def _chunk_lock(session_id: str) -> threading.Lock:
@@ -458,9 +498,8 @@ def _verify_live_import_permission(
             raise ArchiveImportError(403, "ARCHIVE_IMPORT_PROJECT_DENIED", "无权向目标项目导入画布")
         if proj != "default" and ws_scope.is_v5_ready():
             pmeta = ws_scope.get_project_scope(proj)
-            if pmeta.scope != eff_scope or (eff_scope == "department" and pmeta.department_id != eff_dept):
-                if not ws_scope.can_write(actor, pmeta, action="append_archive"):
-                    raise ArchiveImportError(403, "ARCHIVE_IMPORT_PROJECT_DENIED", "目标项目当前不可写入")
+            if (pmeta.scope, pmeta.department_id or "") != (eff_scope, eff_dept) or not ws_scope.can_write(actor, pmeta, action="append_archive"):
+                raise ArchiveImportError(403, "ARCHIVE_IMPORT_PROJECT_DENIED", "目标项目当前不可写入")
         return live_user, eff_scope, eff_dept
 
     if mode == "append_workflow":
@@ -475,12 +514,49 @@ def _verify_live_import_permission(
         cmeta = ws_scope.get_canvas_scope(cid)
         if not ws_scope.can_write(actor, cmeta, action="edit"):
             raise ArchiveImportError(403, "ARCHIVE_IMPORT_CANVAS_READONLY", "目标画布当前为只读状态，禁止追加写入")
+        target = read_json(canvas_file)
+        if not isinstance(target, dict) or target.get("deleted_at"):
+            raise ArchiveImportError(404, "ARCHIVE_IMPORT_CANVAS_NOT_FOUND", "目标画布不存在")
         return live_user, cmeta.scope, cmeta.department_id
 
     raise ArchiveImportError(400, "ARCHIVE_IMPORT_INVALID_MODE", "不支持的导入模式")
 
 
 # ── 分片会话初始化（init） ──────────────────────────────────
+
+
+def _cleanup_expired_import_sessions(cache_root: Path, now: int) -> None:
+    """Release expired idle reservations only after their staging is removed."""
+    conn = _open_v6_db()
+    try:
+        expired = conn.execute(
+            "SELECT session_id FROM archive_import_sessions WHERE status IN ('uploading', 'interrupted') AND expires_at < ?",
+            (now,),
+        ).fetchall()
+    finally:
+        conn.close()
+    for item in expired:
+        sid = str(item["session_id"])
+        with _chunk_lock(sid):
+            conn = _open_v6_db()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute("SELECT status, expires_at FROM archive_import_sessions WHERE session_id = ?", (sid,)).fetchone()
+                if row is None or str(row["status"]) not in {"uploading", "interrupted"} or int(row["expires_at"]) >= now:
+                    conn.rollback()
+                    continue
+                _safe_cleanup_staging(cache_root, sid)
+                if _staging_dir_for(cache_root, sid).exists():
+                    conn.rollback()
+                    continue
+                conn.execute(
+                    "UPDATE archive_import_sessions SET status = 'aborted', error_code = 'ARCHIVE_IMPORT_EXPIRED', error_message = '导入会话已过期并清理暂存', updated_at = ? WHERE session_id = ?",
+                    (now, sid),
+                )
+                conn.commit()
+                _drop_chunk_lock(sid)
+            finally:
+                conn.close()
 
 
 def init_import_session(
@@ -547,6 +623,7 @@ def init_import_session(
         data_root=data_root,
     )
 
+    _cleanup_expired_import_sessions(cache_root, int(time.time()))
     conn = _open_v6_db()
     try:
         now = int(time.time())
@@ -563,6 +640,12 @@ def init_import_session(
                     str(existing["mode"]) != norm_mode
                     or int(existing["total_size"]) != size_int
                     or str(existing["expected_archive_sha256"] or "") != norm_sha
+                    or str(existing["target_project_id"] or "default") != (str(target_project_id or "default").strip() or "default")
+                    or str(existing["target_canvas_id"] or "") != str(target_canvas_id or "").strip()
+                    or str(existing["target_scope"] or "personal") != eff_scope
+                    or str(existing["target_department_id"] or "") != eff_dept
+                    or int(existing["chunk_size"]) != eff_chunk_size
+                    or str(existing["filename"] or "") != safe_filename
                 ):
                     conn.rollback()
                     raise ArchiveImportError(
@@ -573,11 +656,11 @@ def init_import_session(
                 conn.commit()
                 return _serialize_session_row(existing)
 
-        # 2. 清理本库中明显过期的 uploading 会话占位统计前先核对并发与暂存配额
+        # Retained staging and live workers keep their quota, even past TTL.
         placeholders = ",".join("?" for _ in _ACTIVE_STATUSES)
         user_active = conn.execute(
-            f"SELECT count(*) FROM archive_import_sessions WHERE owner_user_id = ? AND status IN ({placeholders}) AND expires_at >= ?",
-            (owner_user_id, *_ACTIVE_STATUSES, now),
+            f"SELECT count(*) FROM archive_import_sessions WHERE owner_user_id = ? AND status IN ({placeholders})",
+            (owner_user_id, *_ACTIVE_STATUSES),
         ).fetchone()[0]
         if int(user_active) >= cfg.max_concurrent_per_user:
             conn.rollback()
@@ -588,8 +671,8 @@ def init_import_session(
             )
 
         global_active_row = conn.execute(
-            f"SELECT count(*) AS cnt, COALESCE(SUM(reserved_bytes), 0) AS total_res FROM archive_import_sessions WHERE status IN ({placeholders}) AND expires_at >= ?",
-            (*_ACTIVE_STATUSES, now),
+            f"SELECT count(*) AS cnt, COALESCE(SUM(reserved_bytes), 0) AS total_res FROM archive_import_sessions WHERE status IN ({placeholders})",
+            _ACTIVE_STATUSES,
         ).fetchone()
         if int(global_active_row["cnt"]) >= cfg.max_concurrent_global:
             conn.rollback()
@@ -731,14 +814,29 @@ def write_import_chunk(
                     extra={"expected_size": expected_len, "actual_size": len(chunk_bytes)},
                 )
 
+            try:
+                received_before = json.loads(str(row["received_chunks_json"] or "{}"))
+            except json.JSONDecodeError:
+                received_before = {}
+            previous = received_before.get(str(chunk_index), {}) if isinstance(received_before, dict) else {}
             staging_dir = _staging_dir_for(cache_root, session_id)
-            staging_dir.mkdir(parents=True, exist_ok=True)
             archive_file = staging_dir / "archive.zip"
+            if (isinstance(previous, dict) and previous.get("sha256") == actual_sha
+                    and previous.get("size") == len(chunk_bytes) and archive_file.is_file()
+                    and archive_file.stat().st_size >= chunk_index * chunk_size + len(chunk_bytes)):
+                return _serialize_session_row(row)
+
+            staging_dir.mkdir(parents=True, exist_ok=True)
             mode_open = "r+b" if archive_file.is_file() else "w+b"
-            with archive_file.open(mode_open) as fh:
-                fh.seek(chunk_index * chunk_size)
-                fh.write(chunk_bytes)
-                fh.flush()
+            current_size = archive_file.stat().st_size if archive_file.is_file() else 0
+            allocation = max(len(chunk_bytes), (chunk_index + 1) * chunk_size - current_size)
+            if chunk_index == total_chunks - 1:
+                allocation = max(len(chunk_bytes), total_size - current_size)
+            with _archive_storage_write_budget(cache_root, Path(edb.PATH_ROOTS.UPLOAD_ROOT).resolve(), allocation, target="cache"):
+                with archive_file.open(mode_open) as fh:
+                    fh.seek(chunk_index * chunk_size)
+                    fh.write(chunk_bytes)
+                    fh.flush()
 
             conn.execute("BEGIN IMMEDIATE")
             latest = conn.execute("SELECT * FROM archive_import_sessions WHERE session_id = ?", (session_id,)).fetchone()
@@ -883,19 +981,9 @@ def _read_bounded_json_from_zip(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> A
 
 
 def _replace_media_strings(value: Any, mapping: Mapping[str, str]) -> Any:
-    if isinstance(value, dict):
-        return {k: _replace_media_strings(v, mapping) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_replace_media_strings(item, mapping) for item in value]
-    if isinstance(value, str):
-        direct = mapping.get(value)
-        if direct is not None:
-            return direct
-        norm = normalize_media_logical_url(value)
-        if norm and norm in mapping:
-            return mapping[norm]
-        return value
-    return value
+    from enterprise.media.zip64_stream import replace_archive_media_references
+
+    return replace_archive_media_references(value, mapping)
 
 
 def _media_kind_for_ext(ext: str) -> str:
@@ -953,7 +1041,14 @@ def _parse_archive_structure(
         raise ArchiveImportError(400, "ARCHIVE_MISSING_MANIFEST", "归档包中缺少 canvas.json 或 workflow.json")
 
     specs_raw: list[dict[str, Any]] = []
-    if isinstance(manifest, dict) and isinstance(manifest.get("resources"), list):
+    current_manifest = isinstance(manifest, dict) and manifest.get("format") == "infinite-canvas-archive" and manifest.get("version") == 2
+    if current_manifest:
+        if not isinstance(manifest.get("resources"), list):
+            raise ArchiveImportError(400, "ARCHIVE_INVALID_MANIFEST", "归档资源清单格式无效")
+        if any(not isinstance(resource, dict) for resource in manifest["resources"]):
+            raise ArchiveImportError(400, "ARCHIVE_INVALID_MANIFEST", "归档资源记录格式无效")
+        specs_raw = manifest["resources"]
+    elif isinstance(manifest, dict) and isinstance(manifest.get("resources"), list):
         specs_raw = [r for r in manifest["resources"] if isinstance(r, dict)]
     elif isinstance(legacy_manifest, dict) and isinstance(legacy_manifest.get("resources"), list):
         specs_raw = [r for r in legacy_manifest["resources"] if isinstance(r, dict) and not r.get("skipped")]
@@ -965,6 +1060,8 @@ def _parse_archive_structure(
     for spec in specs_raw:
         arc = str(spec.get("archive") or spec.get("file") or "").replace("\\", "/").lstrip("/")
         if not arc or arc not in entries:
+            if current_manifest and manifest.get("export_mode") == EXPORT_MODE_PORTABLE_FULL:
+                raise ArchiveImportError(400, "ARCHIVE_RESOURCE_MISSING", "归档缺少清单中声明的资源条目")
             continue
         url = str(spec.get("url") or "").strip()
         raw_urls = [str(x) for x in (spec.get("raw_urls") or []) if isinstance(x, str) and x.strip()]
@@ -983,7 +1080,7 @@ def _parse_archive_structure(
         seen_archive_entries.add(arc)
 
     # 兼容没有 manifest 但散落附带资源文件的历史包（按文件名兜底匹配）
-    if not normalized_specs:
+    if not normalized_specs and not current_manifest:
         reserved_json = {"canvas.json", "workflow.json", "archive-manifest.json", "resources-manifest.json"}
         for name in sorted(entries.keys()):
             if name.lower() in reserved_json or name.lower().endswith(".json"):
@@ -1204,10 +1301,9 @@ def _finalize_completed_canvas_in_db(
                     conn=conn,
                 )
     elif mode == "append_workflow":
-        cid = str(session_row["target_canvas_id"])
         if target_scope in {"department", "company"}:
-            refs = collect_archive_media_urls(canvas_doc, exclude_transient=True)
-            media_urls = {r.normalized_url for r in refs if not r.invalid_reason}
+            pending = json.loads(str(session_row["result_json"] or "{}"))
+            media_urls = set(pending.get("new_shared_resources", []))
             if media_urls:
                 ws_scope.sync_resource_scope_diff(
                     set(),
@@ -1255,6 +1351,7 @@ def _run_commit_worker(
     err_code = ""
     err_msg = ""
     should_cleanup_staging = False
+    crossed_barrier = False
 
     def _check_db_cancel() -> bool:
         if worker_state.cancel_event.is_set():
@@ -1375,7 +1472,7 @@ def _run_commit_worker(
                         ingested_stats["imported_resources"] += 1
                         ingested_stats["deduplicated_resources"] += 1
                     else:
-                        with zf.open(info, "r") as raw_src:
+                        with _archive_storage_write_budget(cache_root, upload_root, info.file_size, cancel_event=worker_state.cancel_event), zf.open(info, "r") as raw_src:
                             bounded = _CancellableBoundedStream(
                                 raw_src,
                                 cancel_event=worker_state.cancel_event,
@@ -1420,7 +1517,8 @@ def _run_commit_worker(
             zf.close()
             zf = None
         else:
-            raw_json = archive_path.read_bytes()
+            with archive_path.open("rb") as json_file:
+                raw_json = json_file.read(MAX_JSON_ENTRY_BYTES + 1)
             if len(raw_json) > MAX_JSON_ENTRY_BYTES:
                 raise ArchiveImportError(413, "ARCHIVE_JSON_TOO_LARGE", "JSON 文件超过 64 MiB 上限")
             try:
@@ -1438,12 +1536,34 @@ def _run_commit_worker(
 
         rewritten_doc = _replace_media_strings(primary_doc, url_mapping) if url_mapping else copy.deepcopy(primary_doc)
         rewritten_doc = strip_ephemeral_export_state(rewritten_doc)
+        if not isinstance(rewritten_doc.get("nodes"), list) and isinstance(rewritten_doc.get("workflow"), dict):
+            workflow = rewritten_doc["workflow"]
+            if isinstance(workflow.get("nodes"), list):
+                rewritten_doc["nodes"] = workflow["nodes"]
+                rewritten_doc["connections"] = workflow.get("connections", [])
+        if not isinstance(rewritten_doc.get("nodes", []), list) or not isinstance(rewritten_doc.get("connections", []), list):
+            raise ArchiveImportError(400, "ARCHIVE_INVALID_WORKFLOW", "节点与连线必须为数组")
+        if session_dict["mode"] == "append_workflow":
+            target = read_json(data_root / "canvases" / f"{session_dict['target_canvas_id']}.json")
+            target_kind = target.get("kind", "classic")
+            source_kind = str(rewritten_doc.get("canvas_type") or rewritten_doc.get("canvas_kind") or rewritten_doc.get("kind") or "").lower()
+            workflow_nodes = rewritten_doc.get("nodes", [])
+            node_kinds = {str(node.get("_canvas_kind") or "") for node in workflow_nodes if isinstance(node, dict)}
+            node_types = {node.get("type") for node in workflow_nodes if isinstance(node, dict) and isinstance(node.get("type"), str)}
+            if str(rewritten_doc.get("format") or "").lower() == "infinite-smart-canvas-workflow" or node_types & {"smart", "smart-group"}:
+                node_kinds.add("smart")
+            if node_types & {"comfy", "rh", "ltxDirector", "generator", "output", "promptGroup"}:
+                node_kinds.add("classic")
+            if not any(isinstance(node, dict) for node in workflow_nodes):
+                raise ArchiveImportError(400, "ARCHIVE_INVALID_WORKFLOW", "工作流中没有可导入的节点")
+            if ({source_kind} | node_kinds) & ({"smart", "classic"} - {target_kind}):
+                raise ArchiveImportError(409, "ARCHIVE_IMPORT_CANVAS_KIND_MISMATCH", "工作流类型与目标画布不一致")
 
         # Step ③a：不可逆提交屏障（committing -> finalizing）+ 二次实时权限复核
         barrier_conn = _open_v6_db(db_path)
         try:
             barrier_conn.execute("BEGIN IMMEDIATE")
-            _verify_live_import_permission(
+            live_user, live_scope, live_dept = _verify_live_import_permission(
                 str(session_dict["owner_user_id"]),
                 mode=str(session_dict["mode"]),
                 target_project_id=str(session_dict["target_project_id"] or "default"),
@@ -1452,6 +1572,14 @@ def _run_commit_worker(
                 target_department_id=str(session_dict["target_department_id"] or ""),
                 data_root=data_root,
             )
+            if (live_scope, live_dept) != (session_dict["target_scope"], session_dict["target_department_id"]):
+                raise ArchiveImportError(409, "ARCHIVE_IMPORT_TARGET_CHANGED", "目标画布所属空间已变更，请重新导入")
+            from enterprise.interceptors import can_access_resource
+
+            imported_urls = set(url_mapping.values())
+            for ref in collect_archive_media_urls(rewritten_doc, exclude_transient=True):
+                if ref.invalid_reason or (ref.normalized_url not in imported_urls and not can_access_resource(live_user, ref.normalized_url)):
+                    raise ArchiveImportError(403, "ARCHIVE_IMPORT_RESOURCE_DENIED", "导入引用了当前不可访问的站内素材")
             now_barrier = int(time.time())
             cur = barrier_conn.execute(
                 """
@@ -1473,6 +1601,7 @@ def _run_commit_worker(
                 ).fetchone()
             )
             barrier_conn.commit()
+            crossed_barrier = True
         except Exception:
             if barrier_conn.in_transaction:
                 try:
@@ -1512,6 +1641,7 @@ def _run_commit_worker(
             persisted_doc["created_at"] = int(persisted_doc.get("created_at") or now_ms)
             persisted_doc["updated_at"] = now_ms
             persisted_doc.pop("deleted_at", None)
+            persisted_doc.pop("enterprise_applied_import_batches", None)
 
             with document_lock(dest_path):
                 atomic_write_json(dest_path, persisted_doc, create_parent=True)
@@ -1538,6 +1668,8 @@ def _run_commit_worker(
                 current_doc = read_json(dest_path)
                 if not isinstance(current_doc, dict):
                     raise ArchiveImportError(500, "ARCHIVE_TARGET_CANVAS_CORRUPT", "目标画布文档不可读")
+                if current_doc.get("deleted_at"):
+                    raise ArchiveImportError(404, "ARCHIVE_IMPORT_CANVAS_NOT_FOUND", "目标画布不存在")
                 batches = list(current_doc.get("enterprise_applied_import_batches") or [])
                 if session_id not in batches:
                     id_map: dict[str, str] = {}
@@ -1549,20 +1681,34 @@ def _run_commit_worker(
                         node_copy["id"] = new_id
                         id_map[old_id] = new_id
                         appended_nodes.append(node_copy)
+                    for node in appended_nodes:
+                        if node.get("type") in {"group", "promptGroup", "smart-group"} and isinstance(node.get("items"), list):
+                            node["items"] = [id_map[item] for item in node["items"] if isinstance(item, str) and item in id_map]
                     appended_conns: list[dict[str, Any]] = []
                     for raw_conn in src_conns:
                         c_copy = copy.deepcopy(raw_conn)
                         nf = id_map.get(str(c_copy.get("from") or ""))
                         nt = id_map.get(str(c_copy.get("to") or ""))
                         if nf and nt:
+                            c_copy["id"] = uuid.uuid4().hex
                             c_copy["from"] = nf
                             c_copy["to"] = nt
                             appended_conns.append(c_copy)
+                    old_media = {r.normalized_url for r in collect_archive_media_urls(current_doc) if not r.invalid_reason}
                     current_doc.setdefault("nodes", []).extend(appended_nodes)
                     current_doc.setdefault("connections", []).extend(appended_conns)
                     batches.append(session_id)
                     current_doc["enterprise_applied_import_batches"] = batches
-                    current_doc["updated_at"] = now_ms
+                    current_doc["updated_at"] = max(int(time.time() * 1000), int(current_doc.get("updated_at") or 0) + 1)
+                    new_media = {r.normalized_url for r in collect_archive_media_urls(current_doc) if not r.invalid_reason}
+                    if session_dict["target_scope"] in {"department", "company"}:
+                        session_dict["result_json"] = json.dumps({"new_shared_resources": sorted(new_media - old_media)})
+                        with closing(_open_v6_db(db_path)) as pending_conn:
+                            pending_conn.execute(
+                                "UPDATE archive_import_sessions SET result_json = ? WHERE session_id = ? AND status = 'finalizing'",
+                                (session_dict["result_json"], session_id),
+                            )
+                            pending_conn.commit()
                     atomic_write_json(dest_path, current_doc, create_parent=True)
                 persisted_doc = current_doc
 
@@ -1580,6 +1726,8 @@ def _run_commit_worker(
         # 画布 JSON 已原子落盘且所有媒体块已入库，先释放暂存大包再对外暴露 completed，
         # 避免客户端在轮询看到 completed 后立即发起下一次大包上传时撞上尚未清理完毕的旧暂存。
         _safe_cleanup_staging(cache_root, session_id)
+        if staging_dir.exists():
+            raise OSError("archive staging cleanup is pending")
         _drop_chunk_lock(session_id)
 
         # Step ④：单 SQLite 事务收尾 finalizing -> completed
@@ -1645,6 +1793,7 @@ def _run_commit_worker(
                         raise
             if not simulated_abort_crash:
                 _safe_cleanup_staging(cache_root, session_id)
+            if not simulated_abort_crash and not staging_dir.exists():
                 _drop_chunk_lock(session_id)
                 c = _open_v6_db(db_path)
                 try:
@@ -1665,7 +1814,7 @@ def _run_commit_worker(
                     c.commit()
                 finally:
                     c.close()
-        elif final_status == "failed":
+        elif final_status == "failed" and not crossed_barrier:
             if should_cleanup_staging:
                 _safe_cleanup_staging(cache_root, session_id)
                 _drop_chunk_lock(session_id)
@@ -1680,7 +1829,7 @@ def _run_commit_worker(
                         error_code = ?,
                         error_message = ?,
                         updated_at = ?
-                    WHERE session_id = ? AND status NOT IN ('completed', 'aborted')
+                    WHERE session_id = ? AND status = 'committing' AND cancel_requested_at IS NULL
                     """,
                     (err_code, err_msg, now_f, session_id),
                 )
@@ -1716,7 +1865,13 @@ def commit_import_session(
     cache_root = Path(edb.PATH_ROOTS.CACHE_ROOT).resolve()
     upload_root = Path(edb.PATH_ROOTS.UPLOAD_ROOT).resolve()
 
-    conn = _open_v6_db()
+    chunk_guard = _chunk_lock(session_id)
+    chunk_guard.acquire()
+    try:
+        conn = _open_v6_db()
+    except BaseException:
+        chunk_guard.release()
+        raise
     try:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT * FROM archive_import_sessions WHERE session_id = ?", (session_id,)).fetchone()
@@ -1858,6 +2013,9 @@ def commit_import_session(
         committed_row = conn.execute("SELECT * FROM archive_import_sessions WHERE session_id = ?", (session_id,)).fetchone()
         conn.commit()
         session_payload = _serialize_session_row(committed_row)
+        worker_state = _CommitWorkerState(cancel_event=threading.Event(), done_event=threading.Event())
+        with _WORKERS_LOCK:
+            _ACTIVE_COMMIT_WORKERS[session_id] = worker_state
     except Exception:
         if conn.in_transaction:
             try:
@@ -1867,8 +2025,8 @@ def commit_import_session(
         raise
     finally:
         conn.close()
+        chunk_guard.release()
 
-    worker_state = _CommitWorkerState(cancel_event=threading.Event(), done_event=threading.Event())
     thread = threading.Thread(
         target=_run_commit_worker,
         args=(session_id, worker_state),
@@ -1877,8 +2035,6 @@ def commit_import_session(
         daemon=True,
     )
     worker_state.thread = thread
-    with _WORKERS_LOCK:
-        _ACTIVE_COMMIT_WORKERS[session_id] = worker_state
     thread.start()
 
     if wait_seconds > 0:
@@ -1977,11 +2133,9 @@ def cancel_import_session(
                 conn.execute(
                     """
                     UPDATE archive_import_sessions
-                    SET status = 'aborted',
+                    SET status = 'cancelling',
                         cancel_requested_at = COALESCE(cancel_requested_at, ?),
                         cancel_requested_by = CASE WHEN cancel_requested_by = '' THEN ? ELSE cancel_requested_by END,
-                        error_code = 'ARCHIVE_IMPORT_CANCELLED',
-                        error_message = '导入已取消',
                         updated_at = ?
                     WHERE session_id = ? AND status IN ('uploading', 'interrupted', 'failed')
                     """,
@@ -1990,7 +2144,7 @@ def cancel_import_session(
                 updated = conn.execute("SELECT * FROM archive_import_sessions WHERE session_id = ?", (session_id,)).fetchone()
                 conn.commit()
                 snapshot = _serialize_session_row(updated)
-                action = "cleanup_now"
+                action = "drain_cancelling"
             elif status == "committing":
                 conn.execute(
                     """
@@ -2032,11 +2186,6 @@ def cancel_import_session(
         finally:
             conn.close()
 
-        if action == "cleanup_now":
-            _safe_cleanup_staging(cache_root, session_id)
-            _drop_chunk_lock(session_id)
-            return 200, snapshot
-
     # 离开分片锁后再等待后台 worker 排空（避免持锁阻塞）
     if action == "finalizing_reject":
         if worker_to_wait is not None and drain_timeout > 0:
@@ -2069,6 +2218,8 @@ def cancel_import_session(
         elif worker_to_wait is None:
             # 无在途 worker（例如上次异常退出遗留）：直接清理暂存并收敛为 aborted
             _safe_cleanup_staging(cache_root, session_id)
+            if _staging_dir_for(cache_root, session_id).exists():
+                return 202, get_import_session(user, session_id=session_id)
             _drop_chunk_lock(session_id)
             c = _open_v6_db()
             try:
@@ -2141,6 +2292,8 @@ def recover_archive_import_sessions_on_startup() -> dict[str, int]:
             # 规则 1：只要存在取消意图或状态为 cancelling，绝不先转为 interrupted 丢失意图，直接清暂存收敛 aborted！
             if status == "cancelling" or cancel_req is not None:
                 _safe_cleanup_staging(cache_root, sid)
+                if _staging_dir_for(cache_root, sid).exists():
+                    continue
                 _drop_chunk_lock(sid)
                 conn.execute("BEGIN IMMEDIATE")
                 conn.execute(
@@ -2205,6 +2358,9 @@ def recover_archive_import_sessions_on_startup() -> dict[str, int]:
 
                 if persisted_doc is not None and result_payload is not None:
                     # Finalize-Only：补齐 DB 归属／空间授权并标 completed（0 重复画布）
+                    _safe_cleanup_staging(cache_root, sid)
+                    if _staging_dir_for(cache_root, sid).exists():
+                        continue
                     conn.execute("BEGIN IMMEDIATE")
                     _finalize_completed_canvas_in_db(
                         conn,
@@ -2214,7 +2370,6 @@ def recover_archive_import_sessions_on_startup() -> dict[str, int]:
                         now=now,
                     )
                     conn.commit()
-                    _safe_cleanup_staging(cache_root, sid)
                     _drop_chunk_lock(sid)
                     stats["finalized_completed"] += 1
                 else:
@@ -2256,6 +2411,8 @@ def recover_archive_import_sessions_on_startup() -> dict[str, int]:
             # 规则 4：过期的 uploading / interrupted 会话清理暂存并标记 aborted
             if status in {"uploading", "interrupted"} and int(row["expires_at"]) < now:
                 _safe_cleanup_staging(cache_root, sid)
+                if _staging_dir_for(cache_root, sid).exists():
+                    continue
                 _drop_chunk_lock(sid)
                 conn.execute("BEGIN IMMEDIATE")
                 conn.execute(
