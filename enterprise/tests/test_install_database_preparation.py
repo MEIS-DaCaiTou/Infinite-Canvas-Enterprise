@@ -1,4 +1,4 @@
-"""Owned Windows copies for empty-log preparation; no customer fixtures."""
+"""Owned Windows copies for offline WAL preparation; no customer fixtures."""
 from contextlib import closing
 import json
 import os
@@ -114,18 +114,59 @@ def test_changed_wal_before_checkpoint_is_not_recovered_or_ignored(installed, mo
     assert (f["roots"].STATE_ROOT / upgrade.ACTIVE_NAME).exists()
 
 
-def test_real_committed_wal_is_not_an_empty_log_candidate(installed):
-    f = installed; db = f["roots"].DATA_ROOT / "enterprise.db"
+def committed_wal_residue(fixture):
+    db = fixture["roots"].DATA_ROOT / "enterprise.db"
     with closing(sqlite3.connect(db)) as writer:
         assert writer.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        writer.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
         writer.execute("INSERT INTO business VALUES(2, 'committed-in-wal')")
         writer.commit()
-        assert db.with_name(db.name + "-wal").stat().st_size > 0
-        before = db.read_bytes()
-        with pytest.raises(lifecycle.LifecycleError, match="DATABASE_RECOVERY_REQUIRED"):
+    assert db.with_name(db.name + "-wal").stat().st_size > 32
+    return db
+
+
+@pytest.mark.parametrize("interrupt_after_checkpoint", [False, True])
+@needs_sqlite_control
+def test_stopped_committed_wal_preserves_business_after_upgrade_or_recovery(
+        installed, monkeypatch, interrupt_after_checkpoint):
+    f = installed
+    db = committed_wal_residue(f)
+    before = protected(f)
+    args = dict(install_root=f["roots"].INSTALL_ROOT, release_dir=f["target_assets"], local_app_data_base=f["local"])
+    assert upgrade.inspect_upgrade(**args)["database_preparation_required"] is True
+    assert protected(f) == before
+    if interrupt_after_checkpoint:
+        interrupted_at(f, monkeypatch, "database_prepared")
+        result = upgrade.recover_upgrade(**args, confirm_no_active_tasks=True)
+        assert result["upgrade_state"] == "ROLLED_BACK"
+    else:
+        assert upgrade.upgrade_retained(**arguments(f))["upgrade_state"] == "AWAITING_REGISTRATION"
+        assert finish(f)["upgrade_state"] == "COMPLETE"
+    assert not db.with_name(db.name + "-wal").exists()
+    assert not db.with_name(db.name + "-shm").exists()
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro&immutable=1", uri=True)) as reader:
+        assert reader.execute("SELECT value FROM business ORDER BY id").fetchall() == [
+            ("retained-business",), ("committed-in-wal",),
+        ]
+
+
+@needs_sqlite_control
+def test_committed_wal_does_not_allow_an_active_writer(installed, monkeypatch):
+    f = installed; db = f["roots"].DATA_ROOT / "enterprise.db"
+    committed_wal_residue(f)
+    wal = db.with_name(db.name + "-wal")
+    with closing(sqlite3.connect(db)) as writer:
+        def occupy(stage):
+            if stage == "database_preparing":
+                writer.execute("BEGIN IMMEDIATE")
+                writer.execute("INSERT INTO business VALUES(3, 'uncommitted')")
+        monkeypatch.setattr(upgrade, "_checkpoint", occupy)
+        before = db.read_bytes(), wal.read_bytes()
+        with pytest.raises(lifecycle.LifecycleError, match="DATABASE_PREPARATION_REQUIRED"):
             upgrade.upgrade_retained(**arguments(f))
-        assert db.read_bytes() == before and not f["calls"]
-        assert not (f["roots"].STATE_ROOT / "install-upgrades").exists()
+        assert (db.read_bytes(), wal.read_bytes()) == before and not f["calls"]
+        assert (f["roots"].STATE_ROOT / upgrade.ACTIVE_NAME).exists()
+        writer.rollback()
 
 
 @pytest.mark.parametrize("guard", ["runtime", "foreign-fence", "identity"])

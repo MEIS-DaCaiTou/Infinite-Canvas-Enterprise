@@ -75,14 +75,16 @@ def _database_inspection(roots):
 
 
 def _immutable_database_inspection(roots):
-    """Internal read, after proving absent logs or the empty-WAL preparation case."""
-    database = roots.DATA_ROOT / "enterprise.db"
+    return _immutable_database_inspection_at(roots.DATA_ROOT / "enterprise.db")
+
+
+def _immutable_database_inspection_at(database):
+    """Read after proving absent logs or the empty-WAL case."""
     files._safe(database)
     info = files._io(database).lstat()
     if not files.stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         _fail("INSTALL_LIFECYCLE_DATABASE_UNPROVEN")
-    # Callers prove absent sidecars, or the upgrade's exact empty-WAL case.
-    # immutable prevents qualification itself creating SHM or recovering logs.
+    # immutable prevents the read itself from creating SHM or recovering logs.
     uri = database.as_uri() + "?mode=ro&immutable=1"
     try:
         with closing(sqlite3.connect(uri, uri=True)) as connection:

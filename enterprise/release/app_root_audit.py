@@ -716,19 +716,24 @@ def _flow_for_operation(file: str, symbol: str) -> str:
         # same-volume; native handle-bound rename/deletion is manually reviewed
         # (not discovered by this AST scanner). No install/business/backup writes.
         return "W47"
-    if file == "enterprise/install_lifecycle.py" and symbol in {"_immutable_database_inspection", "uninstall_retaining_data", "refresh_installed_proof"}:
+    if file == "enterprise/install_lifecycle.py" and symbol in {"_immutable_database_inspection_at", "uninstall_retaining_data", "refresh_installed_proof"}:
         # Offline readonly SQLite (default: sidecars rejected; the upgrade
         # qualifier separately proves empty WAL residue) and immutable lifecycle
         # plans/fences only in STATE_ROOT. Windows object-bound program moves
         # and release_fence are manually reviewed, not discovered by this AST.
         # No database initialization, business overwrite or recursive delete.
         return "W47"
+    if file == "enterprise/install_database_preparation.py" and symbol == "_checkpointed_copy":
+        # SQLite WAL replay during preflight writes only the private temporary
+        # copy of the proven database and WAL. Live replay uses the existing
+        # stopped SQLite checkpoint under the offline maintenance fence.
+        return "W49"
     if file == "enterprise/install_upgrade.py" and symbol in {"_blob", "_transfer_lock", "upgrade_retained", "recover_upgrade"}:
         # Offline same-schema upgrade delegates app activation to the existing
         # MVP engine. Own STATE journal/lease/fences and exact original/candidate
         # native objects only; Windows owned renames are reviewed separately.
         # Recovery may create-only relink this exact plan's startup fence before
-        # empty-WAL preparation; no DB restore/delete or unknown file overwrite.
+        # WAL preparation; no unknown file overwrite.
         return "W47"
     if file.startswith("tools/validation/windows/env_1b3/"):
         # ENV-1B3 writes only to explicit test-host roots, isolated tamper
@@ -747,7 +752,8 @@ def _flow_for_operation(file: str, symbol: str) -> str:
 # W15 replaces the generic URL fallback with removal of this invocation's generated partial output.
 # W26 covers the shared runtime reconciliation guard and owned-state cleanup.
 # W09/W13/W18 include the reviewed CAS upload, chunked archive import, and existing-database boundaries.
-EXPECTED_SITE_MANIFEST_DIGEST = "b47f3daffaaa78e1634838a98cc7c109a70d9f4bec4a4ca6910c1ead95f533a0"
+# W49 also covers SQLite preflight replay on a private copy of a stopped database and WAL.
+EXPECTED_SITE_MANIFEST_DIGEST = "50d1a6add55de3bf95ad8798a5ca69c1f0c8c55d4618625718c9845c8690bf00"
 
 FLOW_ANCHORS: tuple[FlowAnchor, ...] = (
     FlowAnchor("W01", "main.py", "startup_event"),

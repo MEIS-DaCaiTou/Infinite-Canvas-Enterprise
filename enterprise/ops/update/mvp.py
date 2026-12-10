@@ -1250,6 +1250,7 @@ def execute_update_job(
                     target_version=int(database_update["target_schema_version"]),
                     expected_target_schema_sha256=str(database_update["target_schema_sha256"]),
                     registry=registry,
+                    runtime_wal=True,
                 )
             else:
                 migration_result = apply_versioned_migrations(
@@ -1259,6 +1260,7 @@ def execute_update_job(
                     target_version=int(database_update["target_schema_version"]),
                     expected_target_schema_sha256=str(database_update["target_schema_sha256"]),
                     registry=registry,
+                    runtime_wal=True,
                 )
             if (
                 migration_result.source_version != database_update.get("source_schema_version")
