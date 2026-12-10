@@ -1003,6 +1003,20 @@ def initialize_current_schema_in_transaction(
     return inspection
 
 
+def _seal_migrated_database(database_path: Path, *, runtime_wal: bool) -> str:
+    if runtime_wal:
+        # The portable service enables WAL as it opens the database. Persist
+        # that mode before sealing the exact bytes used by health and rollback.
+        try:
+            with open_existing_sqlite(database_path, mode="rw", error_type=sqlite3.OperationalError) as conn:
+                if conn.execute("PRAGMA journal_mode=WAL").fetchone() != ("wal",):
+                    _fail("DATA_MIGRATION_RUNTIME_WAL_FAILED", database_may_have_changed=True)
+        except sqlite3.Error as exc:
+            _fail("DATA_MIGRATION_RUNTIME_WAL_FAILED", exc, database_may_have_changed=True)
+    _checkpoint_quiescent_database(database_path)
+    return _sha256_file(database_path)[0]
+
+
 def apply_versioned_migrations(
     database_path: Path,
     backup_root: Path,
@@ -1011,6 +1025,7 @@ def apply_versioned_migrations(
     target_version: int,
     expected_target_schema_sha256: str,
     registry: Sequence[MigrationStep] = DEFAULT_MIGRATIONS,
+    runtime_wal: bool = False,
 ) -> MigrationResult:
     operation_id = _validate_operation_id(operation_id)
     expected_target = _validate_sha256(expected_target_schema_sha256, "DATA_EXPECTED_SCHEMA_INVALID")
@@ -1064,8 +1079,7 @@ def apply_versioned_migrations(
         or post_inspection.get("schema_sha256") != expected_target
     ):
         _fail("DATA_MIGRATION_POST_COMMIT_VALIDATION_FAILED", database_may_have_changed=True)
-    _checkpoint_quiescent_database(database_path)
-    post_sha, _ = _sha256_file(database_path)
+    post_sha = _seal_migrated_database(database_path, runtime_wal=runtime_wal)
     return MigrationResult(
         operation_id=operation_id,
         source_version=source_version,
@@ -1088,6 +1102,7 @@ def apply_legacy_versioned_migrations(
     target_version: int,
     expected_target_schema_sha256: str,
     registry: Sequence[MigrationStep],
+    runtime_wal: bool = False,
 ) -> MigrationResult:
     """Back up an exact legacy DB, enroll metadata and migrate in one transaction."""
     operation_id = _validate_operation_id(operation_id)
@@ -1152,8 +1167,7 @@ def apply_legacy_versioned_migrations(
         or post_inspection.get("schema_sha256") != expected_target
     ):
         _fail("DATA_MIGRATION_POST_COMMIT_VALIDATION_FAILED", database_may_have_changed=True)
-    _checkpoint_quiescent_database(database_path)
-    post_sha, _ = _sha256_file(database_path)
+    post_sha = _seal_migrated_database(database_path, runtime_wal=runtime_wal)
     return MigrationResult(
         operation_id=operation_id,
         source_version=0,
