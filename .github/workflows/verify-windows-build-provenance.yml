@@ -1,0 +1,104 @@
+name: Compare local and hosted Windows build provenance
+on:
+  push:
+    branches: ['codex/verify-pr222-build-provenance']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      PYTHONDONTWRITEBYTECODE: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: b64412d9380d2a1ea5f82a3155761f63f517d071
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14.6'
+      - name: Build and compare payload files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Get-Pinned($url, $path, $digest) {
+            Invoke-WebRequest -Uri $url -OutFile $path -TimeoutSec 180
+            if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $digest) { throw 'Pinned artifact hash mismatch' }
+          }
+          function Run-Checked([string[]]$CommandArgs) {
+            & python @CommandArgs
+            if ($LASTEXITCODE -ne 0) { throw ('Candidate command failed: ' + $CommandArgs[1]) }
+          }
+          $root = Join-Path $env:RUNNER_TEMP 'ICE-dec-upgrade'
+          $source = Join-Path $root 'bridge-build'
+          $sourceNative = Join-Path $root 'bridge-native'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $checkout=Join-Path $root 'src'
+          $checkoutHead=(git rev-parse HEAD).Trim()
+          git -c core.autocrlf=false worktree add --detach $checkout $checkoutHead
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot create LF build checkout' }
+          Set-Location -LiteralPath $checkout
+          git status --short
+          if (git status --porcelain) { throw 'Pinned build checkout is dirty' }
+          $repo = $PWD.Path
+          $head = git rev-parse HEAD
+          git -c core.autocrlf=false fetch --no-tags --depth=1 https://github.com/hero8152/Infinite-Canvas.git f1dd6834a72f3e7ff8340be05a84347d931e9cb9
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned upstream source unavailable' }
+          $pythonSource = Get-Content runtime/windows/python-source.json -Raw | ConvertFrom-Json
+          $pythonArchive = Join-Path $root $pythonSource.archive_filename
+          Get-Pinned $pythonSource.official_source_url $pythonArchive $pythonSource.sha256
+          $lock = Get-Content runtime/windows/wheelhouse.lock.json -Raw | ConvertFrom-Json
+          $policy = Get-Content runtime/windows/build-policy.json -Raw | ConvertFrom-Json
+          foreach ($set in @(@{ name='wheels'; items=$lock.wheels }, @{ name='bootstrap'; items=$policy.bootstrap_wheels })) {
+            $dir = Join-Path $root $set.name
+            New-Item -ItemType Directory -Path $dir | Out-Null
+            foreach ($wheel in $set.items) {
+              $metadata = Invoke-RestMethod -Uri ('https://pypi.org/pypi/'+$wheel.package+'/'+$wheel.version+'/json') -TimeoutSec 40
+              $matches = @($metadata.urls | Where-Object { $_.filename -eq $wheel.filename -and $_.digests.sha256 -eq $wheel.sha256 -and $_.url.StartsWith('https://files.pythonhosted.org/') })
+              if ($matches.Count -ne 1) { throw 'Pinned wheel unavailable' }
+              Get-Pinned $matches[0].url (Join-Path $dir $wheel.filename) $wheel.sha256
+            }
+          }
+          $runtime = Join-Path $root 'runtime-build'
+          $runtimeArgs = @('--source-archive',$pythonArchive,'--source-policy',(Join-Path $repo 'runtime/windows/python-source.json'),'--requirements-lock',(Join-Path $repo 'runtime/windows/requirements.lock'),'--wheelhouse-lock',(Join-Path $repo 'runtime/windows/wheelhouse.lock.json'),'--build-policy',(Join-Path $repo 'runtime/windows/build-policy.json'),'--wheelhouse',(Join-Path $root 'wheels'),'--bootstrap-wheelhouse',(Join-Path $root 'bootstrap'),'--enterprise-commit',$head,'--enterprise-worktree',$repo,'--output',$runtime)
+          foreach ($subcommand in @('build-runtime','build-archive','verify-archive')) {
+            Run-Checked (@('-B','tools/build_windows_runtime.py',$subcommand) + $runtimeArgs)
+          }
+          $target = Join-Path $root 'target'
+          Run-Checked @('-B','tools/build_release_manifest_v2.py','build','--repo',$repo,'--output-root',$target,'--runtime-root',(Join-Path $runtime 'runtime'),'--runtime-evidence-root',(Join-Path $runtime 'evidence'),'--database-contract-mode','versioned-forward-migration','--database-schema-version','6')
+          $compiler = Get-Content installer/windows/native-entry-build-policy.json -Raw | ConvertFrom-Json
+          $compilerPackage = Join-Path $root $compiler.compiler_package
+          Get-Pinned $compiler.compiler_package_url $compilerPackage $compiler.compiler_package_sha256
+          $compilerRoot = Join-Path $root 'roslyn'
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::ExtractToDirectory($compilerPackage,$compilerRoot)
+          $native = Join-Path $root 'target-native'
+          Run-Checked @('-B','tools/build_native_entry.py','--repo',$repo,'--compiler-package',$compilerPackage,'--compiler-root',$compilerRoot,'--output-root',$native)
+          $inno = Get-Content installer/windows/inno-setup-toolchain-policy.json -Raw | ConvertFrom-Json
+          $innoPackage = Join-Path $root $inno.official_installer_filename
+          Get-Pinned $inno.official_installer_url $innoPackage $inno.official_installer_sha256
+          $innoRoot = Join-Path $root 'inno-portable'
+          $installArgs = @('/PORTABLE=1','/CURRENTUSER','/VERYSILENT','/SUPPRESSMSGBOXES','/SP-','/NORESTART','/NOICONS','/TASKS=',('/DIR="'+$innoRoot+'"'))
+          $process=Start-Process -FilePath $innoPackage -ArgumentList $installArgs -WindowStyle Hidden -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw 'Portable Inno toolchain unavailable' }
+          $view=Join-Path $root 'target-assets'
+          New-Item -ItemType Directory -Path $view | Out-Null
+          $manifest=Get-Content (Join-Path $target 'ops-release-manifest-v2.json') -Raw | ConvertFrom-Json
+          foreach ($file in @('ops-release-manifest-v2.json','release-payload-inventory.json',$manifest.archive.filename)) { Copy-Item -LiteralPath (Join-Path $target $file) -Destination $view }
+          $setup=Join-Path $root 'target-setup'
+          Run-Checked @('-B','tools/build_install_ux_1.py','--repo',$repo,'--release-dir',$view,'--native-entry-dir',$native,'--output-root',$setup,'--iscc',(Join-Path $innoRoot 'ISCC.exe'),'--official-installer',$innoPackage)
+          $recipe=@'
+          import base64, json, gzip, sys
+          from pathlib import Path
+          assets=Path(sys.argv[1])
+          files=("release-payload-inventory.json","ops-release-manifest-v2.json")
+          payload=json.dumps({name: (assets/name).read_text(encoding="utf-8") for name in files},ensure_ascii=True).encode()
+          token=base64.b64encode(gzip.compress(payload,mtime=0)).decode()
+          for offset in range(0,len(token),4000):
+              print("ICE_BUILD_EVIDENCE",offset//4000,token[offset:offset+4000])
+          '@
+          $comparison=Join-Path $root 'inventory.py'
+          Set-Content -LiteralPath $comparison -Encoding utf8 -Value $recipe
+          Run-Checked @('-B',$comparison,$view)
