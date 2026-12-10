@@ -6,14 +6,19 @@ permissions:
   contents: read
 jobs:
   historical:
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [v2026.11.1, v2026.11.2]
     runs-on: windows-latest
     timeout-minutes: 30
     env:
       PYTHONDONTWRITEBYTECODE: '1'
+      ICE_HISTORICAL_SOURCE: ${{ matrix.source }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 18d744fbbe39741318e99c8c4e4646844d09f9f6
+          ref: 345f8a67aa8696a31db55d46ab7a60842bab5939
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -104,7 +109,7 @@ jobs:
           Get-Pinned 'https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/releases/download/v2026.11.2/ops-release-manifest-v2.json' (Join-Path $baseline 'ops-release-manifest-v2.json') '1ebba4f7fa082fcd783974dc0803c85d372516370c611e917e074ef1477cfe0e'
           Get-Pinned 'https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/releases/download/v2026.11.2/release-payload-inventory.json' (Join-Path $baseline 'release-payload-inventory.json') '9f1b83a8bafaaf3d16e96bd829027e451113ffe0e6634ccf52d36a3f4b30e802'
           $fixture=@'
-          import contextlib, json, shutil, sqlite3, sys
+          import contextlib, json, os, shutil, sqlite3, sys
           from pathlib import Path
           sys.path.insert(0, str(Path.cwd()))
           from enterprise import fresh_install as fresh, install_upgrade as upgrade
@@ -114,7 +119,7 @@ jobs:
           from enterprise.tests.update_mvp_1_windows_smoke import _free_port
           root, assets, native, setup = map(Path, sys.argv[1:])
           local = windows_local_app_data_known_folder()
-          for tag in ("v2026.11.1", "v2026.11.2"):
+          for tag in [os.environ["ICE_HISTORICAL_SOURCE"]]:
               older = root / tag
               case = root / ("test-" + tag)
               case.mkdir()
@@ -153,6 +158,11 @@ jobs:
                           assert (install / path).read_bytes() == data, path
                   print(json.dumps({"source": tag, "source_schema": before, "schema": 6, "account": True,
                       "canvas": True, "media": True, "native_health": True, "windows_registration_tested": False}), flush=True)
+              except Exception:
+                  for path in sorted((roots.STAGING_ROOT / "update-mvp" / "jobs").glob("*/*")):
+                      if path.name in ("status.json", "events.jsonl"):
+                          print(path.name, path.read_text(encoding="utf-8")[-18000:], flush=True)
+                  raise
               finally:
                   pointer = json.loads((install / "state" / "current-release.json").read_text(encoding="utf-8"))
                   if pointer["release_id"] != old.manifest.release_id:
