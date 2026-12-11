@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 57f46169bfc016084284deb7e2a451f0d41f20cc
+          ref: c3883dfaef1d25bc9ff9315e89a9e2bbc59be0ca
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -40,6 +40,8 @@ jobs:
           git -c core.autocrlf=false worktree add --detach $checkout $checkoutHead
           if ($LASTEXITCODE -ne 0) { throw 'Cannot create LF build checkout' }
           Set-Location -LiteralPath $checkout
+          git config --local core.autocrlf true
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot fix the Git archive line endings' }
           git status --short
           if (git status --porcelain) { throw 'Pinned build checkout is dirty' }
           $repo = $PWD.Path
@@ -92,7 +94,7 @@ jobs:
           $distribution=Join-Path $root 'distribution'
           Run-Checked @('-B','tools/build_maintenance_assets.py','--release-dir',$view,'--native-dir',$native,'--setup-dir',$setup,'--output',$distribution)
           foreach ($file in @('ops-release-manifest-v2.json','release-payload-inventory.json',$manifest.archive.filename)) { Copy-Item -LiteralPath (Join-Path $view $file) -Destination $distribution }
-          $expected='{"Infinite-Canvas-Enterprise-ice-2026.12.3-57f46169bfc0-win-x64.zip":"6792d45bda487000a63678974be765cad18b9cd2246654c7be35582d41b60e3b","InfiniteCanvas.exe":"9de4d8f19c7263c570584702753f7f48c182eed4f7ef218c69a4b70708e56f76","InfiniteCanvasSetup.exe":"7ad46ac5a066b4375ed0e55e3567b407be6f22d142ce114429d7960d35bd2da1","maintenance-tools-v1.json":"496e8eb95452e925462f9ec25deeabc87dc406f99b4c9dca5da21f80e7631b29","native-entry-build-record.json":"b7851485296733905449718ed0cf0d43020dc1681a309a564f6806a316a64a46","ops-release-manifest-v2.json":"7228e2a423d9ea72c8b64afd1af4e220dce45584f661efbd8cbc9c175d69f414","release-payload-inventory.json":"ea37bb57b9c13ad419b7e78d4ee8b8f4ad44d99bfbcc2305bfe0308489e9f8c7","unsigned-installer-build-record.json":"c411e18c280594f12ed61ec0be52220f120eda6d0779312b821d144bd3d18bc7"}' | ConvertFrom-Json -AsHashtable
+          $expected='{"Infinite-Canvas-Enterprise-ice-2026.12.3-c3883dfaef1d-win-x64.zip":"d5f5ba4efe5367f7c37f30963a66f0bb9c0333e880ac82ffc5568ec0921f7274","InfiniteCanvas.exe":"9de4d8f19c7263c570584702753f7f48c182eed4f7ef218c69a4b70708e56f76","InfiniteCanvasSetup.exe":"ece74b51b94ebbbc4e50c391d844954c0d27eb2aef4b04ce55c7fd2b05659657","maintenance-tools-v1.json":"feab1f7ee03f3302d50cc9087c446d929f6505a796e7e616e4ac0207502f196e","native-entry-build-record.json":"492777a2581e3c17f9840f0b50ea58284ed91b2946750b51a1d566e6263230af","ops-release-manifest-v2.json":"422e89698588defa8cdbc431edf512a7561c2eac2713c50be0fb83a29986c1ea","release-payload-inventory.json":"f6332fc084dd7a0d4c60e9c6de875d0527f8a9459d0fd4cc2cf4b504ec989453","unsigned-installer-build-record.json":"650d15346f26b5e26d3eb6f52cb60998c65b5772e35469afeaf3a1598f359e41"}' | ConvertFrom-Json -AsHashtable
           $outputs=@(Get-ChildItem -LiteralPath $distribution -File)
           if ($outputs.Count -ne 8 -or $expected.Count -ne 8) { throw 'A single installer and seven supporting assets are required' }
           foreach ($output in $outputs) {
