@@ -1,25 +1,25 @@
-name: Compare local and hosted Windows build provenance
+name: Verify final Windows release bytes
 on:
   push:
     branches: ['codex/verify-pr222-build-provenance']
 permissions:
   contents: read
 jobs:
-  compare:
+  release:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 42
     env:
-      PYTHONDONTWRITEBYTECODE: 1
+      PYTHONDONTWRITEBYTECODE: '1'
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: b64412d9380d2a1ea5f82a3155761f63f517d071
+          ref: 57f46169bfc016084284deb7e2a451f0d41f20cc
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14.6'
-      - name: Build and compare payload files
+      - name: Rebuild and match every asset from the completed Windows acceptance
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -31,7 +31,7 @@ jobs:
             & python @CommandArgs
             if ($LASTEXITCODE -ne 0) { throw ('Candidate command failed: ' + $CommandArgs[1]) }
           }
-          $root = Join-Path $env:RUNNER_TEMP 'ICE-dec-upgrade'
+          $root = Join-Path $env:RUNNER_TEMP 'ICE-dec-single'
           $source = Join-Path $root 'bridge-build'
           $sourceNative = Join-Path $root 'bridge-native'
           New-Item -ItemType Directory -Path $root | Out-Null
@@ -51,7 +51,7 @@ jobs:
           Get-Pinned $pythonSource.official_source_url $pythonArchive $pythonSource.sha256
           $lock = Get-Content runtime/windows/wheelhouse.lock.json -Raw | ConvertFrom-Json
           $policy = Get-Content runtime/windows/build-policy.json -Raw | ConvertFrom-Json
-          foreach ($set in @(@{ name='wheels'; items=$lock.wheels }, @{ name='bootstrap'; items=$policy.bootstrap_wheels })) {
+          foreach ($set in @(@{ name='application'; items=$lock.wheels }, @{ name='bootstrap'; items=$policy.bootstrap_wheels })) {
             $dir = Join-Path $root $set.name
             New-Item -ItemType Directory -Path $dir | Out-Null
             foreach ($wheel in $set.items) {
@@ -62,7 +62,7 @@ jobs:
             }
           }
           $runtime = Join-Path $root 'runtime-build'
-          $runtimeArgs = @('--source-archive',$pythonArchive,'--source-policy',(Join-Path $repo 'runtime/windows/python-source.json'),'--requirements-lock',(Join-Path $repo 'runtime/windows/requirements.lock'),'--wheelhouse-lock',(Join-Path $repo 'runtime/windows/wheelhouse.lock.json'),'--build-policy',(Join-Path $repo 'runtime/windows/build-policy.json'),'--wheelhouse',(Join-Path $root 'wheels'),'--bootstrap-wheelhouse',(Join-Path $root 'bootstrap'),'--enterprise-commit',$head,'--enterprise-worktree',$repo,'--output',$runtime)
+          $runtimeArgs = @('--source-archive',$pythonArchive,'--source-policy',(Join-Path $repo 'runtime/windows/python-source.json'),'--requirements-lock',(Join-Path $repo 'runtime/windows/requirements.lock'),'--wheelhouse-lock',(Join-Path $repo 'runtime/windows/wheelhouse.lock.json'),'--build-policy',(Join-Path $repo 'runtime/windows/build-policy.json'),'--wheelhouse',(Join-Path $root 'application'),'--bootstrap-wheelhouse',(Join-Path $root 'bootstrap'),'--enterprise-commit',$head,'--enterprise-worktree',$repo,'--output',$runtime)
           foreach ($subcommand in @('build-runtime','build-archive','verify-archive')) {
             Run-Checked (@('-B','tools/build_windows_runtime.py',$subcommand) + $runtimeArgs)
           }
@@ -89,16 +89,13 @@ jobs:
           foreach ($file in @('ops-release-manifest-v2.json','release-payload-inventory.json',$manifest.archive.filename)) { Copy-Item -LiteralPath (Join-Path $target $file) -Destination $view }
           $setup=Join-Path $root 'target-setup'
           Run-Checked @('-B','tools/build_install_ux_1.py','--repo',$repo,'--release-dir',$view,'--native-entry-dir',$native,'--output-root',$setup,'--iscc',(Join-Path $innoRoot 'ISCC.exe'),'--official-installer',$innoPackage)
-          $recipe=@'
-          import base64, json, gzip, sys
-          from pathlib import Path
-          assets=Path(sys.argv[1])
-          files=("release-payload-inventory.json","ops-release-manifest-v2.json")
-          payload=json.dumps({name: (assets/name).read_text(encoding="utf-8") for name in files},ensure_ascii=True).encode()
-          token=base64.b64encode(gzip.compress(payload,mtime=0)).decode()
-          for offset in range(0,len(token),4000):
-              print("ICE_BUILD_EVIDENCE",offset//4000,token[offset:offset+4000])
-          '@
-          $comparison=Join-Path $root 'inventory.py'
-          Set-Content -LiteralPath $comparison -Encoding utf8 -Value $recipe
-          Run-Checked @('-B',$comparison,$view)
+          $distribution=Join-Path $root 'distribution'
+          Run-Checked @('-B','tools/build_maintenance_assets.py','--release-dir',$view,'--native-dir',$native,'--setup-dir',$setup,'--output',$distribution)
+          foreach ($file in @('ops-release-manifest-v2.json','release-payload-inventory.json',$manifest.archive.filename)) { Copy-Item -LiteralPath (Join-Path $view $file) -Destination $distribution }
+          $expected='{"Infinite-Canvas-Enterprise-ice-2026.12.3-57f46169bfc0-win-x64.zip":"6792d45bda487000a63678974be765cad18b9cd2246654c7be35582d41b60e3b","InfiniteCanvas.exe":"9de4d8f19c7263c570584702753f7f48c182eed4f7ef218c69a4b70708e56f76","InfiniteCanvasSetup.exe":"7ad46ac5a066b4375ed0e55e3567b407be6f22d142ce114429d7960d35bd2da1","maintenance-tools-v1.json":"496e8eb95452e925462f9ec25deeabc87dc406f99b4c9dca5da21f80e7631b29","native-entry-build-record.json":"b7851485296733905449718ed0cf0d43020dc1681a309a564f6806a316a64a46","ops-release-manifest-v2.json":"7228e2a423d9ea72c8b64afd1af4e220dce45584f661efbd8cbc9c175d69f414","release-payload-inventory.json":"ea37bb57b9c13ad419b7e78d4ee8b8f4ad44d99bfbcc2305bfe0308489e9f8c7","unsigned-installer-build-record.json":"c411e18c280594f12ed61ec0be52220f120eda6d0779312b821d144bd3d18bc7"}' | ConvertFrom-Json -AsHashtable
+          $outputs=@(Get-ChildItem -LiteralPath $distribution -File)
+          if ($outputs.Count -ne 8 -or $expected.Count -ne 8) { throw 'A single installer and seven supporting assets are required' }
+          foreach ($output in $outputs) {
+            $actual=(Get-FileHash -LiteralPath $output.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expected[$output.Name]) { throw ('Rebuilt asset differs from the accepted bytes: '+$output.Name+' '+$actual) }
+          }
