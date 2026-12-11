@@ -60,6 +60,32 @@ pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows 安装与运行
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+@pytest.mark.parametrize(("child_created", "replacement_created", "quiescent"), [
+    (49, None, True),
+    (49, 90, True),
+    (50, None, False),
+    (60, None, False),
+    (60, 90, False),
+    (100, 90, True),
+    (None, None, False),
+])
+def test_stale_parent_pid_only_blocks_possible_descendants(monkeypatch, child_created, replacement_created, quiescent):
+    from enterprise.runtime import control
+
+    saved = ProcessIdentity(301, 50, "python.exe")
+    processes = {}
+    if child_created is not None:
+        processes[302] = ProcessIdentity(302, child_created, "setup.exe")
+    if replacement_created is not None:
+        processes[301] = ProcessIdentity(301, replacement_created, "other.exe")
+    monkeypatch.setattr(control, "process_identity", processes.get)
+    parents = {302: 301}
+    if replacement_created is not None:
+        parents[301] = 100
+
+    assert control._saved_process_is_quiescent(saved, parents) is quiescent
+
+
 def _free_port_pair() -> tuple[int, int]:
     sockets = []
     ports = []

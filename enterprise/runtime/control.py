@@ -193,13 +193,18 @@ def _saved_process_is_quiescent(saved: ProcessIdentity, parents: dict[int, int])
     replacement = process_identity(saved.pid) if saved.pid in parents else None
     if saved.pid in parents and (replacement is None or replacement.created_at <= saved.created_at):
         return False
-    # Windows retains the parent's numeric PID after that parent exits.
-    # A child younger than the replacement process cannot belong to the old parent.
+    # Windows retains the numeric parent PID after exit. A process created
+    # before the recorded parent belongs to an earlier use of that PID.
     for pid, parent in parents.items():
-        if parent == saved.pid:
-            child = process_identity(pid)
-            if replacement is None or child is None or child.created_at <= replacement.created_at:
-                return False
+        if parent != saved.pid:
+            continue
+        child = process_identity(pid)
+        if child is None:
+            return False
+        if child.created_at < saved.created_at:
+            continue
+        if replacement is None or child.created_at <= replacement.created_at:
+            return False
     return True
 
 
