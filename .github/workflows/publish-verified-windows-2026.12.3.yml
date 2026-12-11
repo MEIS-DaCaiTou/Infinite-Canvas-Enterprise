@@ -1,0 +1,198 @@
+name: Publish verified single Windows 2026.12.3 installer
+on:
+  push:
+    branches: ['codex/publish-release-2026.12.3']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 42
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c3883dfaef1d25bc9ff9315e89a9e2bbc59be0ca
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14.6'
+      - name: Rebuild and match every asset from the completed Windows acceptance
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Get-Pinned($url, $path, $digest) {
+            Invoke-WebRequest -Uri $url -OutFile $path -TimeoutSec 180
+            if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $digest) { throw 'Pinned artifact hash mismatch' }
+          }
+          function Run-Checked([string[]]$CommandArgs) {
+            & python @CommandArgs
+            if ($LASTEXITCODE -ne 0) { throw ('Candidate command failed: ' + $CommandArgs[1]) }
+          }
+          $root = Join-Path $env:RUNNER_TEMP 'ICE-dec-single'
+          $source = Join-Path $root 'bridge-build'
+          $sourceNative = Join-Path $root 'bridge-native'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $checkout=Join-Path $root 'src'
+          $checkoutHead=(git rev-parse HEAD).Trim()
+          git -c core.autocrlf=false worktree add --detach $checkout $checkoutHead
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot create LF build checkout' }
+          Set-Location -LiteralPath $checkout
+          git config --local core.autocrlf true
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot fix the Git archive line endings' }
+          git status --short
+          if (git status --porcelain) { throw 'Pinned build checkout is dirty' }
+          $repo = $PWD.Path
+          $head = git rev-parse HEAD
+          git -c core.autocrlf=false fetch --no-tags --depth=1 https://github.com/hero8152/Infinite-Canvas.git f1dd6834a72f3e7ff8340be05a84347d931e9cb9
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned upstream source unavailable' }
+          $pythonSource = Get-Content runtime/windows/python-source.json -Raw | ConvertFrom-Json
+          $pythonArchive = Join-Path $root $pythonSource.archive_filename
+          Get-Pinned $pythonSource.official_source_url $pythonArchive $pythonSource.sha256
+          $lock = Get-Content runtime/windows/wheelhouse.lock.json -Raw | ConvertFrom-Json
+          $policy = Get-Content runtime/windows/build-policy.json -Raw | ConvertFrom-Json
+          foreach ($set in @(@{ name='application'; items=$lock.wheels }, @{ name='bootstrap'; items=$policy.bootstrap_wheels })) {
+            $dir = Join-Path $root $set.name
+            New-Item -ItemType Directory -Path $dir | Out-Null
+            foreach ($wheel in $set.items) {
+              $metadata = Invoke-RestMethod -Uri ('https://pypi.org/pypi/'+$wheel.package+'/'+$wheel.version+'/json') -TimeoutSec 40
+              $matches = @($metadata.urls | Where-Object { $_.filename -eq $wheel.filename -and $_.digests.sha256 -eq $wheel.sha256 -and $_.url.StartsWith('https://files.pythonhosted.org/') })
+              if ($matches.Count -ne 1) { throw 'Pinned wheel unavailable' }
+              Get-Pinned $matches[0].url (Join-Path $dir $wheel.filename) $wheel.sha256
+            }
+          }
+          $runtime = Join-Path $root 'runtime-build'
+          $runtimeArgs = @('--source-archive',$pythonArchive,'--source-policy',(Join-Path $repo 'runtime/windows/python-source.json'),'--requirements-lock',(Join-Path $repo 'runtime/windows/requirements.lock'),'--wheelhouse-lock',(Join-Path $repo 'runtime/windows/wheelhouse.lock.json'),'--build-policy',(Join-Path $repo 'runtime/windows/build-policy.json'),'--wheelhouse',(Join-Path $root 'application'),'--bootstrap-wheelhouse',(Join-Path $root 'bootstrap'),'--enterprise-commit',$head,'--enterprise-worktree',$repo,'--output',$runtime)
+          foreach ($subcommand in @('build-runtime','build-archive','verify-archive')) {
+            Run-Checked (@('-B','tools/build_windows_runtime.py',$subcommand) + $runtimeArgs)
+          }
+          $target = Join-Path $root 'target'
+          Run-Checked @('-B','tools/build_release_manifest_v2.py','build','--repo',$repo,'--output-root',$target,'--runtime-root',(Join-Path $runtime 'runtime'),'--runtime-evidence-root',(Join-Path $runtime 'evidence'),'--database-contract-mode','versioned-forward-migration','--database-schema-version','6')
+          $compiler = Get-Content installer/windows/native-entry-build-policy.json -Raw | ConvertFrom-Json
+          $compilerPackage = Join-Path $root $compiler.compiler_package
+          Get-Pinned $compiler.compiler_package_url $compilerPackage $compiler.compiler_package_sha256
+          $compilerRoot = Join-Path $root 'roslyn'
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::ExtractToDirectory($compilerPackage,$compilerRoot)
+          $native = Join-Path $root 'target-native'
+          Run-Checked @('-B','tools/build_native_entry.py','--repo',$repo,'--compiler-package',$compilerPackage,'--compiler-root',$compilerRoot,'--output-root',$native)
+          $inno = Get-Content installer/windows/inno-setup-toolchain-policy.json -Raw | ConvertFrom-Json
+          $innoPackage = Join-Path $root $inno.official_installer_filename
+          Get-Pinned $inno.official_installer_url $innoPackage $inno.official_installer_sha256
+          $innoRoot = Join-Path $root 'inno-portable'
+          $installArgs = @('/PORTABLE=1','/CURRENTUSER','/VERYSILENT','/SUPPRESSMSGBOXES','/SP-','/NORESTART','/NOICONS','/TASKS=',('/DIR="'+$innoRoot+'"'))
+          $process=Start-Process -FilePath $innoPackage -ArgumentList $installArgs -WindowStyle Hidden -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw 'Portable Inno toolchain unavailable' }
+          $view=Join-Path $root 'target-assets'
+          New-Item -ItemType Directory -Path $view | Out-Null
+          $manifest=Get-Content (Join-Path $target 'ops-release-manifest-v2.json') -Raw | ConvertFrom-Json
+          foreach ($file in @('ops-release-manifest-v2.json','release-payload-inventory.json',$manifest.archive.filename)) { Copy-Item -LiteralPath (Join-Path $target $file) -Destination $view }
+          $setup=Join-Path $root 'target-setup'
+          Run-Checked @('-B','tools/build_install_ux_1.py','--repo',$repo,'--release-dir',$view,'--native-entry-dir',$native,'--output-root',$setup,'--iscc',(Join-Path $innoRoot 'ISCC.exe'),'--official-installer',$innoPackage)
+          $distribution=Join-Path $root 'distribution'
+          Run-Checked @('-B','tools/build_maintenance_assets.py','--release-dir',$view,'--native-dir',$native,'--setup-dir',$setup,'--output',$distribution)
+          foreach ($file in @('ops-release-manifest-v2.json','release-payload-inventory.json',$manifest.archive.filename)) { Copy-Item -LiteralPath (Join-Path $view $file) -Destination $distribution }
+          $expected='{"Infinite-Canvas-Enterprise-ice-2026.12.3-c3883dfaef1d-win-x64.zip":"d5f5ba4efe5367f7c37f30963a66f0bb9c0333e880ac82ffc5568ec0921f7274","InfiniteCanvas.exe":"9de4d8f19c7263c570584702753f7f48c182eed4f7ef218c69a4b70708e56f76","InfiniteCanvasSetup.exe":"ece74b51b94ebbbc4e50c391d844954c0d27eb2aef4b04ce55c7fd2b05659657","maintenance-tools-v1.json":"feab1f7ee03f3302d50cc9087c446d929f6505a796e7e616e4ac0207502f196e","native-entry-build-record.json":"492777a2581e3c17f9840f0b50ea58284ed91b2946750b51a1d566e6263230af","ops-release-manifest-v2.json":"422e89698588defa8cdbc431edf512a7561c2eac2713c50be0fb83a29986c1ea","release-payload-inventory.json":"f6332fc084dd7a0d4c60e9c6de875d0527f8a9459d0fd4cc2cf4b504ec989453","unsigned-installer-build-record.json":"650d15346f26b5e26d3eb6f52cb60998c65b5772e35469afeaf3a1598f359e41"}' | ConvertFrom-Json -AsHashtable
+          $outputs=@(Get-ChildItem -LiteralPath $distribution -File)
+          if ($outputs.Count -ne 8 -or $expected.Count -ne 8) { throw 'A single installer and seven supporting assets are required' }
+          foreach ($output in $outputs) {
+            $actual=(Get-FileHash -LiteralPath $output.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expected[$output.Name]) { throw ('Rebuilt asset differs from the accepted bytes: '+$output.Name+' '+$actual) }
+          }
+      - name: Verify frozen main, stage assets, and publish as Latest
+        shell: pwsh
+        env:
+          RELEASE_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $repository=$env:GITHUB_REPOSITORY
+          if ($repository -ne 'MEIS-DaCaiTou/Infinite-Canvas-Enterprise') { throw 'Unexpected repository' }
+          $tag='v2026.12.3'
+          $head=(git rev-parse HEAD).Trim()
+          if ($head -ne 'c3883dfaef1d25bc9ff9315e89a9e2bbc59be0ca' -or (git show -s --format=%T HEAD).Trim() -ne 'b7fb609906832e7c366457d040758ee8f5cf9c0c') { throw 'Unexpected release source' }
+          $headers=@{'Authorization'=('Bearer '+$env:RELEASE_TOKEN);'Accept'='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
+          $api='https://api.github.com/repos/'+$repository
+          $runs=Invoke-RestMethod -Uri ($api+'/actions/runs?head_sha='+$head+'&event=push&per_page=100') -Headers $headers
+          $enterprise=$runs.workflow_runs | Where-Object { $_.head_branch -eq 'main' -and $_.name -eq 'Enterprise checks' } | Sort-Object run_attempt -Descending | Select-Object -First 1
+          if ($enterprise.conclusion -ne 'success') { throw 'Frozen main Enterprise check is not successful' }
+          $nativeHead='57f46169bfc016084284deb7e2a451f0d41f20cc'
+          git diff --quiet $nativeHead $head -- installer/windows .gitattributes tools/build_native_entry.py tools/build_install_ux_1.py
+          if ($LASTEXITCODE -ne 0) { throw 'Previously checked native sources differ from the final build' }
+          $nativeRuns=Invoke-RestMethod -Uri ($api+'/actions/runs?head_sha='+$nativeHead+'&event=push&per_page=100') -Headers $headers
+          $fixed=$nativeRuns.workflow_runs | Where-Object { $_.head_branch -eq 'main' -and $_.name -eq 'Native fixed entry checks' } | Sort-Object run_attempt -Descending | Select-Object -First 1
+          if ($fixed.conclusion -ne 'success') { throw 'Native inputs have no successful fixed entry check' }
+          $branch=Invoke-RestMethod -Uri ($api+'/branches/main') -Headers $headers
+          if ($branch.commit.sha -ne $head) { throw 'Main no longer matches the tested source' }
+          $notes=@'
+          ## 无限画布企业版 2026.12.3 · Windows x64
+
+          下载 `InfiniteCanvasSetup.exe`。首次安装选择空目录。升级时停止服务并关闭旧启动窗口，选择原安装目录和「升级到 2026.12.3（保留数据）」。
+
+          - 一个安装包完成正式 2026.11.1、11.2 和 11.3 的 Schema v4→v6 迁移及 Windows 登记，保留账号、画布、素材、配置和安装身份。
+          - 运行锁按安装目录隔离。确认安装归属、进程创建时间和端口后，会自动收尾崩溃遗留的自身锁。升级会安全处理经核验的 SQLite WAL，保留已提交事务。
+          - 升级后的健康检查失败时，自动恢复旧程序和数据库备份。
+          - 此版本替代 2026.12.2 和随附的 2026.12.1 Schema v4 预置安装包。
+
+          安装包 SHA-256 为 `ece74b51b94ebbbc4e50c391d844954c0d27eb2aef4b04ce55c7fd2b05659657`。
+          '@
+          $old=Invoke-RestMethod -Uri ($api+'/releases/tags/v2026.12.2') -Headers $headers
+          if ($old.id -ne 474817532 -or 'InfiniteCanvasSetup-2026.12.1-Schema4-Staging.exe' -notin $old.assets.name) { throw 'Earlier two-stage release could not be verified' }
+          $all=[array](Invoke-RestMethod -Uri ($api+'/releases?per_page=100') -Headers $headers)
+          $candidates=@($all | Where-Object tag_name -eq $tag)
+          if ($candidates.Count -gt 1) { throw 'Duplicate release tag' }
+          if ($candidates.Count -eq 1) {
+            $draft=$candidates[0]
+            if ($draft.target_commitish -ne $head) { throw 'The version is already bound' }
+            if (!$draft.draft -and $draft.assets.Count -ne 8) { throw 'Published release asset set is incomplete' }
+          } else {
+            $ref=Invoke-WebRequest -Uri ($api+'/git/ref/tags/'+$tag) -Headers $headers -SkipHttpErrorCheck
+            if ($ref.StatusCode -ne 404) { throw 'Release tag already exists or could not be checked' }
+            $payload=@{tag_name=$tag;target_commitish=$head;name='无限画布企业版 2026.12.3';body=$notes;draft=$true;prerelease=$false;make_latest='false'} | ConvertTo-Json -Compress
+            $draft=Invoke-RestMethod -Method Post -Uri ($api+'/releases') -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($payload))
+          }
+          $upload=[Uri]($draft.upload_url.Split('{')[0])
+          if ($upload.Scheme -ne 'https' -or $upload.Host -ne 'uploads.github.com') { throw 'Unexpected upload endpoint' }
+          $assetApi=$api+'/releases/'+$draft.id+'/assets'
+          $staged=[array](Invoke-RestMethod -Uri ($assetApi+'?per_page=100') -Headers $headers)
+          $distribution=Join-Path $env:RUNNER_TEMP 'ICE-dec-single/distribution'
+          $expected='{"Infinite-Canvas-Enterprise-ice-2026.12.3-c3883dfaef1d-win-x64.zip":"d5f5ba4efe5367f7c37f30963a66f0bb9c0333e880ac82ffc5568ec0921f7274","InfiniteCanvas.exe":"9de4d8f19c7263c570584702753f7f48c182eed4f7ef218c69a4b70708e56f76","InfiniteCanvasSetup.exe":"ece74b51b94ebbbc4e50c391d844954c0d27eb2aef4b04ce55c7fd2b05659657","maintenance-tools-v1.json":"feab1f7ee03f3302d50cc9087c446d929f6505a796e7e616e4ac0207502f196e","native-entry-build-record.json":"492777a2581e3c17f9840f0b50ea58284ed91b2946750b51a1d566e6263230af","ops-release-manifest-v2.json":"422e89698588defa8cdbc431edf512a7561c2eac2713c50be0fb83a29986c1ea","release-payload-inventory.json":"f6332fc084dd7a0d4c60e9c6de875d0527f8a9459d0fd4cc2cf4b504ec989453","unsigned-installer-build-record.json":"650d15346f26b5e26d3eb6f52cb60998c65b5772e35469afeaf3a1598f359e41"}' | ConvertFrom-Json -AsHashtable
+          foreach ($file in (Get-ChildItem -LiteralPath $distribution -File)) {
+            $digest='sha256:'+$expected[$file.Name]
+            $already=@($staged | Where-Object name -eq $file.Name)
+            if ($already.Count -gt 1) { throw 'Duplicate release asset' }
+            if ($already.Count -eq 1) { $asset=$already[0] }
+            else {
+              if (!$draft.draft) { throw 'Published assets cannot be replaced' }
+              $uri=$upload.AbsoluteUri+'?name='+[Uri]::EscapeDataString($file.Name)
+              $asset=Invoke-RestMethod -Method Post -Uri $uri -Headers $headers -ContentType 'application/octet-stream' -InFile $file.FullName -TimeoutSec 320
+            }
+            if ($asset.name -ne $file.Name -or $asset.size -ne $file.Length -or $asset.state -ne 'uploaded' -or $asset.digest -ne $digest) { throw ('Asset upload did not match: '+$file.Name) }
+          }
+          $staged=[array](Invoke-RestMethod -Uri ($assetApi+'?per_page=100') -Headers $headers)
+          if ($staged.Count -ne 8 -or @($staged | Where-Object { ('sha256:'+$expected[$_.name]) -ne $_.digest }).Count) { throw 'Draft asset set differs from accepted bytes' }
+          $branch=Invoke-RestMethod -Uri ($api+'/branches/main') -Headers $headers
+          if ($branch.commit.sha -ne $head) { throw 'Main changed while staging assets' }
+          $new=$draft
+          if ($draft.draft) {
+            $new=Invoke-RestMethod -Method Patch -Uri ($api+'/releases/'+$draft.id) -Headers $headers -ContentType 'application/json' -Body '{"draft":false,"make_latest":"true"}'
+          }
+          for ($attempt=0; $attempt -lt 6; $attempt++) {
+            $latest=Invoke-RestMethod -Uri ($api+'/releases/latest') -Headers @{'Accept'='application/vnd.github+json'}
+            $ref=Invoke-RestMethod -Uri ($api+'/git/ref/tags/'+$tag) -Headers $headers -SkipHttpErrorCheck
+            if (!$new.draft -and $latest.id -eq $new.id -and $ref.object.sha -eq $head -and $latest.assets.Count -eq 8) { break }
+            Start-Sleep -Seconds 5
+          }
+          if ($new.draft -or $latest.id -ne $new.id -or $ref.object.sha -ne $head -or $latest.assets.Count -ne 8) { throw 'Public release readback failed' }
+          foreach ($asset in $latest.assets) {
+            if (('sha256:'+$expected[$asset.name]) -ne $asset.digest) { throw ('Public digest differs: '+$asset.name) }
+          }
+          $prefix='> 此版本和随附的 2026.12.1 预置安装包已由 [2026.12.3 单安装包](https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/releases/tag/v2026.12.3) 替代。安装或升级请使用新版。'
+          if (!$old.body.StartsWith($prefix)) {
+            $oldPayload=@{body=$prefix+[Environment]::NewLine+[Environment]::NewLine+$old.body;prerelease=$true;make_latest='false'} | ConvertTo-Json -Compress
+            $old=Invoke-RestMethod -Method Patch -Uri ($api+'/releases/'+$old.id) -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($oldPayload))
+          }
+          if (!$old.prerelease -or !$old.body.StartsWith($prefix)) { throw 'Old release supersession was not recorded' }
+          Write-Output $latest.html_url
