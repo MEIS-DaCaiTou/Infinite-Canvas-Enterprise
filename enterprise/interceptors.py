@@ -13,7 +13,6 @@
 import json
 import os
 import ipaddress
-import hashlib
 import socket
 import re
 import subprocess
@@ -30,6 +29,10 @@ from starlette.concurrency import run_in_threadpool
 from enterprise import db as edb
 from enterprise import ws as enterprise_ws
 from enterprise import history_records
+from enterprise.history_records import (
+    PROTECTED_LOCAL_RESOURCE_PREFIXES as _PROTECTED_LOCAL_RESOURCE_PREFIXES,
+    history_id_for_record, history_resource_urls as _history_resource_urls,
+)
 from enterprise import collection_query
 from enterprise import local_uploads
 from enterprise.history_query_index import HistoryQueryCache, HistoryQueryIndex
@@ -66,14 +69,6 @@ _STREAM_PREFIXES = (
 
 _PUBLIC_ASSET_PREFIXES = (
     "/assets/images/",
-)
-
-_PROTECTED_LOCAL_RESOURCE_PREFIXES = (
-    "/assets/input/",
-    "/assets/output/",
-    "/assets/uploads/",
-    "/assets/library/",
-    "/output/",
 )
 
 _CANVAS_DATA_DIR = PATH_ROOTS.DATA_ROOT / "canvases"
@@ -1464,48 +1459,6 @@ def _load_history_records() -> list[dict]:
         return []
 
 
-def _history_timestamp_key(value: Any) -> str:
-    if isinstance(value, (int, float)):
-        return f"{float(value):.6f}"
-    text = str(value or "").strip()
-    try:
-        return f"{float(text):.6f}"
-    except Exception:
-        return text
-
-
-def _history_resource_urls(record: Any, found: Optional[list[str]] = None) -> list[str]:
-    found = found if found is not None else []
-    if isinstance(record, str):
-        resource_url = normalize_resource_url(record)
-        if _is_protected_resource(resource_url) and resource_url not in found:
-            found.append(resource_url)
-    elif isinstance(record, dict):
-        for child in record.values():
-            _history_resource_urls(child, found)
-    elif isinstance(record, list):
-        for child in record:
-            _history_resource_urls(child, found)
-    return found
-
-
-def history_id_for_record(record: Mapping[str, Any]) -> str:
-    """Return a stable enterprise history identifier without rewriting history.json."""
-    urls = _history_resource_urls(record)
-    identity = {
-        "type": str(record.get("type") or "zimage"),
-        "timestamp": _history_timestamp_key(record.get("timestamp")),
-        "resource_url": urls[0] if urls else "",
-        "task_id": str(record.get("task_id") or ""),
-        "request_id": str(record.get("request_id") or ""),
-        "prompt_id": str(record.get("prompt_id") or ""),
-        "prompt": str(record.get("prompt") or ""),
-        "model": str(record.get("model") or ""),
-    }
-    raw = json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return "hist_" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
-
-
 def _history_record_type(record: Mapping[str, Any]) -> str:
     return str(record.get("type") or "zimage")
 
@@ -1624,7 +1577,7 @@ def _history_records_from_generation_payload(data: Any, *, output_urls: list[str
     response_urls = set(output_urls if output_urls is not None else _history_resource_urls(data))
     response_task_id = str(data.get("task_id") or data.get("request_id") or data.get("prompt_id") or "").strip()
     matches = []
-    for record in _load_history_records():
+    for record in history_records.generation_candidates(_HISTORY_FILE, _load_history_records):
         if response_task_id and _history_record_task_id(record) == response_task_id:
             matches.append(record)
             break

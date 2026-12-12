@@ -97,6 +97,7 @@ def build_supervisor(
     max_restarts: int = 5,
     emit_secret: bool = False,
     ignore_upstream_stop: bool = False,
+    listener_loss: Path | None = None,
 ) -> RuntimeSupervisor:
     upstream_port = free_port()
     gateway_port = free_port()
@@ -120,7 +121,7 @@ def build_supervisor(
                 "upstream",
                 upstream_port,
                 emit_secret=emit_secret,
-                ignore_runtime_stop=ignore_upstream_stop,
+                ignore_runtime_stop=ignore_upstream_stop, upstream_down_file=listener_loss,
             ),
             "gateway": fixture_spec("gateway", gateway_port, upstream_down_file=upstream_down_file),
         },
@@ -805,6 +806,26 @@ def _run_cli_lifecycle_phase_worker(
     except Exception as exc:
         _write_lifecycle_report(report_path, {"result": "fail", "phase": phase, "error_type": type(exc).__name__, "error": str(exc)})
         return 2
+
+
+def test_live_process_loses_listener_and_only_upstream_restarts(tmp_path: Path) -> None:
+    trigger = tmp_path / "drop-listener"
+    supervisor = build_supervisor(tmp_path / "runtime", listener_loss=trigger)
+    thread = start_supervisor(supervisor)
+    try:
+        wait_for(lambda: supervisor.state["state"] == "healthy")
+        upstream = supervisor.roles["upstream"]
+        before = upstream.process
+        gateway = supervisor.roles["gateway"].process
+        trigger.touch()
+        wait_for(lambda: upstream.health == "listener_missing")
+        assert before is not None and before.poll() is None
+        trigger.unlink()
+        wait_for(lambda: upstream.state == "healthy" and upstream.process is not before, seconds=25)
+        assert supervisor.roles["gateway"].process is gateway
+        assert upstream.restart_count == 1
+    finally:
+        stop_supervisor(supervisor, thread)
 
 
 def test_role_isolation_and_stop() -> None:

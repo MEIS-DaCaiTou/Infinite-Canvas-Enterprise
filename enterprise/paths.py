@@ -98,15 +98,22 @@ def _assert_no_reparse(path: Path, label: str) -> None:
     current = anchor
     for component in path.parts[1:]:
         current = current / component
-        try:
-            info = os.lstat(current)
-        except FileNotFoundError:
+        if not _check_path_component(current, label):
             break
-        except OSError as exc:
-            raise PathRootsError("PATH_LSTAT_FAILED", label) from exc
-        attrs = getattr(info, "st_file_attributes", 0)
-        if stat.S_ISLNK(info.st_mode) or attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
-            raise PathRootsError("PATH_REPARSE_FORBIDDEN", label)
+
+
+def _check_path_component(path: Path, label: str) -> bool:
+    """Check one child of an already validated directory."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise PathRootsError("PATH_LSTAT_FAILED", label) from exc
+    attrs = getattr(info, "st_file_attributes", 0)
+    if stat.S_ISLNK(info.st_mode) or attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
+        raise PathRootsError("PATH_REPARSE_FORBIDDEN", label)
+    return True
 
 
 def _same_volume(left: Path, right: Path) -> bool:
@@ -403,15 +410,18 @@ def _assert_portable_operation_target_allowed(
     app_root: Path,
     label: str,
 ) -> None:
-    app_root = _normalise(app_root, "APP_ROOT")
+    app_root = _normalise(app_root, "APP_ROOT").resolve()
     _assert_no_reparse(candidate, label)
+    # Compare expanded Windows paths without changing the caller's output path.
+    candidate = candidate.resolve()
+    release_root = roots.RELEASE_ROOT.resolve()
     if (
         _key(candidate) == _key(app_root)
         or _inside(candidate, app_root)
         or _inside(app_root, candidate)
     ):
         raise PathRootsError("OPS_TARGET_APP_ROOT_OVERLAP", label)
-    if _key(candidate) == _key(roots.RELEASE_ROOT) or _inside(candidate, roots.RELEASE_ROOT):
+    if _key(candidate) == _key(release_root) or _inside(candidate, release_root):
         raise PathRootsError("OPS_TARGET_RELEASE_ROOT_FORBIDDEN", label)
 
 

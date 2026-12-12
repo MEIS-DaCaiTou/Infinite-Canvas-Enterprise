@@ -14,11 +14,12 @@ import re
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
 
 from enterprise.runtime import performance
-from enterprise.paths import PathRootsError, _assert_no_reparse
+from enterprise.paths import PathRootsError, _assert_no_reparse, _check_path_component
 
 
 class TaskAlreadyExists(ValueError):
@@ -84,27 +85,30 @@ class CanvasTaskJournal:
 
     def get(self, task_id: str) -> dict | None:
         with self._lock:
-            path = self._path(task_id)
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-            except FileNotFoundError:
-                return None
-            if not isinstance(data, dict) or data.get("id") != task_id or data.get("journal_version") != 1:
-                raise ValueError("Invalid canvas task record")
-            for field in ("result", "comfy_receipt", "comfy_queue", "reconciliation", "auto_recovery"):
-                if data.get(field) is not None and not isinstance(data[field], dict):
-                    raise ValueError(f"Invalid canvas task field: {field}")
-            receipts = data.get("provider_receipts")
-            if receipts is not None and (not isinstance(receipts, list) or any(
-                not isinstance(item, dict)
-                or item.get("state") is not None and not isinstance(item["state"], str)
-                or item.get("result") is not None and not isinstance(item["result"], dict)
-                for item in receipts
-            )):
-                raise ValueError("Invalid canvas task provider receipts")
-            if data.get("status") is not None and not isinstance(data["status"], str):
-                raise ValueError("Invalid canvas task status")
-            return data
+            return self._read_record(self._path(task_id), task_id)
+
+    @staticmethod
+    def _read_record(path, task_id):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        if not isinstance(data, dict) or data.get("id") != task_id or data.get("journal_version") != 1:
+            raise ValueError("Invalid canvas task record")
+        for field in ("result", "comfy_receipt", "comfy_queue", "reconciliation", "auto_recovery"):
+            if data.get(field) is not None and not isinstance(data[field], dict):
+                raise ValueError(f"Invalid canvas task field: {field}")
+        receipts = data.get("provider_receipts")
+        if receipts is not None and (not isinstance(receipts, list) or any(
+            not isinstance(item, dict)
+            or item.get("state") is not None and not isinstance(item["state"], str)
+            or item.get("result") is not None and not isinstance(item["result"], dict)
+            for item in receipts
+        )):
+            raise ValueError("Invalid canvas task provider receipts")
+        if data.get("status") is not None and not isinstance(data["status"], str):
+            raise ValueError("Invalid canvas task status")
+        return data
 
     def _scan_records(self, counts: dict | None = None):
         _assert_no_reparse(self.root, "CANVAS_TASK_ROOT")
@@ -114,24 +118,36 @@ class CanvasTaskJournal:
             paths = list(self.root.iterdir())
         except FileNotFoundError:
             return
-        for path in paths:
-            if not path.match("*.json"):
-                continue
-            if counts is not None:
-                performance.observe("startup.receipts_seen", 0)
+        def read_child(path):
             try:
-                record = self.get(path.stem)
+                # The scan already checked every ancestor. Still reject linked
+                # entries individually, and validate identity before dispatch.
+                if not re.fullmatch(r"[A-Za-z0-9_-]{1,160}", path.stem):
+                    raise ValueError("Invalid canvas task identifier")
+                if not _check_path_component(path, "CANVAS_TASK_RECORD"):
+                    raise FileNotFoundError
+                record = self._read_record(path, path.stem)
+                return record, None if record is not None else "unreadable"
             except (OSError, ValueError, PathRootsError) as exc:
+                inaccessible = isinstance(exc, OSError) or getattr(exc, "code", "") == "PATH_LSTAT_FAILED"
+                return None, "unreadable" if inaccessible else "corrupt"
+
+        files = [path for path in paths if path.match("*.json")]
+        # Only reads overlap. Consume in directory order under the journal lock.
+        # Bound outstanding results even for a large directory of terminal jobs.
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = pool.map(read_child, files, buffersize=16)
+            for path, (record, reason) in zip(files, results):
                 if counts is not None:
-                    reason = "unreadable" if isinstance(exc, OSError) else "corrupt"
-                    counts[reason] = counts.get(reason, 0) + 1
-                    if counts[reason] <= 5:
-                        logging.getLogger(__name__).warning(
-                            "Canvas task record requires review: %r (%s)", path.name, reason,
-                        )
-                continue
-            if record is not None:
-                yield record
+                    performance.observe("startup.receipts_seen", 0)
+                    if reason:
+                        counts[reason] = counts.get(reason, 0) + 1
+                        if counts[reason] <= 5:
+                            logging.getLogger(__name__).warning(
+                                "Canvas task record requires review: %r (%s)", path.name, reason,
+                            )
+                if record is not None:
+                    yield record
 
     def get_for_display(self, task_id: str) -> dict | None:
         record = self.get(task_id)

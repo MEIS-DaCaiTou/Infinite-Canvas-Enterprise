@@ -2,6 +2,15 @@
 
 Status: merged by PR #78 at `a00a2fd2807b41a9fee3c267ee1116986b52fd7e`; detached service-host startup was subsequently fixed by PR #79 at `396cccc68d63bd16393a2cb72d24e4a48fcf47cb`. These repository facts do not mean production switched supervisors or installed a Windows Service.
 
+## 2026-12-12 稳定性候选改动
+
+现场报告中的 75 条历史警告记录的是失败调用，无法据此确定永久丢失条数。12 月 9 日曾出现监听丢失，现有资料不能确定首次 Windows 接受连接异常的诱因。以下为待发布修订。
+
+- 历史仍是 JSON 列表。持有文档锁时先写同目录 `history.json.pending`，再发布完整历史并清除待登记批次。下次正常启动、写入或删除前可完成补写。已发布但未清除的批次按完整行及顺序辨认。只补登记，不调用模型。若暂存本身失败或历史损坏，应保留结果、原文件和诊断，检查磁盘、权限与备份。旧版本不能自动处理待登记文件。
+- `history_append_failed` 在日志记录阶段、异常类别、系统错误码与批量大小。`history.queue_wait`、`history.commit`、`json.decode`、`json.encode`、`json.flush`、`json.replace` 供区分排队、解析、编码、刷盘和替换。性能汇总带进程号和 Unix 时间。
+- 启动扫描只并行读取，按序处理回执，继续核对目录、文件、供应商受理状态与派发标记。未完成启动不提前报告健康。运行中的业务服务出现 `listener_missing` 后约一秒再次探测，继续使用配置的连续失败次数、进程归属核验、退避和重启上限。网关单独计时。
+- 备份及恢复演练见 [OPS-2A](OPS-2A-PRODUCTION-OPS-TOOLKIT-2026-07.md)。以下章节保留原阶段背景。
+
 ## Scope
 
 STAB-1 moves the enterprise `3001` upstream and `8000` gateway lifecycle out

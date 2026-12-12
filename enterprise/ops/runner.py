@@ -23,6 +23,7 @@ import sys
 import time
 import uuid
 from collections import Counter
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -39,25 +40,15 @@ from enterprise.ops.update.errors import OnlineUpdateError
 from enterprise.ops.update.providers import GitHubReleasesProvider, LocalFixtureProvider
 from enterprise.ops.update.service import OnlineUpdateService
 from enterprise.config import PATH_ROOTS
-from enterprise.paths import resolve_operation_target, validate_new_operation_directory
-
-
-# Defaults are anchored outside APP_ROOT.  Command-specific explicit targets
-# remain operation arguments and are not root overrides.
-DEFAULT_ARTIFACT_DIR = str(PATH_ROOTS.STAGING_ROOT / "reports")
-DEFAULT_BACKUP_DIR = str(PATH_ROOTS.BACKUP_ROOT)
-DEFAULT_LOG_FILE = str(PATH_ROOTS.LOG_ROOT / "ops" / "jobs.jsonl")
-SAMPLE_LIMIT = 20
-
-CRITICAL_RUNTIME_PATHS = (
-    "data",
-    "assets",
-    "output",
-    "history.json",
-    "data/enterprise.db",
-    "enterprise.env",
-    "API/.env",
+from enterprise.history_records import history_id_for_record
+from enterprise.paths import (
+    PORTABLE_RELEASE_PROFILE, PortableRootInputs, resolve_database_path,
+    resolve_operation_target, validate_new_operation_directory,
 )
+from enterprise.release.current_release import resolve_portable_path_roots
+
+
+SAMPLE_LIMIT = 20
 
 REQUIRED_ENV_FILES = (
     "enterprise.env",
@@ -91,7 +82,6 @@ BACKUP_IGNORE_NAMES = {
 }
 
 SQLITE_BACKUP_METHOD = "sqlite3.Connection.backup"
-SQLITE_RUNTIME_NAMES = {"enterprise.db", "enterprise.db-wal", "enterprise.db-shm"}
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
@@ -110,18 +100,6 @@ def resolve_path(app_root: Path, value: str | Path) -> Path:
     if path.is_absolute():
         return path
     return app_root / path
-
-
-def resolve_output_dir(app_root: Path, value: str | Path) -> Path:
-    return resolve_operation_target(PATH_ROOTS, value, "output", app_root=app_root)
-
-
-def resolve_log_file(app_root: Path, value: str | Path) -> Path:
-    return resolve_operation_target(PATH_ROOTS, value, "log", app_root=app_root, target_type="file")
-
-
-def resolve_backup_root(app_root: Path, value: str | Path) -> Path:
-    return resolve_operation_target(PATH_ROOTS, value, "backup", app_root=app_root)
 
 
 def resolve_workspace(app_root: Path, value: str | Path) -> Path:
@@ -307,7 +285,7 @@ def collect_sqlite_summary(db_path: Path) -> dict[str, Any]:
     if not db_path.exists():
         return {"exists": False, "tables": {}, "error": "database file missing"}
     try:
-        with sqlite_connect_readonly(db_path) as conn:
+        with closing(sqlite_connect_readonly(db_path)) as conn:
             tables = sqlite_table_names(conn)
             return {
                 "exists": True,
@@ -335,73 +313,11 @@ def load_history_records(history_path: Path) -> tuple[list[dict[str, Any]], str 
     return records, None
 
 
-def normalize_resource_url(value: Any) -> str:
-    text = str(value or "").strip()
-    if not text:
-        return ""
-    parsed = urlparse(text)
-    if parsed.scheme in {"http", "https"} and parsed.netloc:
-        path = parsed.path
-    else:
-        path = text
-    path = unquote(path).replace("\\", "/")
-    if not path.startswith("/"):
-        path = "/" + path
-    if path.startswith("/assets/") or path.startswith("/output/"):
-        return path
-    return ""
-
-
-def is_protected_resource(value: str) -> bool:
-    return value.startswith("/assets/") or value.startswith("/output/")
-
-
-def history_resource_urls(record: Any, found: list[str] | None = None) -> list[str]:
-    found = found if found is not None else []
-    if isinstance(record, str):
-        resource_url = normalize_resource_url(record)
-        if is_protected_resource(resource_url) and resource_url not in found:
-            found.append(resource_url)
-    elif isinstance(record, dict):
-        for child in record.values():
-            history_resource_urls(child, found)
-    elif isinstance(record, list):
-        for child in record:
-            history_resource_urls(child, found)
-    return found
-
-
-def history_timestamp_key(value: Any) -> str:
-    if isinstance(value, (int, float)):
-        return f"{float(value):.6f}"
-    text = str(value or "").strip()
-    try:
-        return f"{float(text):.6f}"
-    except Exception:
-        return text
-
-
-def history_id_for_record(record: dict[str, Any]) -> str:
-    urls = history_resource_urls(record)
-    identity = {
-        "type": str(record.get("type") or "zimage"),
-        "timestamp": history_timestamp_key(record.get("timestamp")),
-        "resource_url": urls[0] if urls else "",
-        "task_id": str(record.get("task_id") or ""),
-        "request_id": str(record.get("request_id") or ""),
-        "prompt_id": str(record.get("prompt_id") or ""),
-        "prompt": str(record.get("prompt") or ""),
-        "model": str(record.get("model") or ""),
-    }
-    raw = json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return "hist_" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
-
-
-def history_summary(app_root: Path) -> dict[str, Any]:
-    records, error = load_history_records(app_root / "history.json")
+def history_summary(history_path: Path) -> dict[str, Any]:
+    records, error = load_history_records(history_path)
     type_counts = Counter(str(record.get("type") or "zimage") for record in records)
     return {
-        "exists": (app_root / "history.json").exists(),
+        "exists": history_path.exists(),
         "record_count": len(records),
         "type_counts": dict(sorted(type_counts.items())),
         "error": error,
@@ -441,12 +357,55 @@ def resource_url_to_path(app_root: Path, resource_url: str) -> Path | None:
     return None
 
 
-def collect_inventory(app_root: Path) -> dict[str, Any]:
-    env_files = {
-        "enterprise.env": read_env_keys(app_root / "enterprise.env"),
-        "API/.env": read_env_keys(app_root / "API" / ".env"),
+def _operation_roots(app_root: Path):
+    """Use bound portable roots, keeping the standalone legacy OPS layout."""
+    roots = PATH_ROOTS
+    # The Windows OPS wrapper runs the tools checkout with --app-root
+    # pointing at the installed release. Never read the tools machine's DB.
+    if roots.profile != PORTABLE_RELEASE_PROFILE and app_root.parent.name.lower() == "releases":
+        install = app_root.parent.parent
+        if (install / "state/current-release.json").exists():
+            roots = resolve_portable_path_roots(PortableRootInputs(
+                install, Path(os.environ.get("LOCALAPPDATA") or Path.home())))
+    # Windows may spell the bound TEMP prefix with an 8.3 name.
+    if roots.profile == PORTABLE_RELEASE_PROFILE and app_root.resolve() != roots.APP_ROOT.resolve():
+        raise ValueError("Portable OPS must use the active release")
+    return roots
+
+
+def _runtime_files(app_root: Path, roots) -> dict[str, Path]:
+    portable = roots.profile == PORTABLE_RELEASE_PROFILE
+    data = roots.DATA_ROOT if portable else app_root / "data"
+    config = roots.CONFIG_ROOT if portable else app_root
+    uploads = roots.UPLOAD_ROOT if portable else app_root
+    database = data / "enterprise.db"
+    if roots is PATH_ROOTS and app_root.resolve() == roots.APP_ROOT.resolve():
+        database = resolve_database_path(roots, os.getenv("DB_PATH"))
+    elif portable and (config / "enterprise.env").is_file():
+        for line in (config / "enterprise.env").read_text(encoding="utf-8").splitlines():
+            key, sep, value = line.partition("=")
+            if sep and key.strip() == "DB_PATH":
+                database = resolve_database_path(roots, value.strip())
+                break
+    history = data / "history.json"
+    if not portable and not history.exists() and (app_root / "history.json").exists():
+        history = app_root / "history.json"
+    return {
+        "data": data, "assets": uploads / "assets", "output": uploads / "output",
+        "history.json": history, "data/enterprise.db": database,
+        "enterprise.env": config / "enterprise.env", "API/.env": config / "API/.env",
     }
-    paths = {rel_path: path_summary(app_root, rel_path) for rel_path in CRITICAL_RUNTIME_PATHS}
+
+
+def _runtime_summary(files):
+    return {key: {**path_summary(path.parent, path.name), "path": key}
+            for key, path in files.items()}
+
+
+def collect_inventory(app_root: Path, roots=None) -> dict[str, Any]:
+    files = _runtime_files(app_root, roots or _operation_roots(app_root))
+    env_files = {key: read_env_keys(files[key]) for key in REQUIRED_ENV_FILES}
+    paths = _runtime_summary(files)
     return {
         "generated_at": utc_now(),
         "app_root": app_root.as_posix(),
@@ -454,19 +413,19 @@ def collect_inventory(app_root: Path) -> dict[str, Any]:
         "git": collect_git_summary(app_root),
         "paths": paths,
         "env_keys": env_files,
-        "sqlite": collect_sqlite_summary(app_root / "data" / "enterprise.db"),
-        "history": history_summary(app_root),
+        "sqlite": collect_sqlite_summary(files["data/enterprise.db"]),
+        "history": history_summary(files["history.json"]),
     }
 
 
 def command_inventory(args: argparse.Namespace, job_id: str, logger: OpsJobLogger) -> dict[str, Any]:
     app_root = args.app_root.resolve()
-    output_dir = resolve_output_dir(app_root, args.output_dir)
+    output_dir = args.output_dir
     report = {
         "kind": "inventory-report",
         "job_id": job_id,
         "status": "pass",
-        "inventory": collect_inventory(app_root),
+        "inventory": collect_inventory(app_root, args.roots),
     }
     report_path = output_dir / f"inventory-{job_id}.json"
     write_json(report_path, report)
@@ -477,19 +436,21 @@ def command_inventory(args: argparse.Namespace, job_id: str, logger: OpsJobLogge
 
 def command_check_data(args: argparse.Namespace, job_id: str, logger: OpsJobLogger) -> dict[str, Any]:
     app_root = args.app_root.resolve()
-    output_dir = resolve_output_dir(app_root, args.output_dir)
+    output_dir = args.output_dir
     critical: list[str] = []
     warnings: list[str] = []
 
-    db_path = app_root / "data" / "enterprise.db"
-    history_records, history_error = load_history_records(app_root / "history.json")
+    files = _runtime_files(app_root, args.roots)
+    history_path = files["history.json"]
+    db_path = files["data/enterprise.db"]
+    history_records, history_error = load_history_records(history_path)
     if history_error:
         critical.append(f"history.json could not be read: {history_error}")
     if not db_path.exists():
         critical.append("data/enterprise.db missing")
 
     result: dict[str, Any] = {
-        "critical_paths": {rel_path: path_summary(app_root, rel_path) for rel_path in CRITICAL_RUNTIME_PATHS},
+        "critical_paths": _runtime_summary(files),
         "history": {
             "record_count": len(history_records),
             "missing_owner_count": 0,
@@ -510,7 +471,7 @@ def command_check_data(args: argparse.Namespace, job_id: str, logger: OpsJobLogg
 
     if db_path.exists():
         try:
-            with sqlite_connect_readonly(db_path) as conn:
+            with closing(sqlite_connect_readonly(db_path)) as conn:
                 history_ids = {history_id_for_record(record) for record in history_records}
                 mapped_history_ids = fetch_column_values(conn, "user_history_map", "history_id")
                 history_missing_owner = history_ids - mapped_history_ids
@@ -531,7 +492,7 @@ def command_check_data(args: argparse.Namespace, job_id: str, logger: OpsJobLogg
                 )
 
                 result["canvases"] = compare_file_ids_to_owner_map(
-                    app_root,
+                    files["data"].parent,
                     conn,
                     "data/canvases",
                     "user_canvas_map",
@@ -539,14 +500,14 @@ def command_check_data(args: argparse.Namespace, job_id: str, logger: OpsJobLogg
                     warnings,
                 )
                 result["conversations"] = compare_file_ids_to_owner_map(
-                    app_root,
+                    files["data"].parent,
                     conn,
                     "data/conversations",
                     "user_conversation_map",
                     "conversation_id",
                     warnings,
                 )
-                result["resources"] = compare_resources(app_root, conn, warnings)
+                result["resources"] = compare_resources(files["assets"].parent, conn, warnings)
         except Exception as exc:
             critical.append(f"enterprise.db could not be read: {exc}")
 
@@ -624,18 +585,40 @@ def compare_resources(app_root: Path, conn: sqlite3.Connection, warnings: list[s
 
 def command_backup(args: argparse.Namespace, job_id: str, logger: OpsJobLogger) -> dict[str, Any]:
     app_root = args.app_root.resolve()
-    output_dir = resolve_output_dir(app_root, args.output_dir)
-    backup_root = resolve_backup_root(app_root, args.backup_root)
+    output_dir = args.output_dir
+    backup_root = resolve_operation_target(args.roots, args.backup_root if args.backup_root is not None
+                                           else args.roots.BACKUP_ROOT, "backup", app_root=app_root)
     backup_id = args.backup_id or f"{args.backup_type}-{compact_timestamp()}-{uuid.uuid4().hex[:8]}"
     backup_dir = backup_root / backup_id
-    validate_new_operation_directory(PATH_ROOTS, backup_dir, "backup", app_root=app_root)
-    item_summaries = [backup_item_summary(app_root, rel_path) for rel_path in BACKUP_ITEMS]
-    env_summaries = [env_file_summary(app_root, rel_path) for rel_path in REQUIRED_ENV_FILES]
+    validate_new_operation_directory(args.roots, backup_dir, "backup", app_root=app_root)
+    files = _runtime_files(app_root, args.roots)
+    base = files["data"].parent
+    portable = base != app_root
+    db_path = files["data/enterprise.db"]
+    if not db_path.is_relative_to(files["data"]):
+        raise ValueError("Configured database outside data directory requires a separate backup")
+    relative_db = db_path.relative_to(base).as_posix()
+    items = {name: app_root / name for name in BACKUP_ITEMS}
+    if portable:
+        # uploads (including CAS blobs), task receipts and history live inside data.
+        for name in ("assets", "output", "API", "history.json", "enterprise.env"):
+            items.pop(name)
+        items.update(data=files["data"], config=files["enterprise.env"].parent)
+    elif (app_root / "history.json.pending").exists():
+        items["history.json.pending"] = app_root / "history.json.pending"
+    destination = backup_dir.resolve()
+    for source in items.values():
+        if source.is_dir() and destination.is_relative_to(source.resolve()):
+            raise ValueError("Backup destination overlaps source files")
+    item_summaries = [backup_item_summary(source.parent, name) for name, source in items.items()]
+    env_summaries = [env_file_summary(base, files[key].relative_to(base).as_posix()) for key in REQUIRED_ENV_FILES]
     missing = [item["path"] for item in item_summaries if item["required"] and not item["exists"]]
     missing.extend(item["path"] for item in env_summaries if item["required"] and not item["exists"])
+    missing.extend(files[key].relative_to(base).as_posix() for key in ("history.json", "assets", "output", "data/enterprise.db")
+                   if not files[key].exists())
     warnings = sorted({f"{path} missing" for path in missing})
     dry_run = not args.execute
-    sqlite_backup_path = backup_dir / "app" / "data" / "enterprise.db"
+    sqlite_backup_path = backup_dir / "app" / relative_db
     sqlite_backup: dict[str, Any] = {
         "sqlite_backup_method": SQLITE_BACKUP_METHOD,
         "sqlite_backup_status": "dry-run" if dry_run else "pending",
@@ -647,6 +630,8 @@ def command_backup(args: argparse.Namespace, job_id: str, logger: OpsJobLogger) 
         "job_id": job_id,
         "backup_id": backup_id,
         "backup_type": args.backup_type,
+        "layout": "portable" if portable else "legacy",
+        "consistency": "sqlite-snapshot-and-file-copies",
         "status": "warn" if warnings else "pass",
         "dry_run": dry_run,
         "generated_at": utc_now(),
@@ -666,12 +651,10 @@ def command_backup(args: argparse.Namespace, job_id: str, logger: OpsJobLogger) 
         if backup_dir.exists():
             raise RuntimeError(f"backup directory already exists: {backup_dir}")
         logger.event("copy_started", backup_dir=backup_dir.as_posix())
-        copy_backup_items(app_root, backup_dir)
+        copy_backup_items(items, backup_dir, db_path)
         logger.event("sqlite_backup_started", sqlite_backup_path=sqlite_backup_path.as_posix())
         sqlite_backup = backup_sqlite_database(
-            app_root / "data" / "enterprise.db",
-            sqlite_backup_path,
-            source_database_relative_path="data/enterprise.db",
+            db_path, sqlite_backup_path, source_database_relative_path=relative_db,
         )
         manifest.update(sqlite_backup)
         if sqlite_backup["sqlite_backup_status"] == "failed":
@@ -700,7 +683,7 @@ def command_backup(args: argparse.Namespace, job_id: str, logger: OpsJobLogger) 
 
 def backup_item_summary(app_root: Path, rel_path: str) -> dict[str, Any]:
     summary = path_summary(app_root, rel_path)
-    required = rel_path in CRITICAL_RUNTIME_PATHS or rel_path in {"enterprise.env"}
+    required = rel_path in {"data", "config", "assets", "output", "enterprise.env"}
     if summary["kind"] == "file" and summary["exists"]:
         try:
             summary["sha256"] = sha256_file(app_root / rel_path)
@@ -720,28 +703,24 @@ def env_file_summary(app_root: Path, rel_path: str) -> dict[str, Any]:
     }
 
 
-def copy_backup_items(app_root: Path, backup_dir: Path) -> None:
+def copy_backup_items(items: dict[str, Path], backup_dir: Path, database: Path) -> None:
+    def ignore(directory, names):
+        folder = Path(directory)
+        ignored = set() if folder.is_relative_to(items["data"]) else set(names).intersection(BACKUP_IGNORE_NAMES)
+        if folder == database.parent:
+            ignored.update(database.name + suffix for suffix in ("", "-wal", "-shm", "-journal"))
+        return ignored
+
     target_root = backup_dir / "app"
-    for rel_path in BACKUP_ITEMS:
-        src = app_root / rel_path
+    for rel_path, src in items.items():
         if not src.exists():
             continue
         dst = target_root / rel_path
         if src.is_dir():
-            shutil.copytree(src, dst, ignore=backup_ignore)
+            shutil.copytree(src, dst, ignore=ignore)
         else:
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
-
-
-def backup_ignore(dir_path: str, names: list[str]) -> set[str]:
-    ignored = {name for name in names if name in BACKUP_IGNORE_NAMES}
-    if Path(dir_path).name == "data":
-        ignored.update(name for name in names if name in SQLITE_RUNTIME_NAMES)
-    if Path(dir_path).name == "API":
-        # Keep API/.env in production backups; it is a critical restore file.
-        ignored.discard(".env")
-    return ignored
 
 
 def backup_sqlite_database(
@@ -764,7 +743,7 @@ def backup_sqlite_database(
     try:
         if destination_path.exists():
             destination_path.unlink()
-        with sqlite_connect_readonly(source_path) as source_conn:
+        with closing(sqlite_connect_readonly(source_path)) as source_conn:
             journal_mode_row = source_conn.execute("PRAGMA main.journal_mode").fetchone()
             if not journal_mode_row or not isinstance(journal_mode_row[0], str):
                 raise RuntimeError("source database journal mode could not be inspected")
@@ -774,15 +753,15 @@ def backup_sqlite_database(
                 "source_database_sha256": sha256_file(source_path),
                 "source_database_journal_mode": journal_mode_row[0].casefold(),
             }
-            with sqlite3.connect(destination_path) as destination_conn:
+            with closing(sqlite3.connect(destination_path)) as destination_conn:
                 source_conn.backup(destination_conn)
+                if destination_conn.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                    raise RuntimeError("SQLite backup verification failed")
+                result["sqlite_quick_check"] = "ok"
+        result["sqlite_backup_size_bytes"] = destination_path.stat().st_size
+        result["sqlite_backup_sha256"] = sha256_file(destination_path)
+        result.update(source_fingerprint)
         result["sqlite_backup_status"] = "success"
-        try:
-            result["sqlite_backup_size_bytes"] = destination_path.stat().st_size
-            result["sqlite_backup_sha256"] = sha256_file(destination_path)
-            result.update(source_fingerprint)
-        except OSError:
-            pass
     except Exception as exc:
         result["sqlite_backup_status"] = "failed"
         result["sqlite_backup_error"] = str(exc)
@@ -791,7 +770,7 @@ def backup_sqlite_database(
 
 def command_validate_release(args: argparse.Namespace, job_id: str, logger: OpsJobLogger) -> dict[str, Any]:
     app_root = args.app_root.resolve()
-    output_dir = resolve_output_dir(app_root, args.output_dir)
+    output_dir = args.output_dir
     release_path = resolve_path(app_root, args.release)
     report = validate_release(release_path, job_id)
     report["app_root"] = app_root.as_posix()
@@ -804,7 +783,7 @@ def command_validate_release(args: argparse.Namespace, job_id: str, logger: OpsJ
 
 def command_prepare_upgrade(args: argparse.Namespace, job_id: str, logger: OpsJobLogger) -> dict[str, Any]:
     app_root = args.app_root.resolve()
-    output_dir = resolve_output_dir(app_root, args.output_dir)
+    output_dir = args.output_dir
     blockers: list[str] = []
     warnings: list[str] = []
     inputs: dict[str, Any] = {}
@@ -971,8 +950,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     def add_common(subparser: argparse.ArgumentParser) -> None:
         subparser.add_argument("--app-root", type=Path, default=PATH_ROOTS.APP_ROOT, help="Application root from PathRoots.")
-        subparser.add_argument("--output-dir", default=DEFAULT_ARTIFACT_DIR, help="Directory for JSON reports.")
-        subparser.add_argument("--log-file", default=DEFAULT_LOG_FILE, help="JSONL OPS job log path.")
+        subparser.add_argument("--output-dir", help="Directory for JSON reports.")
+        subparser.add_argument("--log-file", help="JSONL OPS job log path.")
         subparser.add_argument("--operator", default="", help="Optional operator name for local logs.")
         subparser.add_argument("--job-id", default="", help="Optional explicit job id.")
 
@@ -986,7 +965,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     backup = subparsers.add_parser("backup", help="Write backup manifest, and copy files only with --execute.")
     add_common(backup)
-    backup.add_argument("--backup-root", default=DEFAULT_BACKUP_DIR, help="Backup output root.")
+    backup.add_argument("--backup-root", help="Backup output root.")
     backup.add_argument("--backup-type", default="pre-upgrade", choices=("pre-upgrade", "full", "snapshot"))
     backup.add_argument("--backup-id", default="", help="Optional explicit backup id.")
     backup.add_argument("--execute", action="store_true", help="Actually copy backup files. Default is dry-run.")
@@ -1047,7 +1026,13 @@ def run(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         return (2 if report.get("status") in {"fail", "blocked"} else 0), report
     app_root = args.app_root.resolve()
     job_id = args.job_id or make_job_id(args.command)
-    log_file = resolve_log_file(app_root, args.log_file)
+    # The wrapper may run from a separate checkout. Bind inputs and outputs
+    # to the same installation before writing even the first log event.
+    roots = args.roots = _operation_roots(app_root)
+    output = args.output_dir if args.output_dir is not None else roots.STAGING_ROOT / "reports"
+    log = args.log_file if args.log_file is not None else roots.LOG_ROOT / "ops" / "jobs.jsonl"
+    args.output_dir = resolve_operation_target(roots, output, "output", app_root=app_root)
+    log_file = resolve_operation_target(roots, log, "log", app_root=app_root, target_type="file")
     logger = OpsJobLogger(log_file, job_id, args.command, args.operator)
     logger.event("started", app_root=app_root.as_posix())
     started = time.time()

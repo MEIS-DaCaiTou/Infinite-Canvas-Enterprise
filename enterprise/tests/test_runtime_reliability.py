@@ -335,3 +335,41 @@ def test_resource_batch_uses_one_transaction_and_never_steals_owner(tmp_path, mo
     assert db.record_resource_owners("bob", ["/a", "/c"]) == 1
     with sqlite3.connect(path) as connection:
         assert connection.execute("SELECT user_id FROM user_resource_map WHERE resource_url='/a'").fetchone()[0] == "alice"
+
+
+def test_upstream_missing_listener_requires_confirmation_and_safe_cleanup(tmp_path):
+    supervisor = build_supervisor(tmp_path / "runtime")
+    _configure_failed_health_probe(supervisor, state="healthy", health_failures=0)
+    upstream = supervisor.roles["upstream"]
+    upstream.process = supervisor.roles["gateway"].process
+    upstream.state = "healthy"
+    from dataclasses import replace
+    supervisor.config = replace(supervisor.config, health_interval_seconds=5, health_failure_threshold=3)
+    lost = health.HealthResult(False, "listener_missing")
+    with patch.object(supervisor, "_health_for", side_effect=[
+            lost, health.HealthResult(True, "ok"), lost, lost, lost]), patch.object(
+            supervisor, "_stop_role", return_value={"replacement_safe": True}) as stop, patch.object(
+            supervisor, "_schedule_restart") as restart:
+        supervisor._check_role_health("upstream")
+        assert 0 < upstream.next_health_at - time.monotonic() <= 1
+        supervisor._check_role_health("upstream")
+        supervisor._check_role_health("upstream")
+        supervisor._check_role_health("upstream")
+        stop.assert_not_called()
+        supervisor._check_role_health("upstream")
+        stop.assert_called_once_with("upstream", reason="health_failure")
+        restart.assert_called_once_with("upstream", reason="health_failure", exit_code=None)
+
+
+def test_starting_upstream_without_listener_still_gets_full_startup_window(tmp_path):
+    supervisor = build_supervisor(tmp_path / "runtime")
+    _configure_failed_health_probe(supervisor, state="healthy", health_failures=0)
+    upstream = supervisor.roles["upstream"]
+    upstream.process = supervisor.roles["gateway"].process
+    upstream.state = "starting"
+    upstream.started_at_monotonic = time.monotonic()
+    with patch.object(supervisor, "_health_for", return_value=health.HealthResult(False, "listener_missing")), \
+         patch.object(supervisor, "_stop_role") as stop:
+        for _ in range(5):
+            supervisor._check_role_health("upstream")
+        stop.assert_not_called()

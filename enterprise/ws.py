@@ -9,7 +9,7 @@ avoid import cycles.
 from __future__ import annotations
 
 import asyncio
-import hashlib
+from enterprise.history_records import history_id_for_record
 import json
 import time
 import uuid
@@ -44,17 +44,6 @@ _SENSITIVE_EVENT_TYPES = {
     "generation_completed",
     "generation_failed",
 }
-
-_HISTORY_IDENTITY_KEYS = (
-    "type",
-    "timestamp",
-    "resource_url",
-    "task_id",
-    "request_id",
-    "prompt_id",
-    "prompt",
-    "model",
-)
 
 _GENERATION_RESPONSE_PATHS = {
     "api/online-image",
@@ -147,37 +136,6 @@ def protected_resource_urls(value: Any, found: set[str] | None = None) -> set[st
         for child in value:
             protected_resource_urls(child, found)
     return found
-
-
-def history_timestamp_key(value: Any) -> str:
-    if isinstance(value, (int, float)):
-        return f"{float(value):.6f}"
-    text = str(value or "").strip()
-    try:
-        return f"{float(text):.6f}"
-    except Exception:
-        return text
-
-
-def history_id_for_record(record: Mapping[str, Any]) -> str:
-    urls = sorted(protected_resource_urls(record))
-    identity = {
-        "type": str(record.get("type") or "zimage"),
-        "timestamp": history_timestamp_key(record.get("timestamp")),
-        "resource_url": urls[0] if urls else "",
-        "task_id": str(record.get("task_id") or ""),
-        "request_id": str(record.get("request_id") or ""),
-        "prompt_id": str(record.get("prompt_id") or ""),
-        "prompt": str(record.get("prompt") or ""),
-        "model": str(record.get("model") or ""),
-    }
-    raw = json.dumps(
-        {key: identity.get(key, "") for key in _HISTORY_IDENTITY_KEYS},
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-    return "hist_" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
 def build_upstream_ws_url(upstream_url: str, path: str, query_string: str = "") -> str:
