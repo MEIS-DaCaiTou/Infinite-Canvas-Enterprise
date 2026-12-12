@@ -387,7 +387,8 @@ def _execute_install_request(request, *, assets, verified, target, known_folder,
                     raise SetupBridgeError("INSTALL_SETUP_BRIDGE_CLIENT_IDENTITY_FAILED")
                 from enterprise.runtime.windows_setup_source import authenticated_setup_executable
                 result = upgrade_retained(**arguments, native_entry_dir=assets / "native-entry",
-                    setup_executable=authenticated_setup_executable(client), notify_progress=notify_progress)
+                    setup_executable=authenticated_setup_executable(client), notify_progress=notify_progress,
+                    automatic_shutdown=True, resume_interrupted=True)
         return {"schema_version": RESULT_SCHEMA, "status": "succeeded", "code": "INSTALL_UPGRADE_RESULT", **result}
     if request.get("operation") in {"inspect-lifecycle", "uninstall-retain", "recover-uninstall", "reinstall-retained"}:
         from enterprise.install_lifecycle import inspect_lifecycle, uninstall_retaining_data, reinstall_retained

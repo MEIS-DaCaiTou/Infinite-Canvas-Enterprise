@@ -71,6 +71,12 @@ def _opened(path, expected, *, directory=False, marker=False):
         raise
 
 
+def check_move_available(path, expected):
+    """Check the exact file can be opened with the rights used by a move."""
+    handle = _opened(path, expected)
+    files._kernel.CloseHandle(handle)
+
+
 def rename_owned(path, destination, expected, *, directory=False):
     """Move one proven object on its current volume; no replacement or recursion."""
     handle = _opened(path, expected, directory=directory)

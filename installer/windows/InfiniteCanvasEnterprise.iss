@@ -31,6 +31,8 @@ ArchitecturesAllowed=x64compatible
 SetupArchitecture=x64
 Uninstallable=RegisterLifecycle
 UninstallFilesDir={app}\state\windows-uninstaller
+; Record the current paths in a new log, including when Setup recognizes a moved installation.
+UninstallLogMode=new
 UninstallDisplayName={#ProductNameZh} {#AppVersion} ({app})
 UninstallDisplayIcon={app}\InfiniteCanvas.exe
 OutputDir={#OutputDir}
@@ -114,6 +116,8 @@ var
   FinalizingUpgrade: Boolean;
   InspectingEntry: Boolean;
   MaintenanceSupportRebuildRequired: Boolean;
+  RelocatedSource: Boolean;
+  UpgradeNeedsTaskConfirmation: Boolean;
   UpgradeCompletionCaption: String;
   EntryState: String;
   RecommendedOperation: Integer;
@@ -217,6 +221,7 @@ begin
   else if Phase = 'verifying' then Result := '正在复核完整程序与运行环境'
   else if Phase = 'committed' then Result := '程序修复已提交，正在确认收尾'
   else if Phase = 'recovering' then Result := '正在核验上次记录并恢复一致状态'
+  else if Phase = 'STOPPING_SOURCE' then Result := '正在停止所选实例并关闭它的启动窗口'
   else if Phase = 'UPGRADING' then Result := '正在准备和切换完整新版本（原数据保留）'
   else if Phase = 'AWAITING_REGISTRATION' then Result := '正在完成 Windows 登记与最终核验'
   else if Phase = 'rolled_back' then Result := '已回退到修复前状态，仍需重新修复';
@@ -239,6 +244,7 @@ begin
   else if Pos('"phase":"verifying"', Response) > 0 then ObservedPhase := 'verifying'
   else if Pos('"phase":"committed"', Response) > 0 then ObservedPhase := 'committed'
   else if Pos('"phase":"recovering"', Response) > 0 then ObservedPhase := 'recovering'
+  else if Pos('"phase":"STOPPING_SOURCE"', Response) > 0 then ObservedPhase := 'STOPPING_SOURCE'
   else if Pos('"phase":"rolled_back"', Response) > 0 then ObservedPhase := 'rolled_back'
   else if Pos('"phase":"UPGRADING"', Response) > 0 then ObservedPhase := 'UPGRADING'
   else if Pos('"phase":"AWAITING_REGISTRATION"', Response) > 0 then ObservedPhase := 'AWAITING_REGISTRATION';
@@ -623,6 +629,7 @@ begin
   LifecycleState := '';
   UpgradeState := '';
   MaintenanceSupportRebuildRequired := False;
+  RelocatedSource := False;
   EntryState := '';
   MatchingLifecycleRelease := False;
   InstallationId := '';
@@ -679,17 +686,20 @@ begin
   if Result then begin
     InstallationId := ExtractInstallationId(Response);
     if InstallationId = '' then begin
-      LastStableCode := 'INSTALL_IDENTITY_INVALID';
+      LastStableCode := 'INSTALL_SETUP_BRIDGE_RESPONSE_INVALID';
       Result := False;
     end;
     if IsUpgradeOperation then begin
       MaintenanceSupportRebuildRequired := Pos('"maintenance_support_rebuild_required":true', Response) > 0;
+      RelocatedSource := Pos('"relocated_source":true', Response) > 0;
       if Pos('"upgrade_state":"ELIGIBLE"', Response) > 0 then UpgradeState := 'ELIGIBLE'
       else if Pos('"upgrade_state":"AWAITING_REGISTRATION"', Response) > 0 then UpgradeState := 'AWAITING_REGISTRATION'
       else if Pos('"upgrade_state":"COMPLETE"', Response) > 0 then UpgradeState := 'COMPLETE'
       else if Pos('"upgrade_state":"ROLLED_BACK"', Response) > 0 then UpgradeState := 'ROLLED_BACK'
       else if Pos('"upgrade_state":"RECOVERY_REQUIRED"', Response) > 0 then UpgradeState := 'RECOVERY_REQUIRED'
       else begin Result := False; LastStableCode := 'INSTALL_SETUP_BRIDGE_RESPONSE_INVALID'; end;
+      if MaintenanceOperation = 'inspect-upgrade' then
+        UpgradeNeedsTaskConfirmation := (UpgradeState <> 'ELIGIBLE') or (Pos('"shutdown_required":false', Response) = 0);
     end else if IsLifecycleOperation then begin
       if Pos('"lifecycle_state":"UNINSTALLED"', Response) > 0 then LifecycleState := 'UNINSTALLED'
       else if Pos('"lifecycle_state":"INSTALLED"', Response) > 0 then LifecycleState := 'INSTALLED'
@@ -844,6 +854,21 @@ begin
       '请先选择“只修复固定入口与快捷方式”，完成后再检查离线升级资格。账号、数据库和当前业务版本不会因此重建。'
   else if LastStableCode = 'INSTALL_ENTRY_UNOWNED_FILE' then
     Result := '旧固定入口的归属未能核验。请保留原安装目录并导出诊断；未覆盖该入口或初始化业务数据。'
+  else if LastStableCode = 'INSTALL_IDENTITY_PATH_MISMATCH' then
+    Result := '安装登记中的原路径与当前所选目录不同。请返回并选择登记的原安装目录。' + #13#10 +
+      '如果原目录已经移动，请保留现有目录并导出安装诊断，以便核验登记和业务数据。'
+  else if LastStableCode = 'INSTALL_IDENTITY_INVALID' then
+    Result := '所选目录的安装身份记录未能核验。请确认原安装目录，并保留记录及诊断 ZIP。'
+  else if LastStableCode = 'INSTALL_UPGRADE_SOURCE_LAUNCHER_BUSY' then
+    Result := '所选安装的启动器或入口文件仍在使用。请等待启动器操作结束，或关闭该安装的启动窗口，然后在此向导重试。'
+  else if LastStableCode = 'INSTALL_UPGRADE_SOURCE_STOP_UNCONFIRMED' then
+    Result := '未确认所选安装已停止。请等待服务停机后，在此向导重试。'
+  else if LastStableCode = 'INSTALL_UPGRADE_SOURCE_RUNTIME_UNPROVEN' then
+    Result := '后台进程的归属尚未核验。请确认所选安装及其端口后重试，必要时导出诊断。'
+  else if LastStableCode = 'INSTALL_UPGRADE_RECOVERY_PACKAGE_MISMATCH' then
+    Result := '所选安装有另一版本的升级记录。请用上次运行的同一版本安装包，在“高级维护”中恢复该升级，再运行本包。'
+  else if LastStableCode = 'INSTALL_CACHE_BUSY' then
+    Result := '后台还有维护操作在执行。请等待它结束，然后在此向导重试。'
   else if LastStableCode = 'INSTALL_ENTRY_WRITE_DENIED' then
     Result := 'Windows 拒绝写入入口或登记文件，本次操作已回退。请确认服务已停止，并关闭本安装的固定 EXE 启动窗口后重试。' + #13#10 +
       '若仍失败，请保留诊断与恢复记录，继续核查文件占用或写入权限；不要手工覆盖入口或删除锁文件。'
@@ -939,8 +964,17 @@ begin
       PrepareBundle;
       Verified := RunBridge;
       if not Verified then begin
-        ActionPage.SelectedValueIndex := 2;
-        ActionPage.SubCaptionLabel.Caption := '安装状态需要核对。请进入高级维护查看或恢复；不会重新创建业务数据。';
+        if LastStableCode = 'INSTALL_IDENTITY_PATH_MISMATCH' then
+          ActionPage.SubCaptionLabel.Caption := '检测到安装目录已变更。升级时会自动更新 Windows 登记，保留账号、画布和素材。'
+        else if LastStableCode = 'INSTALL_IDENTITY_INVALID' then
+          ActionPage.SubCaptionLabel.Caption := '所选目录的安装登记需要核对。请返回确认原安装目录，或导出安装诊断。'
+        else if (LastStableCode = 'INSTALL_ENTRY_MAINTENANCE_BUSY') or
+                FileExists(AddBackslash(SelectedInstallRoot) + 'state\install-upgrade-active.json') then
+          ActionPage.SubCaptionLabel.Caption := '检测到维护记录。下一步将核验本包是否可以继续此前的升级。'
+        else begin
+          ActionPage.SelectedValueIndex := 2;
+          ActionPage.SubCaptionLabel.Caption := '安装状态需要核对。请进入高级维护查看或恢复；不会重新创建业务数据。';
+        end;
       end else if EntryState = 'REGISTRATION_REQUIRED' then begin
         ActionPage.SelectedValueIndex := 1;
         ActionPage.SubCaptionLabel.Caption := '建议先修复启动与安装登记，再升级。账号、画布和素材保持不变。';
@@ -961,6 +995,7 @@ end;
 function RequiresStoppedService: Boolean;
 begin
   Result := ExistingEntryRepair and
+    ((MaintenanceOperation <> 'upgrade-retained') or UpgradeNeedsTaskConfirmation) and
     (MaintenanceOperation <> 'inspect-program') and
     (MaintenanceOperation <> 'inspect-lifecycle') and
     (MaintenanceOperation <> 'inspect-upgrade') and not IsCacheOperation;
@@ -1000,13 +1035,13 @@ begin
     '安装包已包含独立 Python 运行环境，无需安装 Python。';
 
   TargetPage := CreateInputDirPage(wpWelcome, '选择安装位置',
-    '已有安装请选择原位置，账号、画布和素材会保留。',
+    '升级请选择安装目前所在的目录，账号、画布和素材会保留。',
     '新安装使用空目录。默认位置可直接使用，也可以点击“浏览”更改。', False, '');
   TargetPage.Add('安装根目录：');
   TargetPage.Values[0] := DefaultInstallRoot;
   if MultipleInstalls then begin
     TargetPage.Values[0] := '';
-    TargetPage.SubCaptionLabel.Caption := '检测到多个安装，请明确选择要处理的原安装目录。';
+    TargetPage.SubCaptionLabel.Caption := '检测到多个安装。请选择这次要升级或修复的目录。';
   end;
 
   ActionPage := CreateInputOptionPage(TargetPage.ID, '安装与修复',
@@ -1125,10 +1160,15 @@ end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
-  if CurPageID <> wpPreparing then DiagnosticButton.Visible := False;
+  if CurPageID <> wpPreparing then
+    DiagnosticButton.Visible := ExistingEntryRepair and (BundleRoot <> '') and
+      ((CurPageID = ActionPage.ID) or (CurPageID = OperationPage.ID));
   if CurPageID = wpReady then begin
     StopConfirmation.Visible := RequiresStoppedService;
     StopConfirmation.Checked := False;
+    if MaintenanceOperation = 'upgrade-retained' then
+      StopConfirmation.Caption := '确认无未完成的 AI 任务，允许自动停服并关闭启动器。'
+    else StopConfirmation.Caption := '我已停止服务并关闭启动窗口，确认没有未完成的 AI 任务。';
     DesktopOption.Visible := ShouldMaintainEntry;
     LaunchOption.Visible := ShouldMaintainEntry;
   end;
@@ -1141,11 +1181,18 @@ end;
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo,
   MemoTypeInfo, MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
 begin
-  if IsUpgradeOperation then
+  if IsUpgradeOperation then begin
     Result := '操作：' + MaintenanceCaption + NewLine +
-      Space + '原安装目录：' + SelectedInstallRoot + NewLine +
-      Space + '目标版本：{#AppVersion}；账号、数据库、画布、素材、配置和安装身份保持。' + NewLine +
-      Space + '升级失败会按原流程恢复；无法确认安全时会停止并保留恢复记录。'
+      Space + '所选安装目录：' + SelectedInstallRoot + NewLine +
+      Space + '目标版本：{#AppVersion}；保留账号、数据库、画布、素材和配置。' + NewLine +
+      Space + '升级失败会按原流程恢复；无法确认安全时会停止并保留恢复记录。';
+    if RelocatedSource then
+      Result := Result + NewLine + Space + 'Windows 登记会自动更新到所选安装目录。';
+    if MaintenanceOperation = 'upgrade-retained' then
+      Result := Result + NewLine + Space + '确认后自动停止所选实例的服务并关闭其启动窗口，随后再次核验。';
+    if (UpgradeState = 'RECOVERY_REQUIRED') or (UpgradeState = 'AWAITING_REGISTRATION') then
+      Result := Result + NewLine + Space + '已找到本包的上次升级记录，将先恢复或完成登记，再决定是否继续安装。';
+  end
   else if IsLifecycleOperation then
     Result := '操作：' + MaintenanceCaption + NewLine +
       Space + '原安装目录：' + SelectedInstallRoot + NewLine +
@@ -1179,11 +1226,12 @@ begin
     SelectedInstallRoot := TargetPage.Values[0];
     Result := ValidateTarget(SelectedInstallRoot, Code);
     if not Result then begin
-      MsgBox('此位置不能安装或维护。请使用本机空目录，或选择原安装目录。' + #13#10 +
+      MsgBox('此位置不能安装或维护。新装请选择本机空目录，升级请选择已有安装所在的目录。' + #13#10 +
         '错误代码：' + Code, mbError, MB_OK);
       exit;
     end;
     WizardForm.DirEdit.Text := SelectedInstallRoot;
+    UpgradeNeedsTaskConfirmation := True;
     StopConfirmation.Checked := False;
     if ExistingEntryRepair then begin
       CredentialPage.Values[0] := '';
@@ -1202,7 +1250,9 @@ begin
   end;
   if CurPageID = wpReady then begin
     if RequiresStoppedService and not StopConfirmation.Checked then begin
-      MsgBox('请先停止本安装服务并关闭启动窗口，再勾选确认。不会取消或重新提交 AI 任务。', mbError, MB_OK);
+      if MaintenanceOperation = 'upgrade-retained' then
+        MsgBox('请确认没有未完成的 AI 任务，再允许安装器停止并关闭所选实例。', mbError, MB_OK)
+      else MsgBox('请先停止本安装服务并关闭启动窗口，再勾选确认。不会取消或重新提交 AI 任务。', mbError, MB_OK);
       Result := False;
       exit;
     end;
@@ -1667,7 +1717,7 @@ begin
       InstallProgress.Show;
       try
         if RunBridge and (UpgradeState = 'COMPLETE') then
-          UpgradeCompletionCaption := '离线升级／跨版本保留数据重装已完成。程序、固定入口、维护安装器及 Windows 登记已核验；原账号、数据库、素材、配置和安装身份保留。'
+          UpgradeCompletionCaption := '升级已完成。Windows 登记已指向所选目录，账号、数据库、画布、素材和配置已保留。'
         else begin
           LaunchOption.Checked := False;
           WizardSelectTasks('!launchafter');

@@ -16,7 +16,7 @@ from pathlib import Path
 
 from enterprise import install_cache as files
 from enterprise.fresh_install import verify_release_assets
-from enterprise.install_entry import ENTRY_NAME, _snapshot, validate_installation_record
+from enterprise.install_entry import ENTRY_NAME, _snapshot, installation_root_matches, validate_installation_record
 from enterprise.install_repair import _runtime_quiescent
 from enterprise.migrations.versioned import inspect_schema_metadata_connection
 from enterprise.ops.update.mvp import UpdateJobStore
@@ -136,7 +136,7 @@ def _source(root, assets, local):
     return _source_manifest(root, assets.manifest, local)
 
 
-def _source_manifest(root, manifest, local):
+def _source_manifest(root, manifest, local, *, require_stopped=True, allow_relocation=False):
     root = files._safe(root)
     pointer = read_current_release_result_from_state_root(root / "state")
     if (pointer.release.release_id != manifest.release_id
@@ -149,18 +149,19 @@ def _source_manifest(root, manifest, local):
     before = _snapshot(roots.STATE_ROOT / "installation.json", maximum=16384)
     if before is None:
         _fail("INSTALL_LIFECYCLE_IDENTITY_REQUIRED")
-    record = validate_installation_record(root, before)
+    record = validate_installation_record(root, before, allow_relocation=allow_relocation)
     if files._exists(roots.STATE_ROOT / "install-upgrade-active.json"):
         _fail("INSTALL_LIFECYCLE_UPGRADE_RECOVERY_REQUIRED")
     if UpdateJobStore(roots).pending_recovery_jobs(initialize=False):
         _fail("INSTALL_LIFECYCLE_UPDATE_RECOVERY_REQUIRED")
     if files._exists(roots.RUNTIME_ROOT / "runtime-reconcile.lock"):
         _fail("INSTALL_LIFECYCLE_RUNTIME_BUSY")
-    _runtime_quiescent(roots)
+    if require_stopped:
+        _runtime_quiescent(roots)
     return roots, record
 
 
-def current_source(*, install_root, local_app_data_base):
+def current_source(*, install_root, local_app_data_base, require_stopped=True, allow_relocation=False):
     """Verify the installed/retained source, independently of the tool's version.
 
     An absent program is accepted only through the existing immutable lifecycle
@@ -178,14 +179,22 @@ def current_source(*, install_root, local_app_data_base):
             _fail()
         program, _entry = _placements(roots, directory, plan)
     manifest = read_release_manifest_v2(program / "release-manifest.json")
-    roots, record = _source_manifest(root, manifest, Path(local_app_data_base))
+    roots, record = _source_manifest(
+        root, manifest, Path(local_app_data_base),
+        require_stopped=require_stopped, allow_relocation=allow_relocation,
+    )
     verify_materialized_release(program, inventory_path=program / "release-payload-inventory.json")
-    if files._exists(roots.STATE_ROOT / STATE_NAME):
-        directory, plan, state = _active(roots)
-        if state is not None and state["status"] != "INSTALLED":
-            with files._lease(directory / "runner.lock", plan["lease"]):
-                _unchanged(roots, record, plan)
-                _placements(roots, directory, plan)
+    state = _read_state(roots)
+    if state is not None:
+        # A completed receipt from the old location is history. The selected
+        # program and database are still checked at their current location.
+        relocated = allow_relocation and not installation_root_matches(root, record)
+        if not relocated or state["status"] != "INSTALLED" or files._exists(roots.STATE_ROOT / "system-update-active.lock"):
+            directory, plan, state = _active(roots)
+            if state is not None and state["status"] != "INSTALLED":
+                with files._lease(directory / "runner.lock", plan["lease"]):
+                    _unchanged(roots, record, plan)
+                    _placements(roots, directory, plan)
     return roots, record, manifest
 
 
@@ -199,15 +208,20 @@ def _state(directory, plan, status):
     _checkpoint("state_" + status.lower())
 
 
-def _active(roots):
+def _read_state(roots):
     descriptor = roots.STATE_ROOT / STATE_NAME
-    lock = roots.STATE_ROOT / "system-update-active.lock"
     state = files._read(descriptor)[0] if files._exists(descriptor) else None
     if state is not None and (set(state) != STATE_KEYS or state["schema_version"] != STATE_SCHEMA
             or not files.ID.fullmatch(str(state["operation_id"]))
             or not files.ID.fullmatch(str(state["installation_id"]))
             or not files.SHA.fullmatch(str(state["plan_sha256"])) or state["status"] not in STATES):
         _fail()
+    return state
+
+
+def _active(roots):
+    state = _read_state(roots)
+    lock = roots.STATE_ROOT / "system-update-active.lock"
     # A fully prepared fence precedes descriptor publication. Recovering a
     # death here reads its immutable plan; unknown lock formats stay blocked.
     if files._exists(lock):
@@ -417,14 +431,17 @@ def _reinstall(roots, record, *, keep_fence=False):
         return _public(plan, "INSTALLED")
 
 
-def refresh_installed_proof(roots, manifest):
+def refresh_installed_proof(roots, manifest, *, allow_relocation=False):
     """Record a new installed baseline under the offline updater's own lease.
 
     Called before any Runtime start. Old immutable lifecycle histories remain
     intact; the new pointer/native objects cannot reuse their old fingerprints.
     """
     _runtime_quiescent(roots)
-    record = validate_installation_record(roots.INSTALL_ROOT, _snapshot(roots.STATE_ROOT / "installation.json"))
+    record = validate_installation_record(
+        roots.INSTALL_ROOT, _snapshot(roots.STATE_ROOT / "installation.json"),
+        allow_relocation=allow_relocation,
+    )
     verify_materialized_release(roots.APP_ROOT, inventory_path=roots.APP_ROOT / "release-payload-inventory.json")
     operation = uuid.uuid4().hex
     directory = roots.STATE_ROOT / "install-lifecycle" / operation
