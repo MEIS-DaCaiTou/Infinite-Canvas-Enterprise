@@ -9,7 +9,7 @@
 | 主线快照 | [`c3883df`](https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/commit/c3883dfaef1d25bc9ff9315e89a9e2bbc59be0ca) 与标签 `v2026.12.3` 指向同一提交，`VERSION` 为 `2026.12.3`。 |
 | Windows 正式发行 | 2026-12-11 发布 [v2026.12.3](https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/releases/tag/v2026.12.3)，共 8 个资产。安装、升级只需 `InfiniteCanvasSetup.exe`（103,746,173 字节），无需 12.1 预置包。[发行工作流](https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/actions/runs/48750133686) |
 | 生产现场 | 12 月 12 日收到的只读检查报告对应 `2026.11.3`。有历史写入警告、业务服务中断和恢复耗时问题，尚无生产升级或问题消除的证据。 |
-| 尚未发行 | [PR #225](https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/pull/225)（`e7308aa`）仍开放。自动停服与关闭启动器、失败重试、目录移动和副本独立登记均属候选改动。 |
+| 尚未发行 | [PR #225](https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/pull/225) 涉及自动停服与关闭启动器、失败重试、目录移动和副本独立登记。[PR #227](https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/pull/227) 涉及历史补写、监听恢复、回执扫描和备份。两者均未包含在 2026.12.3 正式包中。 |
 
 **正式安装包 SHA-256** `ece74b51b94ebbbc4e50c391d844954c0d27eb2aef4b04ce55c7fd2b05659657`
 
