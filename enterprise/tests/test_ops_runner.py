@@ -267,7 +267,13 @@ def test_portable_operation_targets() -> None:
         assert external is not None
         assert Path(external["_report_path"]).is_relative_to(external_report)
 
-        for bad_target in (roots.APP_ROOT, roots.APP_ROOT / "ops_artifacts", roots.RELEASE_ROOT / "release-B", roots.INSTALL_ROOT):
+        # --app-root is expanded by the CLI even when TEMP uses an 8.3 name.
+        # A different release under the same installation must still fail.
+        other = roots.RELEASE_ROOT / "release-B"
+        other.mkdir()
+        run_ops_in_process(other, roots, "inventory", "--output-dir", "reports", expect=1)
+        for bad_target in (roots.APP_ROOT, roots.APP_ROOT / "ops_artifacts", other, roots.INSTALL_ROOT,
+                           roots.INSTALL_ROOT.resolve()):
             run_ops_in_process(
                 roots.APP_ROOT,
                 roots,

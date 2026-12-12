@@ -385,13 +385,15 @@ def _runtime_files(app_root: Path) -> dict[str, Path]:
             roots = resolve_portable_path_roots(PortableRootInputs(
                 install, Path(os.environ.get("LOCALAPPDATA") or Path.home())))
     portable = roots.profile == PORTABLE_RELEASE_PROFILE
-    if portable and app_root != roots.APP_ROOT:
+    # Windows may spell the bound TEMP prefix with an 8.3 name.
+    active = app_root.resolve() == roots.APP_ROOT.resolve()
+    if portable and not active:
         raise ValueError("Portable OPS must use the active release")
     data = roots.DATA_ROOT if portable else app_root / "data"
     config = roots.CONFIG_ROOT if portable else app_root
     uploads = roots.UPLOAD_ROOT if portable else app_root
     database = data / "enterprise.db"
-    if roots is PATH_ROOTS and app_root == roots.APP_ROOT:
+    if roots is PATH_ROOTS and active:
         database = resolve_database_path(roots, os.getenv("DB_PATH"))
     elif portable and (config / "enterprise.env").is_file():
         for line in (config / "enterprise.env").read_text(encoding="utf-8").splitlines():
@@ -617,8 +619,9 @@ def command_backup(args: argparse.Namespace, job_id: str, logger: OpsJobLogger) 
         items.update(data=files["data"], config=files["enterprise.env"].parent)
     elif (app_root / "history.json.pending").exists():
         items["history.json.pending"] = app_root / "history.json.pending"
+    destination = backup_dir.resolve()
     for source in items.values():
-        if source.is_dir() and backup_dir.is_relative_to(source):
+        if source.is_dir() and destination.is_relative_to(source.resolve()):
             raise ValueError("Backup destination overlaps source files")
     item_summaries = [backup_item_summary(source.parent, name) for name, source in items.items()]
     env_summaries = [env_file_summary(base, files[key].relative_to(base).as_posix()) for key in REQUIRED_ENV_FILES]
