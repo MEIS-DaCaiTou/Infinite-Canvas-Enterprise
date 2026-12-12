@@ -3,7 +3,7 @@
 The scanner is deliberately a conservative maintenance control, not a proof
 that static analysis can discover every possible write. It combines Python AST
 inspection, focused script inspection, stable call fingerprints, frozen
-operation counts, and W01-W50 flow anchors.
+operation counts, and active flow anchors.
 """
 
 from __future__ import annotations
@@ -18,7 +18,9 @@ from pathlib import Path
 from typing import Iterable, Sequence
 
 
-_FLOW_IDS = frozenset(f"W{number:02d}" for number in range(1, 51))
+# W25 was a tracked copy of a generated batch file. Keep its ID retired.
+# The generator and its writes remain covered by W24 (schedule_self_restart).
+_FLOW_IDS = frozenset(f"W{number:02d}" for number in range(1, 51) if number != 25)
 _SCANNED_SUFFIXES = frozenset({".bat", ".cmd", ".js", ".ps1", ".py"})
 _EXCLUDED_PREFIXES = ("enterprise/tests/", "enterprise-static/", "static/")
 _PATH_METHODS = frozenset(
@@ -605,7 +607,6 @@ _OTHER_FLOW_BY_SYMBOL: dict[tuple[str, str], str] = {
 }
 
 _SCRIPT_FLOW_BY_FILE = {
-    "_self_restart.bat": "W25",
     "tools/chrome-local-asset-importer/popup.js": "W38",
     "tools/jimeng_cli_install.ps1": "W36",
     "tools/jimeng_cli_login.ps1": "W36",
@@ -753,7 +754,7 @@ def _flow_for_operation(file: str, symbol: str) -> str:
 # W26 covers the shared runtime reconciliation guard and owned-state cleanup.
 # W09/W13/W18 include the reviewed CAS upload, chunked archive import, and existing-database boundaries.
 # W49 also covers SQLite preflight replay on a private copy of a stopped database and WAL.
-EXPECTED_SITE_MANIFEST_DIGEST = "50d1a6add55de3bf95ad8798a5ca69c1f0c8c55d4618625718c9845c8690bf00"
+EXPECTED_SITE_MANIFEST_DIGEST = "89d9b976a5092e94880ba5cfb01244623ff8484b70ae0b4a3f3b00c09b8d9a6a"
 
 FLOW_ANCHORS: tuple[FlowAnchor, ...] = (
     FlowAnchor("W01", "main.py", "startup_event"),
@@ -780,7 +781,6 @@ FLOW_ANCHORS: tuple[FlowAnchor, ...] = (
     FlowAnchor("W22", "main.py", "download_github_update_files"),
     FlowAnchor("W23", "main.py", "update_from_github"),
     FlowAnchor("W24", "main.py", "schedule_self_restart"),
-    FlowAnchor("W25", "_self_restart.bat"),
     FlowAnchor("W26", "enterprise/runtime/state.py", "RuntimeStateStore.initialize"),
     FlowAnchor("W27", "enterprise/runtime/logging.py", "RuntimeLogs.__init__"),
     FlowAnchor("W28", "enterprise/runtime/host.py", "_write_bootstrap_failure"),

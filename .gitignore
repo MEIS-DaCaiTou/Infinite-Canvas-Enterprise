@@ -24,6 +24,8 @@ python.zip
 # 本地历史和运行态数据
 history.json
 data/asset_library.json
+/data/*.json.lock
+/data/canvas-tasks/
 data/api_providers.json
 data/prompt_libraries.json
 data/projects.json
@@ -32,6 +34,11 @@ data/canvases/
 data/conversations/
 data/update_backups/
 output/
+
+# 旧版自重启脚本由 main.py 按当次进程生成
+/_self_restart.bat
+/_self_restart.sh
+/_self_restart.log
 
 # 生成资产和用户上传资产
 assets/library/
