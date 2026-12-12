@@ -303,7 +303,7 @@ begin
   Confirmation := '';
   if IsUpgradeOperation then begin
     Schema := 'enterprise-install-maintenance-request-v7';
-    if (Operation = 'upgrade-retained') or (Operation = 'recover-upgrade') then
+    if ((Operation = 'upgrade-retained') and StopConfirmation.Checked) or (Operation = 'recover-upgrade') then
       Confirmation := ',"confirm_no_active_tasks":true'
     else Confirmation := ',"confirm_no_active_tasks":false';
   end else if IsLifecycleOperation then begin
@@ -859,6 +859,8 @@ begin
       '如果原目录已经移动，请保留现有目录并导出安装诊断，以便核验登记和业务数据。'
   else if LastStableCode = 'INSTALL_IDENTITY_INVALID' then
     Result := '所选目录的安装身份记录未能核验。请确认原安装目录，并保留记录及诊断 ZIP。'
+  else if LastStableCode = 'INSTALL_UPGRADE_TASK_CONFIRMATION_REQUIRED' then
+    Result := '预检后服务或升级状态已变化。已保留当前任务，请返回确认任务已完成，再继续升级。'
   else if LastStableCode = 'INSTALL_UPGRADE_SOURCE_LAUNCHER_BUSY' then
     Result := '所选安装的启动器或入口文件仍在使用。请等待启动器操作结束，或关闭该安装的启动窗口，然后在此向导重试。'
   else if LastStableCode = 'INSTALL_UPGRADE_SOURCE_STOP_UNCONFIRMED' then
@@ -1600,6 +1602,8 @@ begin
     else SetStage('初始化企业数据库', 3);
     LastStableCode := 'INSTALL_SETUP_BRIDGE_FAILED';
     if not RunBridge then begin
+      if LastStableCode = 'INSTALL_UPGRADE_TASK_CONFIRMATION_REQUIRED' then
+        UpgradeNeedsTaskConfirmation := True;
       if LastStableCode = 'INSTALL_ENTRY_TARGET_PATH_TOO_LONG' then
         Result := '安装目录过深，请选择较短的本机路径；尚未初始化安装或业务数据。' + #13#10
       else if LastStableCode = 'INSTALL_PROGRAM_VIEW_DETACHED' then
@@ -1615,7 +1619,7 @@ begin
     if IsUpgradeOperation then begin
       if UpgradeState = 'AWAITING_REGISTRATION' then begin
         PrepareLifecycleSupport;
-        WizardForm.FinishedLabel.Caption := '程序、固定入口和维护安装器已升级；正在完成 Windows 登记，业务访问暂时暂停。原业务数据和安装身份保持。';
+        WizardForm.FinishedLabel.Caption := '程序、固定入口和维护安装器已升级；正在完成 Windows 登记，业务访问暂时暂停。原业务数据保留。';
         SetStage('等待 Windows 登记与最终核验', 6);
         exit;
       end;

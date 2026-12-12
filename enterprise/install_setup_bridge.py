@@ -128,7 +128,8 @@ def _decode_request(raw: bytes) -> dict[str, object]:
         expected.update({"operation", "confirm_no_active_tasks"})
         operation = payload.get("operation")
         if (operation not in {"inspect-upgrade", "upgrade-retained", "recover-upgrade", "finish-upgrade"}
-                or payload.get("confirm_no_active_tasks") is not (operation in {"upgrade-retained", "recover-upgrade"})):
+                or type(payload.get("confirm_no_active_tasks")) is not bool
+                or (operation != "upgrade-retained" and payload["confirm_no_active_tasks"] != (operation == "recover-upgrade"))):
             raise SetupBridgeError("INSTALL_SETUP_BRIDGE_REQUEST_INVALID")
     elif schema == LIFECYCLE_REQUEST_SCHEMA:
         expected.update({"operation", "confirm_no_active_tasks"})

@@ -125,6 +125,31 @@ def test_running_source_preflight_defers_database_read_and_never_stops_service(i
     assert protected(installed) == before
 
 
+def test_stopped_preflight_does_not_authorize_stopping_new_tasks(installed, monkeypatch):
+    import json
+    from enterprise import install_setup_bridge as bridge
+
+    root = installed["roots"].INSTALL_ROOT
+    payload = dict(schema_version=bridge.UPGRADE_REQUEST_SCHEMA, operation="upgrade-retained",
+                   install_mode="custom", install_root=str(root), username="", password="",
+                   password_confirmation="", confirm_no_active_tasks=False)
+    request = bridge._decode_request(json.dumps(payload).encode())
+    options = arguments(installed) | {"automatic_shutdown": True, "resume_interrupted": True,
+                                      "confirm_no_active_tasks": request["confirm_no_active_tasks"]}
+    before = protected(installed)
+    monkeypatch.setattr(upgrade, "_stop_source_runtime", lambda *_: pytest.fail("stopped without consent"))
+    monkeypatch.setattr(upgrade, "_source_runtime_stopped", lambda _: False)
+    closed = []
+    monkeypatch.setattr(upgrade, "_close_source_launcher", lambda *_: closed.append(True))
+    with pytest.raises(upgrade.InstallUpgradeError, match="INSTALL_UPGRADE_TASK_CONFIRMATION_REQUIRED"):
+        upgrade.upgrade_retained(**options)
+    assert not closed and not (root / "state" / upgrade.ACTIVE_NAME).exists()
+    assert protected(installed) == before
+    monkeypatch.setattr(upgrade, "_source_runtime_stopped", lambda _: True)
+    assert upgrade.upgrade_retained(**options)["upgrade_state"] == "AWAITING_REGISTRATION"
+    assert closed == [True]
+
+
 def test_busy_launcher_preflight_leaves_no_upgrade_fence_and_same_setup_can_retry(installed, monkeypatch):
     root = installed["roots"].INSTALL_ROOT
     before = protected(installed)

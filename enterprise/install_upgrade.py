@@ -559,12 +559,14 @@ def _transfer_lock(roots, token, job_id):
 def upgrade_retained(*, install_root, release_dir, native_entry_dir, setup_executable,
                      local_app_data_base, confirm_no_active_tasks=False, notify_progress=None, verified_assets=None,
                      automatic_shutdown=False, resume_interrupted=False):
-    if confirm_no_active_tasks is not True:
+    if confirm_no_active_tasks is not True and not automatic_shutdown:
         _fail("INSTALL_UPGRADE_TASK_CONFIRMATION_REQUIRED")
     root = files._safe(Path(install_root))
     assets = _upgrade_assets(release_dir, verified_assets)
     active = root / "state" / ACTIVE_NAME
     if files._exists(active):
+        if confirm_no_active_tasks is not True:
+            _fail("INSTALL_UPGRADE_TASK_CONFIRMATION_REQUIRED")
         if not resume_interrupted:
             _fail("INSTALL_UPGRADE_EXPLICIT_RECOVERY_REQUIRED")
         if notify_progress is not None:
@@ -617,7 +619,10 @@ def upgrade_retained(*, install_root, release_dir, native_entry_dir, setup_execu
     if automatic_shutdown and not retained_source:
         if notify_progress is not None:
             notify_progress("STOPPING_SOURCE", "")
-        _stop_source_runtime(roots, local_app_data_base, relocated)
+        if confirm_no_active_tasks is True:
+            _stop_source_runtime(roots, local_app_data_base, relocated)
+        elif not _source_runtime_stopped(_legacy_runtime_roots(roots, local_app_data_base, relocated) or roots):
+            _fail("INSTALL_UPGRADE_TASK_CONFIRMATION_REQUIRED")
         _close_source_launcher(entry_source, source_entry_token)
     metadata, preparation = _eligible(roots, source, assets.manifest)
     _prepare_legacy_runtime_for_rollback(roots, local_app_data_base, relocated)
