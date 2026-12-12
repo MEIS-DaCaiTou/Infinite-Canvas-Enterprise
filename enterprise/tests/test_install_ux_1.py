@@ -499,6 +499,8 @@ def test_setup_summary_distinguishes_entry_repair_from_new_install_before_confir
     assert "MatchingLifecycleRelease" in recommend
     assert "ModePage" not in source and "EnvironmentPage" not in source
     assert "TaskConfirmationPage" not in source
+    assert "(Operation = 'upgrade-retained') and StopConfirmation.Checked" in source
+    assert "LastStableCode = 'INSTALL_UPGRADE_TASK_CONFIRMATION_REQUIRED'" in source
     # Visible common paths must preflight upgrades just like the advanced path.
     assert "(ActionPage.SelectedValueIndex = 0) and (MaintenanceOperation = 'upgrade-retained')" in next_page
     assert "Result := InspectSelectedMaintenance(False)" in next_page

@@ -109,6 +109,223 @@ def finish(fixture):
         local_app_data_base=fixture["local"], verify_registration=lambda *_: None)
 
 
+def test_running_source_preflight_defers_database_read_and_never_stops_service(installed, monkeypatch):
+    root = installed["roots"].INSTALL_ROOT
+    before = protected(installed)
+    monkeypatch.setattr(upgrade, "_source_runtime_stopped", lambda _: False)
+    monkeypatch.setattr(upgrade, "_eligible", lambda *_: pytest.fail("inspected a live database"))
+    monkeypatch.setattr(upgrade, "_stop_source_runtime", lambda *_: pytest.fail("stopped an unconfirmed install"))
+
+    result = upgrade.inspect_upgrade(
+        install_root=root, release_dir=installed["target_assets"], local_app_data_base=installed["local"],
+    )
+
+    assert result["upgrade_state"] == "ELIGIBLE" and result["shutdown_required"] is True
+    assert not (root / "state" / upgrade.ACTIVE_NAME).exists()
+    assert protected(installed) == before
+
+
+def test_stopped_preflight_does_not_authorize_stopping_new_tasks(installed, monkeypatch):
+    import json
+    from enterprise import install_setup_bridge as bridge
+
+    root = installed["roots"].INSTALL_ROOT
+    payload = dict(schema_version=bridge.UPGRADE_REQUEST_SCHEMA, operation="upgrade-retained",
+                   install_mode="custom", install_root=str(root), username="", password="",
+                   password_confirmation="", confirm_no_active_tasks=False)
+    request = bridge._decode_request(json.dumps(payload).encode())
+    options = arguments(installed) | {"automatic_shutdown": True, "resume_interrupted": True,
+                                      "confirm_no_active_tasks": request["confirm_no_active_tasks"]}
+    before = protected(installed)
+    monkeypatch.setattr(upgrade, "_stop_source_runtime", lambda *_: pytest.fail("stopped without consent"))
+    monkeypatch.setattr(upgrade, "_source_runtime_stopped", lambda _: False)
+    closed = []
+    monkeypatch.setattr(upgrade, "_close_source_launcher", lambda *_: closed.append(True))
+    with pytest.raises(upgrade.InstallUpgradeError, match="INSTALL_UPGRADE_TASK_CONFIRMATION_REQUIRED"):
+        upgrade.upgrade_retained(**options)
+    assert not closed and not (root / "state" / upgrade.ACTIVE_NAME).exists()
+    assert protected(installed) == before
+    monkeypatch.setattr(upgrade, "_source_runtime_stopped", lambda _: True)
+    assert upgrade.upgrade_retained(**options)["upgrade_state"] == "AWAITING_REGISTRATION"
+    assert closed == [True]
+
+
+def test_busy_launcher_preflight_leaves_no_upgrade_fence_and_same_setup_can_retry(installed, monkeypatch):
+    root = installed["roots"].INSTALL_ROOT
+    before = protected(installed)
+    phases = []
+
+    def stop(roots, local, relocated):
+        assert roots.INSTALL_ROOT == root and local == installed["local"] and not relocated
+        phases.append("stop")
+
+    def close(path, token):
+        assert path == root / "InfiniteCanvas.exe"
+        assert token["sha256"] == installed["old_entry"].sha256
+        assert phases[-1] == "stop"
+        phases.append("close")
+        if phases.count("close") == 1:
+            raise upgrade.InstallUpgradeError("INSTALL_UPGRADE_SOURCE_LAUNCHER_BUSY")
+
+    monkeypatch.setattr(upgrade, "_stop_source_runtime", stop)
+    monkeypatch.setattr(upgrade, "_close_source_launcher", close)
+    options = arguments(installed) | {"automatic_shutdown": True, "resume_interrupted": True}
+    with pytest.raises(upgrade.InstallUpgradeError, match="INSTALL_UPGRADE_SOURCE_LAUNCHER_BUSY"):
+        upgrade.upgrade_retained(**options)
+    assert protected(installed) == before
+    assert not (root / "state" / upgrade.ACTIVE_NAME).exists()
+    assert not (root / "state/system-update-active.lock").exists()
+
+    result = upgrade.upgrade_retained(**options)
+    assert result["upgrade_state"] == "AWAITING_REGISTRATION"
+    assert phases == ["stop", "close", "stop", "close"]
+    assert finish(installed)["upgrade_state"] == "COMPLETE"
+    assert protected(installed) == before
+
+
+def test_only_owned_legacy_service_is_stopped_and_rechecked(installed, monkeypatch):
+    from enterprise.runtime import ownership, state
+
+    roots = installed["roots"]
+    local = installed["local"]
+    legacy = derive_portable_path_roots(
+        PortableRootInputs(roots.INSTALL_ROOT, local, use_legacy_shared_runtime=True), roots.APP_ROOT.name,
+    )
+    owner = ownership.ProcessIdentity(17, 12345, str(roots.APP_ROOT / "python/python.exe"))
+    calls = []
+
+    def read_lock(store):
+        assert store.root == legacy.RUNTIME_ROOT
+        return {
+            "owner_pid": owner.pid,
+            "owner_process_created_at": owner.created_at,
+            "owner_executable": owner.executable,
+        }
+
+    def stopped(runtime_roots):
+        assert runtime_roots.RUNTIME_ROOT == legacy.RUNTIME_ROOT
+        calls.append("verify")
+        return len(calls) > 1
+
+    def launch(path, command):
+        assert path == roots.APP_ROOT and command == "stop"
+        calls.append("stop")
+        return 0, {"result": "stopped"}
+
+    monkeypatch.setattr(upgrade, "_legacy_runtime_roots", lambda *_: legacy)
+    monkeypatch.setattr(upgrade, "_source_runtime_stopped", stopped)
+    monkeypatch.setattr(state.RuntimeStateStore, "read_lock", read_lock)
+    monkeypatch.setattr(ownership, "process_identity", lambda _: owner)
+    monkeypatch.setattr(upgrade.mvp, "_run_launcher", launch)
+    upgrade._stop_source_runtime(roots, local)
+    assert calls == ["verify", "stop", "verify"]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_foreign_runtime_is_never_stopped_by_setup(installed, monkeypatch, tmp_path, legacy):
+    from enterprise.runtime import state
+
+    roots = installed["roots"]
+    local = installed["local"]
+    monkeypatch.setattr(upgrade, "_legacy_runtime_roots", lambda *_: roots if legacy else None)
+    monkeypatch.setattr(upgrade, "_source_runtime_stopped", lambda _: False)
+    monkeypatch.setattr(state.RuntimeStateStore, "read_lock", lambda _: {
+        "owner_pid": 17, "owner_process_created_at": 12345,
+        "owner_executable": str(tmp_path / "another-install/python/python.exe"),
+    })
+
+    def reject_live_shared_owner(*_):
+        raise upgrade.InstallUpgradeError("INSTALL_PROGRAM_RUNTIME_BUSY")
+
+    monkeypatch.setattr(upgrade, "_prepare_legacy_runtime_for_rollback", reject_live_shared_owner)
+    monkeypatch.setattr(upgrade.mvp, "_run_launcher", lambda *_: pytest.fail("stopped a foreign service"))
+    with pytest.raises(upgrade.InstallUpgradeError, match="INSTALL_UPGRADE_SOURCE_RUNTIME_UNPROVEN"):
+        upgrade._stop_source_runtime(roots, local)
+
+
+@pytest.mark.parametrize(("keep_original", "fail_health"), [(True, False), (False, False), (True, True), (False, True)])
+def test_upgrade_adapts_a_moved_or_copied_installation(installed, tmp_path, monkeypatch, keep_original, fail_health):
+    from enterprise.release.release_manifest_v2 import read_release_manifest_v2
+
+    root = installed["roots"].INSTALL_ROOT
+    manifest = read_release_manifest_v2(installed["roots"].APP_ROOT / "release-manifest.json")
+    lifecycle.refresh_installed_proof(installed["roots"], manifest)
+    original_record = (root / "state/installation.json").read_bytes()
+    original_id = json.loads(original_record)["installation_id"]
+    original_pointer = (root / "state/current-release.json").read_bytes()
+    original_data = protected(installed)
+    selected = tmp_path / "changed-location"
+    if keep_original:
+        shutil.copytree(root, selected)
+    else:
+        assert root.resolve().is_relative_to(tmp_path.resolve()) and selected.parent.resolve() == tmp_path.resolve()
+        root.rename(selected)
+    moved = dict(installed, roots=derive_portable_path_roots(
+        PortableRootInputs(selected, installed["local"]), installed["roots"].APP_ROOT.name,
+    ))
+    preview = upgrade.inspect_upgrade(
+        install_root=selected, release_dir=moved["target_assets"], local_app_data_base=moved["local"],
+    )
+    assert preview["upgrade_state"] == "ELIGIBLE" and preview["relocated_source"]
+    assert (selected / "state/installation.json").read_bytes() == original_record
+    assert not (selected / "state" / upgrade.ACTIVE_NAME).exists()
+
+    if fail_health:
+        run_launcher = upgrade.mvp._run_launcher
+
+        def failing_health(app_root, command, **kwargs):
+            if command == "health" and app_root.name.startswith("ice-2026.07.7-"):
+                return 2, {"code": "SYSTEM_UPDATE_TARGET_HEALTH_FAILED"}
+            return run_launcher(app_root, command, **kwargs)
+
+        monkeypatch.setattr(upgrade.mvp, "_run_launcher", failing_health)
+
+    result = upgrade.upgrade_retained(**arguments(moved))
+    assert result["relocated_source"]
+    if fail_health:
+        assert result["upgrade_state"] == "ROLLED_BACK"
+        assert (selected / "state/installation.json").read_bytes() == original_record
+        assert not (selected / "state" / upgrade.ACTIVE_NAME).exists()
+        assert upgrade.inspect_upgrade(
+            install_root=selected, release_dir=moved["target_assets"], local_app_data_base=moved["local"],
+        )["upgrade_state"] == "ELIGIBLE"
+    else:
+        assert result["upgrade_state"] == "AWAITING_REGISTRATION"
+        assert finish(moved)["upgrade_state"] == "COMPLETE"
+        record = json.loads((selected / "state/installation.json").read_bytes())
+        assert Path(record["install_root"]) == selected
+        assert record["installation_id"] == result["installation_id"]
+        assert (record["installation_id"] != original_id) is keep_original
+        assert result["installation_id"] in (selected / "state/windows-maintenance/support.ini").read_text()
+
+    assert protected(moved) == original_data
+    if keep_original:
+        assert (root / "state/installation.json").read_bytes() == original_record
+        assert (root / "state/current-release.json").read_bytes() == original_pointer
+        assert protected(installed) == original_data
+
+
+def test_relocated_directory_requires_its_complete_source_launcher(installed, tmp_path):
+    from enterprise.install_entry import InstallEntryError
+
+    root = installed["roots"].INSTALL_ROOT
+    duplicate = tmp_path / "incomplete-copy"
+    shutil.copytree(root, duplicate)
+    record = duplicate / "state/installation.json"
+    before = record.read_bytes()
+    with pytest.raises(InstallEntryError, match="INSTALL_IDENTITY_PATH_MISMATCH"):
+        upgrade.validate_installation_record(duplicate, upgrade._snapshot(record))
+    (duplicate / "InfiniteCanvas.exe").write_bytes(b"MZ foreign")
+    with pytest.raises(upgrade.InstallUpgradeError, match="INSTALL_UPGRADE_SOURCE_ENTRY_UNPROVEN"):
+        upgrade.inspect_upgrade(
+            install_root=duplicate, release_dir=installed["target_assets"], local_app_data_base=installed["local"],
+        )
+
+    assert record.read_bytes() == before
+    assert (root / "state/installation.json").read_bytes() == before
+    assert not (duplicate / "state" / upgrade.ACTIVE_NAME).exists()
+
+
 def test_offline_registry_prestaging_preserves_database_and_native_recovery(installed,tmp_path):
     from enterprise.migrations.canvas_workspace import release_registry
     f=installed;area=tmp_path/'target-area'
@@ -456,6 +673,28 @@ def interrupted_at(fixture, monkeypatch, phase):
     with pytest.raises(Interrupted):
         upgrade.upgrade_retained(**arguments(fixture))
     monkeypatch.setattr(upgrade, "_checkpoint", lambda _stage: None)
+
+
+@pytest.mark.parametrize("stage", ["source_fenced", "awaiting_registration"])
+def test_confirmed_same_setup_resumes_interrupted_attempt(installed, monkeypatch, stage):
+    root = installed["roots"].INSTALL_ROOT
+    before = protected(installed)
+    interrupted_at(installed, monkeypatch, stage)
+    old = json.loads((root / "state" / upgrade.ACTIVE_NAME).read_bytes())["operation_id"]
+
+    result = upgrade.upgrade_retained(**arguments(installed), resume_interrupted=True)
+
+    assert result["upgrade_state"] == "AWAITING_REGISTRATION"
+    if stage == "source_fenced":
+        assert result["operation_id"] != old
+        state = json.loads((root / "state/install-upgrades" / old / "state.json").read_bytes())
+        assert state["state"] == "ROLLED_BACK"
+    else:
+        assert result["operation_id"] == old
+        target = result["target_release_id"]
+        assert installed["calls"].count((target, "start")) == 1
+    assert finish(installed)["upgrade_state"] == "COMPLETE"
+    assert protected(installed) == before
 
 
 def test_successful_upgrade_cannot_be_rolled_back_when_registration_is_interrupted(installed, monkeypatch):

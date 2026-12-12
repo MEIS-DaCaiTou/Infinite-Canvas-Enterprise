@@ -153,7 +153,11 @@ def validate_entry_target_paths(root: Path, release_id: str, inventory_path: Pat
         raise InstallEntryError("INSTALL_ENTRY_TARGET_PATH_TOO_LONG")
 
 
-def validate_installation_record(root: Path, before: Snapshot) -> dict:
+def installation_root_matches(root: Path, record: dict) -> bool:
+    return os.path.normcase(record["install_root"]) == os.path.normcase(str(root))
+
+
+def validate_installation_record(root: Path, before: Snapshot, *, allow_relocation=False) -> dict:
     """Validate an existing identity without creating one or changing its entry."""
     old = _document(before.data)
     if (set(old) != {"schema_version", "product", "installation_id", "install_root",
@@ -161,7 +165,7 @@ def validate_installation_record(root: Path, before: Snapshot) -> dict:
                     "release_pointer_relative", "update_protocol", "channel", "native_entry"}
             or old.get("schema_version") != RECORD_SCHEMA or old.get("product") != PRODUCT
             or not isinstance(old.get("installation_id"), str) or not INSTANCE.fullmatch(old["installation_id"])
-            or os.path.normcase(str(old.get("install_root"))) != os.path.normcase(str(root))
+            or not isinstance(old.get("install_root"), str) or not Path(old["install_root"]).is_absolute()
             or old.get("deployment_role") != "single-host" or old.get("scope") != "current-user"
             or old.get("data_relative") != "data" or old.get("config_relative") != "config"
             or old.get("release_pointer_relative") != "state/current-release.json"
@@ -175,12 +179,18 @@ def validate_installation_record(root: Path, before: Snapshot) -> dict:
             or not all(isinstance(old["native_entry"].get(key), str) and COMMIT.fullmatch(old["native_entry"][key])
                        for key in ("source_commit", "source_tree"))):
         raise InstallEntryError("INSTALL_IDENTITY_INVALID")
+    if not allow_relocation and not installation_root_matches(root, old):
+        raise InstallEntryError("INSTALL_IDENTITY_PATH_MISMATCH")
     return old
 
 
-def _record(root: Path, entry: NativeEntry, before: Snapshot | None) -> dict:
-    old = validate_installation_record(root, before) if before is not None else None
-    identity = old["installation_id"] if old else uuid.uuid4().hex
+def _record(root: Path, entry: NativeEntry, before: Snapshot | None, *,
+            allow_relocation=False, installation_id: str | None = None) -> dict:
+    old = (
+        validate_installation_record(root, before, allow_relocation=allow_relocation)
+        if before is not None else None
+    )
+    identity = installation_id or (old["installation_id"] if old else uuid.uuid4().hex)
     return {
         "schema_version": RECORD_SCHEMA, "product": PRODUCT, "installation_id": identity,
         "install_root": str(root), "deployment_role": "single-host", "scope": "current-user",

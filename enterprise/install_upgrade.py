@@ -18,7 +18,10 @@ from enterprise import install_cache as files, install_lifecycle as lifecycle
 from enterprise import install_database_preparation as database_preparation
 from enterprise import install_upgrade_support as support_cache
 from enterprise.fresh_install import VerifiedReleaseAssets, verify_release_assets
-from enterprise.install_entry import ENTRY_NAME, _record, _snapshot, verify_entry_bundle, validate_installation_record
+from enterprise.install_entry import (
+    ENTRY_NAME, _record, _snapshot, installation_root_matches, validate_installation_record, verify_entry_bundle,
+)
+from enterprise.install_repair import ProgramRepairError
 from enterprise.ops.update import mvp
 from enterprise.migrations.versioned import restore_database_backup
 from enterprise.ops.update.versions import compare_versions
@@ -27,7 +30,8 @@ from enterprise.release.current_release import (
     read_current_release_result_from_state_root, sync_state_root_directory,
 )
 from enterprise.release.release_manifest_v2 import canonical_json, read_release_manifest_v2, verify_materialized_release
-from enterprise.runtime.windows_owned_move import rename_owned, release_fence
+from enterprise.runtime.windows_install_registration import relocated_installation_id
+from enterprise.runtime.windows_owned_move import check_move_available, rename_owned, release_fence
 
 PLAN_SCHEMA = "enterprise-offline-upgrade-plan-v1"
 STATE_SCHEMA = "enterprise-offline-upgrade-state-v1"
@@ -94,20 +98,38 @@ def _source_support(root, installation_id):
         raise InstallUpgradeError(exc.code) from exc
 
 
-def _prepare_legacy_runtime_for_rollback(roots, local_app_data_base):
+def _legacy_runtime_roots(roots, local_app_data_base, relocated=False):
+    from enterprise.runtime.portable import _app_uses_legacy_shared_runtime
+
+    if not _app_uses_legacy_shared_runtime(roots.APP_ROOT):
+        return None
+    legacy = derive_portable_path_roots(
+        PortableRootInputs(roots.INSTALL_ROOT, Path(local_app_data_base), use_legacy_shared_runtime=True),
+        roots.APP_ROOT.name,
+    )
+    if relocated:
+        from enterprise.runtime.state import RuntimeStateStore
+
+        store = RuntimeStateStore(legacy.RUNTIME_ROOT)
+        files._safe(store.lock_path, missing=True)
+        owner = store.lock_owner_identity(store.read_lock())
+        source_python = roots.APP_ROOT / "python" / "python.exe"
+        if owner is None or os.path.normcase(owner.executable) != os.path.normcase(str(source_python)):
+            return None
+    return legacy
+
+
+def _prepare_legacy_runtime_for_rollback(roots, local_app_data_base, relocated=False):
     """Prove the shared slot is free before changing an old installation."""
     from enterprise.install_repair import _ports
     from enterprise.runtime.control import RuntimeController, inspect_runtime
-    from enterprise.runtime.portable import _app_uses_legacy_shared_runtime
     from enterprise.runtime.state import RuntimeStateStore
     from enterprise.runtime.supervisor import SupervisorConfig
 
-    if not _app_uses_legacy_shared_runtime(roots.APP_ROOT):
+    legacy = _legacy_runtime_roots(roots, local_app_data_base, relocated)
+    if legacy is None:
         return
-    runtime = derive_portable_path_roots(
-        PortableRootInputs(roots.INSTALL_ROOT, Path(local_app_data_base), use_legacy_shared_runtime=True),
-        roots.APP_ROOT.name,
-    ).RUNTIME_ROOT
+    runtime = legacy.RUNTIME_ROOT
     store = RuntimeStateStore(runtime)
     for path in (store.lock_path, store.state_path, store.reconcile_path, runtime / "launch-context.json"):
         files._safe(path, missing=True)
@@ -160,7 +182,7 @@ def _prepare_legacy_runtime_for_rollback(roots, local_app_data_base):
         _fail("INSTALL_PROGRAM_RUNTIME_BUSY")
 
 
-def _eligible(roots, source, target):
+def _database_update_mode(source, target):
     if compare_versions(str(source.section("identity")["release_version"]),
                         str(target.section("identity")["release_version"])) != "newer":
         _fail("INSTALL_UPGRADE_TARGET_NOT_NEWER")
@@ -170,6 +192,11 @@ def _eligible(roots, source, target):
     mode = mvp._database_contract_mode(source, target)
     if mode not in DATABASE_MODES:
         _fail("INSTALL_UPGRADE_DATABASE_CONTRACT_UNSUPPORTED")
+    return mode
+
+
+def _eligible(roots, source, target):
+    mode = _database_update_mode(source, target)
     metadata, preparation = database_preparation.inspect(roots)
     if metadata["schema_version"] not in SUPPORTED_SCHEMA_VERSIONS:
         _fail("INSTALL_UPGRADE_DATABASE_CONTRACT_UNSUPPORTED")
@@ -206,6 +233,62 @@ def _upgrade_assets(release_dir, verified_assets: VerifiedReleaseAssets | None) 
     return verified_assets
 
 
+def _source_runtime_stopped(runtime_roots):
+    try:
+        lifecycle._runtime_quiescent(runtime_roots)
+    except ProgramRepairError as exc:
+        if exc.code != "INSTALL_PROGRAM_RUNTIME_BUSY":
+            raise
+        return False
+    return True
+
+
+def _stop_source_runtime(roots, local_app_data_base, relocated=False):
+    from enterprise.runtime.ownership import process_identity, same_process
+    from enterprise.runtime.state import RuntimeStateStore
+
+    legacy = _legacy_runtime_roots(roots, local_app_data_base, relocated)
+    runtime_roots = legacy or roots
+    if _source_runtime_stopped(runtime_roots):
+        return
+
+    store = RuntimeStateStore(runtime_roots.RUNTIME_ROOT)
+    owner = store.lock_owner_identity(store.read_lock())
+    source_python = roots.APP_ROOT / "python" / "python.exe"
+    if (owner is None or os.path.normcase(owner.executable) != os.path.normcase(str(source_python))
+            or not same_process(owner, process_identity(owner.pid))):
+        if legacy is not None:
+            try:
+                _prepare_legacy_runtime_for_rollback(roots, local_app_data_base, relocated)
+            except InstallUpgradeError as exc:
+                if exc.code != "INSTALL_PROGRAM_RUNTIME_BUSY":
+                    raise
+                raise InstallUpgradeError("INSTALL_UPGRADE_SOURCE_RUNTIME_UNPROVEN") from exc
+        if _source_runtime_stopped(runtime_roots):
+            return
+        _fail("INSTALL_UPGRADE_SOURCE_RUNTIME_UNPROVEN")
+
+    code, result = mvp._run_launcher(roots.APP_ROOT, "stop")
+    if code != 0 or result.get("result") not in {"stopped", "already_stopped"}:
+        _fail("INSTALL_UPGRADE_SOURCE_STOP_UNCONFIRMED")
+    if not _source_runtime_stopped(runtime_roots):
+        _fail("INSTALL_UPGRADE_SOURCE_STOP_UNCONFIRMED")
+
+
+def _close_source_launcher(entry_source, source_entry_token):
+    from enterprise.runtime.windows_launcher_window import LauncherWindowBusy, close_launcher_windows
+
+    try:
+        close_launcher_windows(entry_source)
+        check_move_available(entry_source, source_entry_token)
+    except LauncherWindowBusy as exc:
+        raise InstallUpgradeError("INSTALL_UPGRADE_SOURCE_LAUNCHER_BUSY") from exc
+    except files.CacheError as exc:
+        if exc.code != "INSTALL_LIFECYCLE_FILE_BUSY":
+            raise
+        raise InstallUpgradeError("INSTALL_UPGRADE_SOURCE_LAUNCHER_BUSY") from exc
+
+
 def inspect_upgrade(*, install_root, release_dir, local_app_data_base, verified_assets=None):
     assets = _upgrade_assets(release_dir, verified_assets)
     if files._exists(Path(install_root) / "state" / ACTIVE_NAME):
@@ -213,13 +296,25 @@ def inspect_upgrade(*, install_root, release_dir, local_app_data_base, verified_
         # Read-only state is not proof that execution or registration completed.
         return tx.public("AWAITING_REGISTRATION" if state["state"] in {"AWAITING_REGISTRATION", "COMPLETE"}
                          else "RECOVERY_REQUIRED")
-    roots, record, source = lifecycle.current_source(install_root=install_root, local_app_data_base=local_app_data_base)
-    _metadata, preparation = _eligible(roots, source, assets.manifest)
+    roots, record, source = lifecycle.current_source(
+        install_root=install_root, local_app_data_base=local_app_data_base,
+        require_stopped=False, allow_relocation=True,
+    )
+    relocated = not installation_root_matches(roots.INSTALL_ROOT, record)
+    if relocated and files._file(roots.INSTALL_ROOT / ENTRY_NAME)["sha256"] != record["native_entry"]["sha256"]:
+        _fail("INSTALL_UPGRADE_SOURCE_ENTRY_UNPROVEN")
+    mode = _database_update_mode(source, assets.manifest)
+    stopped = _source_runtime_stopped(_legacy_runtime_roots(roots, local_app_data_base, relocated) or roots)
+    preparation = None
+    if stopped:
+        _metadata, preparation = _eligible(roots, source, assets.manifest)
     support = _source_support(roots.INSTALL_ROOT, record["installation_id"])
     return {"installation_id": record["installation_id"], "source_release_id": source.release_id,
             "target_release_id": assets.manifest.release_id, "upgrade_state": "ELIGIBLE",
-            "database_update_mode": mvp._database_contract_mode(source, assets.manifest),
+            "database_update_mode": mode,
             "database_preparation_required": preparation is not None,
+            "shutdown_required": not stopped,
+            "relocated_source": relocated,
             "maintenance_support_rebuild_required": support.rebuild_required,
             "maintenance_support_reason": support.reason}
 
@@ -355,7 +450,10 @@ class _Transaction:
         expected = self.plan["target_manifest_sha256"] if release_id == self.plan["target_release_id"] else self.plan["source_manifest_sha256"]
         if manifest.raw_sha256 != expected or manifest.release_id != release_id:
             _fail()
-        lifecycle.refresh_installed_proof(roots, manifest)
+        lifecycle.refresh_installed_proof(
+            roots, manifest,
+            allow_relocation=release_id == self.plan["source_release_id"] and self.plan.get("relocated_source", False),
+        )
 
     def inspect_database(self, database):
         """Supply shared-engine reads only from this proven stopped SQLite.
@@ -436,7 +534,8 @@ class _Transaction:
     def public(self, name):
         return {"operation_id": self.plan["operation_id"], "installation_id": self.plan["installation_id"],
                 "source_release_id": self.plan["source_release_id"], "target_release_id": self.plan["target_release_id"],
-                "upgrade_state": name, "database_update_mode": self.plan.get("database_update_mode", "same-schema-no-migration")}
+                "upgrade_state": name, "database_update_mode": self.plan.get("database_update_mode", "same-schema-no-migration"),
+                "relocated_source": self.plan.get("relocated_source", False)}
 
 
 def _transfer_lock(roots, token, job_id):
@@ -458,15 +557,38 @@ def _transfer_lock(roots, token, job_id):
 
 
 def upgrade_retained(*, install_root, release_dir, native_entry_dir, setup_executable,
-                     local_app_data_base, confirm_no_active_tasks=False, notify_progress=None, verified_assets=None):
-    if confirm_no_active_tasks is not True:
+                     local_app_data_base, confirm_no_active_tasks=False, notify_progress=None, verified_assets=None,
+                     automatic_shutdown=False, resume_interrupted=False):
+    if confirm_no_active_tasks is not True and not automatic_shutdown:
         _fail("INSTALL_UPGRADE_TASK_CONFIRMATION_REQUIRED")
     root = files._safe(Path(install_root))
-    if files._exists(root / "state" / ACTIVE_NAME):
-        _fail("INSTALL_UPGRADE_EXPLICIT_RECOVERY_REQUIRED")
     assets = _upgrade_assets(release_dir, verified_assets)
-    roots, record, source = lifecycle.current_source(install_root=root, local_app_data_base=local_app_data_base)
-    metadata, preparation = _eligible(roots, source, assets.manifest)
+    active = root / "state" / ACTIVE_NAME
+    if files._exists(active):
+        if confirm_no_active_tasks is not True:
+            _fail("INSTALL_UPGRADE_TASK_CONFIRMATION_REQUIRED")
+        if not resume_interrupted:
+            _fail("INSTALL_UPGRADE_EXPLICIT_RECOVERY_REQUIRED")
+        if notify_progress is not None:
+            notify_progress("recovering", "")
+        resumed = recover_upgrade(install_root=root, release_dir=release_dir,
+            local_app_data_base=local_app_data_base, confirm_no_active_tasks=True, verified_assets=assets)
+        if resumed["upgrade_state"] != "ROLLED_BACK":
+            return resumed
+        if files._exists(active):
+            _fail("INSTALL_UPGRADE_EXPLICIT_RECOVERY_REQUIRED")
+    roots, record, source = lifecycle.current_source(
+        install_root=root, local_app_data_base=local_app_data_base,
+        require_stopped=not automatic_shutdown, allow_relocation=True,
+    )
+    relocated = not installation_root_matches(root, record)
+    source_record = _snapshot(root / SLOTS["record"])
+    if source_record is None or validate_installation_record(root, source_record, allow_relocation=True) != record:
+        _fail("INSTALL_UPGRADE_SOURCE_CHANGED")
+    source_pointer = read_current_release_result_from_state_root(roots.STATE_ROOT)
+    if source_pointer.release.release_id != source.release_id or source_pointer.release.manifest_sha256 != source.raw_sha256:
+        _fail("INSTALL_UPGRADE_SOURCE_CHANGED")
+    _database_update_mode(source, assets.manifest)
     support = _source_support(root, record["installation_id"])
     identity = assets.manifest.section("enterprise_source")
     entry = verify_entry_bundle(Path(native_entry_dir), commit=identity["commit"], tree=identity["tree"])
@@ -478,11 +600,12 @@ def upgrade_retained(*, install_root, release_dir, native_entry_dir, setup_execu
     if (not setup_bytes.startswith(b"MZ") or hashlib.sha256(setup_bytes).hexdigest() != setup_token["sha256"]
             or files._file(setup) != setup_token):
         _fail("INSTALL_UPGRADE_SETUP_UNPROVEN")
-    _prepare_legacy_runtime_for_rollback(roots, local_app_data_base)
     # Source restoration retains its existing startup fence for the parent
     # transaction; installed sources acquire a create-only equivalent fence.
     lock = roots.STATE_ROOT / "system-update-active.lock"
     retained_source = files._exists(lock)
+    if relocated and retained_source:
+        _fail("INSTALL_LIFECYCLE_UPGRADE_RECOVERY_REQUIRED")
     entry_source = root / ENTRY_NAME
     if retained_source:
         old_directory, previous, state = lifecycle._active(roots)
@@ -490,8 +613,25 @@ def upgrade_retained(*, install_root, release_dir, native_entry_dir, setup_execu
         fence = lifecycle._marker(lock)
     else:
         fence = None
-    if files._file(entry_source)["sha256"] != record["native_entry"]["sha256"]:
+    source_entry_token = files._file(entry_source)
+    if source_entry_token["sha256"] != record["native_entry"]["sha256"]:
         _fail("INSTALL_UPGRADE_SOURCE_ENTRY_UNPROVEN")
+    if automatic_shutdown and not retained_source:
+        if notify_progress is not None:
+            notify_progress("STOPPING_SOURCE", "")
+        if confirm_no_active_tasks is True:
+            _stop_source_runtime(roots, local_app_data_base, relocated)
+        elif not _source_runtime_stopped(_legacy_runtime_roots(roots, local_app_data_base, relocated) or roots):
+            _fail("INSTALL_UPGRADE_TASK_CONFIRMATION_REQUIRED")
+        _close_source_launcher(entry_source, source_entry_token)
+    metadata, preparation = _eligible(roots, source, assets.manifest)
+    _prepare_legacy_runtime_for_rollback(roots, local_app_data_base, relocated)
+    if (read_current_release_result_from_state_root(roots.STATE_ROOT).raw_sha256 != source_pointer.raw_sha256
+            or _snapshot(root / SLOTS["record"]) != source_record):
+        _fail("INSTALL_UPGRADE_SOURCE_CHANGED")
+    installation_id = record["installation_id"]
+    if relocated:
+        installation_id = relocated_installation_id(root, Path(record["install_root"]), installation_id)
     operation = uuid.uuid4().hex
     directory = roots.STATE_ROOT / "install-upgrades" / operation
     files._safe(directory, missing=True)
@@ -503,24 +643,27 @@ def upgrade_retained(*, install_root, release_dir, native_entry_dir, setup_execu
     files._io(support_directory).mkdir(exist_ok=True)
     parser = ConfigParser(interpolation=None)
     parser.optionxform = str
-    parser["Lifecycle"] = {"Product": "MEIS-DaCaiTou/Infinite-Canvas-Enterprise", "InstallationId": record["installation_id"],
+    parser["Lifecycle"] = {"Product": "MEIS-DaCaiTou/Infinite-Canvas-Enterprise", "InstallationId": installation_id,
         "SetupSha256": setup_token["sha256"], "SetupSize": str(setup_token["size_bytes"])}
     text = io.StringIO(); parser.write(text)
-    payloads = {"entry": entry.data, "record": canonical_json(_record(root, entry, _snapshot(root / SLOTS["record"]))),
+    candidate_record = _record(root, entry, source_record, allow_relocation=relocated, installation_id=installation_id)
+    payloads = {"entry": entry.data, "record": canonical_json(candidate_record),
                 "setup": setup_bytes, "support": text.getvalue().encode("ascii")}
     slots = {key: {"before": support.before[key] if key in support.before else _file_or_none(entry_source if key == "entry" else root / relative),
                    "candidate": _blob(directory / ("candidate-" + key), payloads[key])}
              for key, relative in SLOTS.items()}
+    if slots["entry"]["before"] != source_entry_token:
+        _fail("INSTALL_UPGRADE_SOURCE_ENTRY_UNPROVEN")
     if fence is None:
         files._new_json(directory / "system-fence.json", {"schema_version": ACTIVE_SCHEMA,
-            "operation_id": operation, "installation_id": record["installation_id"]})
+            "operation_id": operation, "installation_id": installation_id})
         fence = lifecycle._marker(directory / "system-fence.json")
-    plan = {"schema_version": PLAN_SCHEMA, "operation_id": operation, "installation_id": record["installation_id"],
+    plan = {"schema_version": PLAN_SCHEMA, "operation_id": operation, "installation_id": installation_id,
         "install_root": str(root), "root_identity": files._identity(root),
         "local_app_data_base": str(Path(local_app_data_base)), "retained_source": retained_source,
         "data_identity": files._identity(roots.DATA_ROOT), "config_identity": files._identity(roots.CONFIG_ROOT),
         "config": files._file(roots.CONFIG_ROOT / "enterprise.env"), "source_release_id": source.release_id,
-        "source_manifest_sha256": source.raw_sha256, "source_pointer": read_current_release_result_from_state_root(roots.STATE_ROOT).raw_sha256,
+        "source_manifest_sha256": source.raw_sha256, "source_pointer": source_pointer.raw_sha256,
         "target_release_id": assets.manifest.release_id, "target_manifest_sha256": assets.manifest.raw_sha256,
         "slots": slots, "system_fence": fence,
         "database_identity": lifecycle._plain_file_identity(roots.DATA_ROOT / "enterprise.db"),
@@ -529,9 +672,11 @@ def upgrade_retained(*, install_root, release_dir, native_entry_dir, setup_execu
         "lease": files._file(directory / "runner.lock")["identity"]}
     if preparation is not None:
         plan["database_preparation"] = preparation
+    if relocated:
+        plan["relocated_source"] = True
     files._new_json(directory / "plan.json", plan)
     files._new_json(directory / "active.json", {"schema_version": ACTIVE_SCHEMA, "operation_id": operation,
-        "installation_id": record["installation_id"], "plan_sha256": hashlib.sha256(canonical_json(plan)).hexdigest()})
+        "installation_id": installation_id, "plan_sha256": hashlib.sha256(canonical_json(plan)).hexdigest()})
     tx = _Transaction(roots, directory, plan)
     with files._lease(directory / "runner.lock", plan["lease"]):
         # State and immutable proof are durable before publishing ownership.
@@ -551,7 +696,7 @@ def upgrade_retained(*, install_root, release_dir, native_entry_dir, setup_execu
         tx.prepare_database()
         _checkpoint("source_fenced")
         prepared = mvp.UpdateMvpService(roots, database_inspector=tx.inspect_database).prepare_from_artifacts(
-            actor_user_id="local-installation-owner:" + record["installation_id"],
+            actor_user_id="local-installation-owner:" + installation_id,
             manifest_path=assets.manifest_path,
             archive_path=assets.archive_path,
             inventory_path=assets.inventory_path,
@@ -625,13 +770,14 @@ def _load(install_root, local_app_data_base, assets):
         _fail()
     directory = root / "state/install-upgrades" / active["operation_id"]
     plan, digest = _read(directory / "plan.json")
-    if (set(plan) - {"database_preparation", "database_update_mode"} != PLAN_KEYS or plan["schema_version"] != PLAN_SCHEMA
+    if (set(plan) - {"database_preparation", "database_update_mode", "relocated_source"} != PLAN_KEYS
+            or plan["schema_version"] != PLAN_SCHEMA
+            or ("relocated_source" in plan and (plan["relocated_source"] is not True or plan["retained_source"]))
             or plan.get("database_update_mode", "same-schema-no-migration") not in DATABASE_MODES
             or plan["operation_id"] != active["operation_id"] or plan["installation_id"] != active["installation_id"]
-            or digest != active["plan_sha256"] or plan["install_root"] != str(root)
-            or plan["local_app_data_base"] != str(Path(local_app_data_base))
-            or plan["target_release_id"] != assets.manifest.release_id
-            or plan["target_manifest_sha256"] != assets.manifest.raw_sha256
+            or digest != active["plan_sha256"] or not isinstance(plan["install_root"], str)
+            or not isinstance(plan["local_app_data_base"], str)
+            or os.path.normcase(plan["local_app_data_base"]) != os.path.normcase(str(Path(local_app_data_base)))
             or type(plan["retained_source"]) is not bool or not files.ID.fullmatch(str(plan["installation_id"]))
             or not all(files._valid_identity(plan[name]) for name in ("root_identity", "lease", "data_identity", "config_identity", "database_identity"))
             or not _valid_file(plan["config"]) or not _valid_file(plan["system_fence"])
@@ -645,6 +791,10 @@ def _load(install_root, local_app_data_base, assets):
             or any(type(plan["database_contract"][name]) is not str or not files.SHA.fullmatch(plan["database_contract"][name])
                    for name in ("schema_sha256", "ledger_sha256"))):
         _fail()
+    if os.path.normcase(plan["install_root"]) != os.path.normcase(str(root)):
+        _fail("INSTALL_IDENTITY_PATH_MISMATCH")
+    if plan["target_release_id"] != assets.manifest.release_id or plan["target_manifest_sha256"] != assets.manifest.raw_sha256:
+        _fail("INSTALL_UPGRADE_RECOVERY_PACKAGE_MISMATCH")
     if "database_preparation" in plan:
         proof = plan["database_preparation"]
         if plan["retained_source"] or not _valid_database_preparation(proof, plan["database_identity"]):
