@@ -495,6 +495,25 @@ def test_release_payload_policy_includes_every_formal_wrapper() -> None:
     }.issubset(payload["included_root_files"])
 
 
+def test_windows_payload_ships_standalone_user_guide(tmp_path: Path) -> None:
+    root = Path(__file__).parents[2]
+    policy = json.loads((root / "release/windows/release-payload-policy.json").read_text(encoding="utf-8"))
+    source = tmp_path / "source"
+    source.mkdir()
+    for name in policy["included_roots"]:
+        (source / name).mkdir()
+    for name in policy["included_root_files"]:
+        (source / name).write_bytes((root / name).read_bytes())
+    payload = tmp_path / "payload"
+    _copy_git_payload(source, payload, policy)
+    assert (payload / "LICENSE").is_file()
+    guide = (payload / "WINDOWS-GUIDE.md").read_text(encoding="utf-8")
+    assert "InfiniteCanvasSetup.exe" in guide and "InfiniteCanvas.exe" in guide
+    assert "](docs/" not in guide and "](runtime/" not in guide
+    for name in ("README.md", "ARCHITECTURE.md", "CODE_BOUNDARIES.md", "PROJECT_SCOPE_LOCK.md", "requirements.txt"):
+        assert not (payload / name).exists()
+
+
 def test_release_id_is_fixed_by_version_and_commit() -> None:
     assert derive_release_id("2026.07.6", SHA1) == "ice-2026.07.6-aaaaaaaaaaaa"
     with pytest.raises(ReleaseManifestV2Error):
