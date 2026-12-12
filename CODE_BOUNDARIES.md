@@ -1,6 +1,14 @@
 # Infinite Canvas Enterprise 代码与数据边界
 
-更新时间：2026-12-04
+更新时间：2026-12-12
+
+从[常规修改区域](#1-常规修改区域)和[高影响区域](#2-高影响区域)查责任边界。三层空间与媒体归档的数据流见[当前架构](ARCHITECTURE.md)。
+
+- 本机 `data/*.json.lock`、`data/canvas-tasks/` 和根目录 `_self_restart.*` 由运行时产生。任务回执用于恢复，不可作为缓存批量删除。依赖锁与配置示例仍受版本管理。
+- Windows 发行内容由 [载荷策略](release/windows/release-payload-policy.json) 选择。区分仓库开发文档和随包指南，保留许可证、固定入口与正式脚本。
+
+<details>
+<summary>历史变更与对应模块的约束（按记录日期阅读）</summary>
 
 2026-12-04 功能默认模型：`model-picker.preferredTaskModel` 从功能模块按能力筛过的启用配置中选择对应 Seedream 营销默认，不自动回退其他模型系列；网站内部 OCR 型号未公开，当前识别兼容单列。函数不请求供应商、不读凭据、不修改配置或任务。各模块优先保留功能自身的明确草稿／设置，原任务查询与提交快照不受默认更新影响；缺 Key 与授权仍由原来源预检拒绝，透明图层按能力单独选择。[官网依据与验证](docs/ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md#new-device-closeout-20261204)
 
@@ -161,6 +169,8 @@ POST `/api/canvas-assets/context`只读本批图片的项目关系，复用`Reso
 ## 2026-10-26 本地队列模块
 
 `enterprise/comfy_queue.py`负责ComfyUI限额与公平派发；`comfy_queue_api.py`负责后台/个人API适配；原dispatch/journal负责输入、受理和重启边界，原Comfy恢复/取消负责已受理身份。`static/js/admin-comfy-queue.js`与对应CSS只负责管理视图，输出状态继续由canvas-comfy-tasks维护。main只组合这些模块及兼容原同步响应，不新增通用调度框架或改动其他供应商执行。
+
+</details>
 
 ## 1. 常规修改区域
 

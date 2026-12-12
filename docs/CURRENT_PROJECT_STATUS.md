@@ -1,6 +1,37 @@
 # Infinite Canvas Enterprise 当前项目状态
 
-更新时间：2026-12-09
+更新时间：2026-12-12
+
+## 主线、正式发行与生产现场
+
+| 核对项 | 2026-12-12 核对结果 |
+| --- | --- |
+| 主线快照 | [`c3883df`](https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/commit/c3883dfaef1d25bc9ff9315e89a9e2bbc59be0ca) 与标签 `v2026.12.3` 指向同一提交，`VERSION` 为 `2026.12.3`。 |
+| Windows 正式发行 | 2026-12-11 发布 [v2026.12.3](https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/releases/tag/v2026.12.3)，共 8 个资产。安装、升级只需 `InfiniteCanvasSetup.exe`（103,746,173 字节），无需 12.1 预置包。[发行工作流](https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/actions/runs/48750133686) |
+| 生产现场 | 12 月 12 日收到的只读检查报告对应 `2026.11.3`。有历史写入警告、业务服务中断和恢复耗时问题，尚无生产升级或问题消除的证据。 |
+| 尚未发行 | [PR #225](https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/pull/225) 涉及自动停服与关闭启动器、失败重试、目录移动和副本独立登记。[PR #227](https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/pull/227) 涉及历史补写、监听恢复、回执扫描和备份。两者均未包含在 2026.12.3 正式包中。 |
+
+**正式安装包 SHA-256** `ece74b51b94ebbbc4e50c391d844954c0d27eb2aef4b04ce55c7fd2b05659657`
+
+### 已合入的能力
+
+| 合入记录 | 对应改动 |
+| --- | --- |
+| #219 `567e0ed`、#220 `47132bd` | 业务功能合流、个人／部门／公司三层空间及 Schema v6 媒体去重第一阶段 |
+| #221 `eaeff66` | 跨环境 ZIP64 导出、站内引用、分片导入与恢复 |
+| #222 `d030f97` | 按安装目录隔离运行状态、失效锁处理、单包跨 Schema 升级 |
+| #223 `57f4616`、#224 `c3883df` | 停服后恢复已提交的 SQLite WAL，使用进程创建时间辨别 Windows 父进程 PID 复用 |
+
+### 验收范围和升级限制
+
+- 最终包在同一 Windows 账户下验证了遗留共享锁场景中的新装、登录、正常启停和强杀恢复。正式 2026.11.1、11.2、11.3 均单包直升至 Schema v6，并核对原账号、画布、素材和 Windows 登记。11.3 还覆盖已提交 WAL、可移植归档和注入目标健康失败后回滚。测试使用隔离实例，未覆盖生产全量数据。
+- 12.3 仍需手动停止服务并关闭启动器。多安装、移动或复制目录时应核对原登记路径。若反复出现 `INSTALL_IDENTITY_INVALID`，按 [Windows 使用指南](../WINDOWS-GUIDE.md) 保留现场。运行锁隔离与安装身份登记解决的是不同问题。
+- 12.3 归档内的仓库 README 仍指向旧版，`requirements.txt` 引用未随包提供的开发锁文件。用户安装使用内置运行时。后续构建按 [打包清单](../release/windows/release-payload-policy.json) 选择独立指南，已发布文件保持原样。
+
+[架构与数据流](../ARCHITECTURE.md) · [后续工作](roadmap/DEVELOPMENT-ROADMAP-2026-2027.md) · [历史集成与复核证据](ops/PRODUCT-INTEGRATION-FIXES-2026-10-13.md)
+
+<details>
+<summary>截至 2026-12-09 的历史记录（状态与授权仅适用于记录当时）</summary>
 
 ## 2026-12-09 安装运行锁按目录隔离、统一死亡锁自愈与单安装包 11.3 直升 Schema v6 根治修复（Draft PR 待 Codex 审查打包与替换发布包）
 
@@ -1605,3 +1636,5 @@ Schema4表、历史任务/凭据版本和内部回执事实不删除，无反向
 按负责人新增授权优先处理 [Issue #188](https://github.com/MEIS-DaCaiTou/Infinite-Canvas-Enterprise/issues/188)，分支 `codex/issue-canvas-performance-10-4` 从已核验 main `0d0078f2243bbacf6b24200e0a22a30d94b2a64e` 实施。候选按画布/节点/结果身份保留视频、减少参数与同步重绘、限制生成器参考原图加载、及时显示准备状态并将经典 API 批次来源保存由每项一次改为整批一次。保存冲突/失败、来源切换/删除仍阻断错误提交；受理后的既有并发与原任务续查不变。
 
 8/150 节点合成 Edge 页面与受控 HTTP 的前后对比已验证机制改进，不是客户现场耗时或全供应商证明。首帧 415 是测试注入，不确认客户缺少 ffmpeg；原录像/素材未上传仓库。候选、独立 Review、准确 Head CI 和发布分别记录原 PR；本阶段不合并或发布，正式版仍为 v2026.10.4。部门/凭据/费用 #185→#186→#187 仍保持 Draft，首版兼容、项目内容权限、提醒和发行级迁移待联合收口。
+
+</details>
