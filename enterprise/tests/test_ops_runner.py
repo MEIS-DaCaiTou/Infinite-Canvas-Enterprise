@@ -171,11 +171,28 @@ def create_sample_app(app_root: Path) -> dict[str, str]:
     }
 
 
-def verify_portable_operation_targets() -> None:
+def test_portable_operation_targets() -> None:
     with tempfile.TemporaryDirectory(prefix="ice-ops-portable-targets-") as raw_tmp:
         root = Path(raw_tmp)
         roots = derive_portable_path_roots(PortableRootInputs(root / "install", root / "local"), "release-A")
+        # Immutable release and mutable installation have different roots.
         create_sample_app(roots.APP_ROOT)
+        create_sample_app(roots.INSTALL_ROOT)
+        write_text(roots.CONFIG_ROOT / "enterprise.env", "EXAMPLE=private-value")
+        write_text(roots.CONFIG_ROOT / "API/.env", "EXAMPLE=private-api-value")
+        write_json(roots.DATA_ROOT / "history.json", [{"timestamp": 123}])
+        write_json(roots.DATA_ROOT / "history.json.pending", [{"timestamp": 124}])
+        write_json(roots.DATA_ROOT / "canvas-tasks/test.json", {"id": "test"})
+        write_text(roots.UPLOAD_ROOT / "assets/.blobs/fixture", "fixture-media")
+        write_text(roots.UPLOAD_ROOT / "output/example.txt", "result")
+        write_json(roots.STATE_ROOT / "current-release.json", {
+            "schema_version": "env-1b1b-current-release-v1", "release_id": "release-A",
+            "app_root_relative": "releases/release-A", "manifest_sha256": "a" * 64,
+            "activated_at": "2026-12-12T00:00:00Z", "previous_release_id": None,
+        })
+        with contextlib.closing(sqlite3.connect(roots.DATA_ROOT / "enterprise.db")) as db, db:
+            db.execute("CREATE TABLE only_in_active_data(id INTEGER)")
+            db.execute("INSERT INTO only_in_active_data VALUES(42)")
 
         _, inventory = run_ops_in_process(
             roots.APP_ROOT,
@@ -212,6 +229,28 @@ def verify_portable_operation_targets() -> None:
         assert Path(backup["backup_dir"]).is_relative_to(roots.BACKUP_ROOT / "snapshots")
         assert (Path(backup["backup_dir"]) / "backup-manifest.json").is_file()
         assert not (roots.APP_ROOT / "ops_backups").exists()
+        # Exercise the standalone command used by the Windows wrapper too.
+        _, external_backup = run_ops(roots.APP_ROOT, "backup", "--backup-root",
+                                     str(roots.BACKUP_ROOT / "standalone"), "--execute")
+        assert external_backup["layout"] == "portable"
+        assert external_backup["sqlite_quick_check"] == "ok"
+        assert (Path(external_backup["backup_dir"]) / "app/config/API/.env").is_file()
+        assert backup["status"] == "pass" and backup["sqlite_quick_check"] == "ok"
+        assert "private-value" not in json.dumps(backup)
+        restored = Path(backup["backup_dir"]) / "app"
+        assert (restored / "config/enterprise.env").read_text() == "EXAMPLE=private-value"
+        assert (restored / "data/uploads/assets/.blobs/fixture").read_text() == "fixture-media"
+        assert (restored / "data/canvas-tasks/test.json").is_file()
+        assert not (restored / "history.json").exists()
+        with contextlib.closing(sqlite3.connect(restored / "data/enterprise.db")) as check:
+            assert check.execute("SELECT id FROM only_in_active_data").fetchone() == (42,)
+        from enterprise.history_records import read_records, recover_pending
+        restored_history = root / "restore-drill/history.json"
+        restored_history.parent.mkdir()
+        for name in ("history.json", "history.json.pending"):
+            (restored_history.parent / name).write_bytes((restored / "data" / name).read_bytes())
+        assert recover_pending(restored_history) == 1
+        assert read_records(restored_history) == [{"timestamp": 124}, {"timestamp": 123}]
 
         external_report = root / "external reports"
         _, external = run_ops_in_process(
@@ -362,7 +401,7 @@ def run_all() -> None:
         assert not (backup_dir / "app" / "data" / "enterprise.db-wal").exists()
         assert not (backup_dir / "app" / "data" / "enterprise.db-shm").exists()
         assert (backup_dir / "backup-manifest.json").exists()
-        with sqlite3.connect(backup_db) as backup_conn:
+        with contextlib.closing(sqlite3.connect(backup_db)) as backup_conn:
             row = backup_conn.execute(
                 "SELECT value FROM ops_backup_probe ORDER BY id DESC LIMIT 1"
             ).fetchone()
@@ -450,7 +489,7 @@ def run_all() -> None:
         logs = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
         assert any(item["event"] == "started" and item["command"] == "inventory" for item in logs)
         assert any(item["event"] == "finished" and item["command"] == "prepare-upgrade" for item in logs)
-    verify_portable_operation_targets()
+    test_portable_operation_targets()
 
 
 if __name__ == "__main__":

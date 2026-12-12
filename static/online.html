@@ -750,7 +750,7 @@
                         const receipt = await CanvasTaskQuery.submitImage(request);
                         accepted = true;
                         const showTask = task => {
-                            show([CanvasTaskQuery.imageStatus(task), task.message || task.error].filter(Boolean).join(' · '));
+                            show([CanvasTaskQuery.imageStatus(task), task.message || task.error, task.result?.history_warning].filter(Boolean).join(' · '));
                             const result = task.result;
                             if(!result?.images?.length) return;
                             if(!hasResult || previewTaskId === request.taskId){

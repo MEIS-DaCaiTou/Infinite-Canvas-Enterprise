@@ -60,3 +60,14 @@ def test_read_retries_sharing_violation_but_not_invalid_data(tmp_path, monkeypat
     with pytest.raises(json.JSONDecodeError):
         local_json.read_json(path)
     assert len(attempts) == 2  # one sharing failure, then the actual parse error
+
+
+@pytest.mark.parametrize("size", [0, 1, 256, 257, 512])
+def test_compact_history_preserves_json_list_boundaries_and_unicode(tmp_path, size):
+    path = tmp_path / "history.json"
+    rows = [{"id": i, "text": '多行\n"引号",[]', "items": [i, None]} for i in range(size)]
+    local_json.atomic_write_json(path, rows, indent=None)
+    assert json.loads(path.read_text(encoding="utf-8")) == rows
+    with pytest.raises(ValueError):
+        local_json.atomic_write_json(path, [*rows, {"value": float("nan")}], indent=None)
+    assert local_json.read_json(path) == rows

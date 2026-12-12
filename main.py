@@ -305,6 +305,7 @@ async def startup_event():
     # An installer can roll back a trial runtime before it accepts traffic.
     # Legacy asset moves belong to a normal startup of the committed release.
     if not maintenance_active(PATH_ROOTS.STATE_ROOT):
+        await asyncio.to_thread(history_records.recover_pending, HISTORY_FILE)
         for stage, repair, label in (
             ("asset_directories", migrate_asset_library_into_dirs, "资产库分组整理"),
             ("double_extensions", migrate_double_extension_uploads, "修复双重扩展名素材"),
@@ -3275,7 +3276,6 @@ def save_to_history(record):
         # Generation is already complete. Preserve its result/receipt rather
         # than converting a metadata failure into another paid submission.
         record['history_warning'] = str(exc)
-        logging.warning('history_append_failed: result retained; history file not replaced')
         return False
 
 def get_comfy_history(comfy_address, prompt_id):

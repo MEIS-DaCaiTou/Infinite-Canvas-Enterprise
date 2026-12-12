@@ -176,6 +176,7 @@ class RoleRuntime:
     state: str = "stopped"
     health: str = "unknown"
     health_failures: int = 0
+    next_health_at: float = 0.0
     restart_count: int = 0
     restart_events: deque[float] = field(default_factory=deque)
     restart_at: float | None = None
@@ -256,7 +257,6 @@ class RuntimeSupervisor:
         self._restart_in_progress: dict[str, Any] | None = None
         self._restart_before: dict[str, ProcessIdentity | None] = {}
         self._update_handoff_request: dict[str, Any] | None = None
-        self._last_health_at = 0.0
         self._last_state_fingerprint: str | None = None
         self._wake = threading.Event()
 
@@ -549,6 +549,7 @@ class RuntimeSupervisor:
         runtime.health_failures = 0
         runtime.restart_at = None
         runtime.started_at_monotonic = time.monotonic()
+        runtime.next_health_at = runtime.started_at_monotonic
         self._log(
             "role_started",
             role=role,
@@ -753,6 +754,7 @@ class RuntimeSupervisor:
             return
         probe_started = time.monotonic()
         result = self._health_for(role)
+        runtime.next_health_at = probe_started + self.config.health_interval_seconds
         self.logs.write(
             "health.log",
             "health_check",
@@ -783,6 +785,10 @@ class RuntimeSupervisor:
             runtime.health = result.category
             runtime.health_failures = 0
             return
+        # Confirm actual listener loss sooner, retaining the configured
+        # failure threshold and the gateway's independent probe schedule.
+        if role == "upstream" and runtime.state != "starting" and result.category == "listener_missing":
+            runtime.next_health_at = time.monotonic() + 1
         runtime.health = result.category
         runtime.health_failures += 1
         startup_expired = (
@@ -1216,10 +1222,9 @@ class RuntimeSupervisor:
             and upstream.state == "healthy"
         ):
             self._start_role("gateway")
-        if now - self._last_health_at >= self.config.health_interval_seconds:
-            self._last_health_at = now
-            self._check_role_health("upstream")
-            self._check_role_health("gateway")
+        for role in ROLES:
+            if now >= self.roles[role].next_health_at:
+                self._check_role_health(role)
         self._persist_state()
         self._complete_restart_if_ready()
 

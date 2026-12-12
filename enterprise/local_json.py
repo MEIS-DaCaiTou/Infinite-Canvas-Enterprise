@@ -82,6 +82,7 @@ def _sharing_retry(operation):
             sharing = sharing or (os.name == "nt" and exc.errno == errno.EACCES)
             if not sharing or delay is None:
                 raise
+            performance.observe("json.sharing_retry", delay * 1000)
             time.sleep(delay)
 
 
@@ -89,10 +90,12 @@ def _sharing_retry(operation):
 def read_json(path):
     """Read a complete document, including during another thread's replacement."""
     def read():
-        with Path(path).open(encoding="utf-8") as stream:
-            return json.load(stream)
-    with _IO_LOCK:
-        return _sharing_retry(read)
+        # Release the Windows file handle before decoding a large document.
+        with _IO_LOCK:
+            return Path(path).read_bytes()
+    raw = _sharing_retry(read)
+    with performance.measure("json.decode"):
+        return json.loads(raw.decode("utf-8"))
 
 
 @performance.timed("json.write")
@@ -108,12 +111,28 @@ def atomic_write_json(path, payload, *, indent=2, create_parent=False):
     temporary = target.with_name(f".{target.name}.{uuid4().hex}.tmp")
     try:
         with temporary.open("x", encoding="utf-8") as stream:
-            json.dump(payload, stream, ensure_ascii=False, allow_nan=False, indent=indent)
-            stream.flush()
-            os.fsync(stream.fileno())
+            with performance.measure("json.encode"):
+                if indent is None and isinstance(payload, list):
+                    # Keep compact history compatible with JSON list readers.
+                    # Encoding the entire list in one C call stalls asyncio.
+                    encoder = json.JSONEncoder(ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+                    stream.write("[")
+                    for start in range(0, len(payload), 256):
+                        if start:
+                            stream.write(",")
+                        stream.write(encoder.encode(payload[start:start + 256])[1:-1])
+                    stream.write("]")
+                else:
+                    json.dump(payload, stream, ensure_ascii=False, allow_nan=False, indent=indent)
+            with performance.measure("json.flush"):
+                stream.flush()
+                os.fsync(stream.fileno())
         # Readers in this process must release their CRT handles before replace.
         # Serialization/fsync stay outside this short publication lock.
-        with _IO_LOCK:
-            _sharing_retry(lambda: os.replace(temporary, target))
+        def publish():
+            with _IO_LOCK:
+                os.replace(temporary, target)
+        with performance.measure("json.replace"):
+            _sharing_retry(publish)
     finally:
         temporary.unlink(missing_ok=True)

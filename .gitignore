@@ -23,6 +23,8 @@ python.zip
 
 # 本地历史和运行态数据
 history.json
+/history.json.pending
+/data/history.json.pending
 data/asset_library.json
 data/api_providers.json
 data/prompt_libraries.json

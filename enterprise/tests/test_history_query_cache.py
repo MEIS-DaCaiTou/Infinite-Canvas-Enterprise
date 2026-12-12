@@ -243,3 +243,28 @@ def test_gateway_factory_uses_cache_root_and_disable_switch(env, monkeypatch, tm
     api.start_collection_queries()
     assert api._HISTORY_QUERIES is None
     assert payload(api.handle_collection_query(a,'api/history',{'page_size':2}))['total'] == 0
+
+
+def test_pending_completion_keeps_task_owner_across_retry(integrated, monkeypatch):
+    from enterprise import history_records
+    db, api, a, b, rows, cache = integrated
+    row = {"timestamp": 50, "type": "online", "images": ["/output/z.png", "/output/a.png"]}
+
+    def fail_publish(path, *args, **kwargs):
+        if path == api._HISTORY_FILE:
+            raise PermissionError("fixture sharing violation")
+        atomic_write_json(path, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(history_records, "atomic_write_json", fail_publish)
+        with pytest.raises(history_records.HistoryUnavailable):
+            history_records.HistoryWriter(api._HISTORY_FILE).append(row)
+    api.record_history_payload_for_user_id(a["user_id"], "fixture", {"result": row}, output_urls=row["images"])
+    assert db.get_history_owner(api.history_id_for_record(row)) == a["user_id"]
+    assert history_records.read_records(api._HISTORY_FILE) == rows
+    assert history_records.recover_pending(api._HISTORY_FILE) == 1
+    assert history_records.recover_pending(api._HISTORY_FILE) == 0
+    for actor, expected in ((a, 5), (b, 4), ({"user_id": "admin", "is_admin": True}, 9)):
+        page = payload(api.handle_collection_query(actor, "api/history", {"page_size": 20}))
+        assert page["total"] == expected
+        assert sum(r["timestamp"] == 50 for r in page["items"]) == (actor != b)

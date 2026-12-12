@@ -98,15 +98,22 @@ def _assert_no_reparse(path: Path, label: str) -> None:
     current = anchor
     for component in path.parts[1:]:
         current = current / component
-        try:
-            info = os.lstat(current)
-        except FileNotFoundError:
+        if not _check_path_component(current, label):
             break
-        except OSError as exc:
-            raise PathRootsError("PATH_LSTAT_FAILED", label) from exc
-        attrs = getattr(info, "st_file_attributes", 0)
-        if stat.S_ISLNK(info.st_mode) or attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
-            raise PathRootsError("PATH_REPARSE_FORBIDDEN", label)
+
+
+def _check_path_component(path: Path, label: str) -> bool:
+    """Check one child of an already validated directory."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise PathRootsError("PATH_LSTAT_FAILED", label) from exc
+    attrs = getattr(info, "st_file_attributes", 0)
+    if stat.S_ISLNK(info.st_mode) or attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
+        raise PathRootsError("PATH_REPARSE_FORBIDDEN", label)
+    return True
 
 
 def _same_volume(left: Path, right: Path) -> bool:

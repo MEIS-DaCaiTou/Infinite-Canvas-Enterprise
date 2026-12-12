@@ -27,6 +27,8 @@ def test_waiting_completions_share_atomic_commit_and_its_result(tmp_path, monkey
     commits = []
 
     def hold_first(path, records, **options):
+        if Path(path).name != "history.json":
+            return original(path, records, **options)
         commits.append(len(records))
         if len(commits) == 1:
             first_started.set()
@@ -63,7 +65,9 @@ def test_waiting_completions_share_atomic_commit_and_its_result(tmp_path, monkey
     assert commits == [1, 4]
     assert {row['timestamp'] for row in history.read_records(path)} == ({1} if fail_batch else {1, 2, 3, 4})
     history.HistoryWriter(path).append({'timestamp': 5})
-    assert history.read_records(path)[0]['timestamp'] == 5
+    rows = history.read_records(path)
+    assert rows[0]['timestamp'] == 5
+    assert sorted(r['timestamp'] for r in rows) == [1, 2, 3, 4, 5]
 
 
 def test_process_exit_before_publish_retains_last_committed_history(tmp_path):
@@ -74,7 +78,12 @@ def test_process_exit_before_publish_retains_last_committed_history(tmp_path):
 import os, sys
 sys.path.insert(0, sys.argv[1])
 from enterprise.history_records import HistoryWriter
-os.replace = lambda *args: os._exit(42)
+original = os.replace
+def replace(src, dst):
+    if str(dst) == sys.argv[2]:
+        os._exit(42)
+    original(src, dst)
+os.replace = replace
 HistoryWriter(sys.argv[2]).append({'timestamp': 2, 'task_id': 'pending-result'})
 """
     result = subprocess.run([sys.executable, '-B', '-c', command, str(Path(__file__).parents[2]), str(path)],
@@ -83,7 +92,7 @@ HistoryWriter(sys.argv[2]).append({'timestamp': 2, 'task_id': 'pending-result'})
     assert history.read_records(path) == original
     assert len(list(tmp_path.glob('.history.json.*.tmp'))) == 1
     history.HistoryWriter(path).append({'timestamp': 3})
-    assert history.read_records(path) == [{'timestamp': 3}, *original]
+    assert history.read_records(path) == [{'timestamp': 3}, {'timestamp': 2, 'task_id': 'pending-result'}, *original]
 
 
 @pytest.mark.parametrize('contents',[b'{broken history', b'{}', b'[1]'])
@@ -164,3 +173,46 @@ def test_cross_process_append_waits_for_delete_and_is_not_lost(tmp_path):
         assert history.read_records(path)==[{'timestamp':2}]
     finally:
         if child and child.poll() is None:child.kill();child.wait()
+
+
+def test_restart_retries_metadata_only_and_keeps_equal_timestamp_rows(tmp_path, caplog):
+    path = tmp_path / 'history.json'
+    rows = [{'timestamp': 4, 'images': [f'/output/{name}.png'], 'prompt': 'private-phrase'}
+            for name in ('a', 'b')]
+    path.write_text('{corrupt', encoding='utf-8')
+    writer = history.HistoryWriter(path)
+    for row in rows:
+        with pytest.raises(history.HistoryUnavailable):
+            writer.append(row)
+    assert 'stage=read_history' in caplog.text and 'private-phrase' not in caplog.text
+    assert path.read_text() == '{corrupt'
+    atomic_write_json(path, [{'timestamp': 1}])
+    assert history.recover_pending(path) == 2
+    assert history.recover_pending(path) == 0
+    assert history.read_records(path) == [*reversed(rows), {'timestamp': 1}]
+
+
+def test_crash_after_publish_then_restart_or_append_or_delete(tmp_path):
+    for action in ('restart', 'append', 'delete'):
+        path = tmp_path / (action + '.json')
+        rows = [{'timestamp': 2}, {'timestamp': 1}]
+        atomic_write_json(path, rows)
+        atomic_write_json(history._pending_file(path), rows[:1])
+        if action == 'append':
+            history.append_record(path, {'timestamp': 3})
+            rows.insert(0, {'timestamp': 3})
+        if action == 'delete':
+            history.delete_matching(path, 2)
+            rows.pop(0)
+        assert history.recover_pending(path) == 0
+        assert history.read_records(path) == rows
+        assert not history._pending_file(path).exists()
+
+
+def test_identity_uses_first_protected_resource_in_original_order():
+    from enterprise import interceptors, ws
+    from enterprise.ops import runner
+    row = {'timestamp': 1, 'images': ['/output/z.png', '/output/a.png']}
+    ids = {module.history_id_for_record(row) for module in (interceptors, ws, runner)}
+    assert ids == {history.history_id_for_record({'timestamp': 1, 'images': ['/output/z.png']})}
+    assert history.history_id_for_record({'timestamp': 1, 'images': ['/output/a.png']}) not in ids

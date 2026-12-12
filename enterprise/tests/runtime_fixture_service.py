@@ -78,6 +78,9 @@ def main() -> int:
 
     def watch_stop() -> None:
         while not stop_file.is_file():
+            if args.role == "upstream" and args.upstream_down_file and Path(args.upstream_down_file).exists():
+                server.shutdown()
+                return
             time.sleep(0.05)
         if args.ignore_runtime_stop:
             return
@@ -87,6 +90,10 @@ def main() -> int:
     watcher.start()
     server.serve_forever(poll_interval=0.1)
     server.server_close()
+    if args.role == "upstream" and args.upstream_down_file:
+        # Simulate an accept failure: no listener, process still alive.
+        while not stop_file.is_file():
+            time.sleep(0.05)
     if stop_file.is_file():
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text("graceful_shutdown\n", encoding="utf-8")

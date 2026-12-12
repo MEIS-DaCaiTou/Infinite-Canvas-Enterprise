@@ -92,14 +92,14 @@ def test_startup_reuses_one_scan_for_recovery_dispatch_and_queue(tmp_path, monke
     journal.create({**record("comfy"), "type": "comfy", "dispatch_version": 1, "created_at": 1})
     journal.create(record("in_flight"))
     assert journal.mark_running("in_flight")
-    get_record = journal.get
+    get_record = journal._read_record
     read_ids = []
 
-    def read(task_id):
+    def read(path, task_id):
         read_ids.append(task_id)
-        return get_record(task_id)
+        return get_record(path, task_id)
 
-    monkeypatch.setattr(journal, "get", read)
+    monkeypatch.setattr(journal, "_read_record", read)
     counts, accepted, pending = journal.recover_for_startup()
     assert counts == {"interrupted": 1, "corrupt": 0, "queued": 2, "valid_receipts": 3}
     assert not accepted
@@ -228,3 +228,24 @@ def test_journal_directory_enumeration_error_is_not_an_empty_journal(tmp_path, m
     monkeypatch.setattr(Path, "iterdir", deny_task_directory)
     with pytest.raises(PermissionError):
         getattr(journal, scan)()
+
+
+def test_scan_preserves_unreadable_corrupt_and_ambiguous_receipts(tmp_path, monkeypatch):
+    journal = CanvasTaskJournal(tmp_path)
+    for name in ("unreadable", "accepted", "queued"):
+        journal.create({**record(name), "dispatch_version": 1})
+    assert journal.mark_running("accepted")
+    (tmp_path / "invalid.json").write_text("{", encoding="utf-8")
+    original = journal._read_record
+
+    def read(path, task_id):
+        if task_id == "unreadable":
+            raise PermissionError
+        return original(path, task_id)
+
+    monkeypatch.setattr(journal, "_read_record", read)
+    counts, _, pending = journal.recover_for_startup()
+    assert counts == {"valid_receipts": 2, "queued": 1, "corrupt": 1, "unreadable": 1, "interrupted": 1}
+    assert [row["id"] for row in pending] == ["queued"]
+    assert journal.get("accepted")["recovery_required"]
+    assert (tmp_path / "unreadable.json").is_file()

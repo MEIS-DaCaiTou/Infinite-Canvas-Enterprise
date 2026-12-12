@@ -8,10 +8,11 @@ from contextlib import contextmanager
 from functools import wraps
 import json
 import logging
+import os
 import re
 import sys
 from threading import Lock
-from time import perf_counter
+from time import perf_counter, time
 
 _lock = Lock()
 _samples = {}
@@ -66,7 +67,7 @@ async def monitor(role, *, interval=.5, flush_seconds=60):
             await asyncio.sleep(interval)
             observe('event_loop_delay', max(0, (perf_counter()-started-interval)*1000))
             if perf_counter()-last_flush >= flush_seconds:
-                logger.info('performance role=%s %s', role, json.dumps(drain(), separators=(',', ':')))
+                logger.info('performance role=%s pid=%d at=%s %s', role, os.getpid(), int(time()), json.dumps(drain(), separators=(',', ':')))
                 last_flush = perf_counter()
     except asyncio.CancelledError:
         logger.info('performance role=%s shutdown %s', role, json.dumps(drain(), separators=(',', ':')))
