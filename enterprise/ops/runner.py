@@ -48,11 +48,6 @@ from enterprise.paths import (
 from enterprise.release.current_release import resolve_portable_path_roots
 
 
-# Defaults are anchored outside APP_ROOT.  Command-specific explicit targets
-# remain operation arguments and are not root overrides.
-DEFAULT_ARTIFACT_DIR = str(PATH_ROOTS.STAGING_ROOT / "reports")
-DEFAULT_BACKUP_DIR = str(PATH_ROOTS.BACKUP_ROOT)
-DEFAULT_LOG_FILE = str(PATH_ROOTS.LOG_ROOT / "ops" / "jobs.jsonl")
 SAMPLE_LIMIT = 20
 
 REQUIRED_ENV_FILES = (
@@ -105,18 +100,6 @@ def resolve_path(app_root: Path, value: str | Path) -> Path:
     if path.is_absolute():
         return path
     return app_root / path
-
-
-def resolve_output_dir(app_root: Path, value: str | Path) -> Path:
-    return resolve_operation_target(PATH_ROOTS, value, "output", app_root=app_root)
-
-
-def resolve_log_file(app_root: Path, value: str | Path) -> Path:
-    return resolve_operation_target(PATH_ROOTS, value, "log", app_root=app_root, target_type="file")
-
-
-def resolve_backup_root(app_root: Path, value: str | Path) -> Path:
-    return resolve_operation_target(PATH_ROOTS, value, "backup", app_root=app_root)
 
 
 def resolve_workspace(app_root: Path, value: str | Path) -> Path:
@@ -374,7 +357,7 @@ def resource_url_to_path(app_root: Path, resource_url: str) -> Path | None:
     return None
 
 
-def _runtime_files(app_root: Path) -> dict[str, Path]:
+def _operation_roots(app_root: Path):
     """Use bound portable roots, keeping the standalone legacy OPS layout."""
     roots = PATH_ROOTS
     # The Windows OPS wrapper runs the tools checkout with --app-root
@@ -384,16 +367,19 @@ def _runtime_files(app_root: Path) -> dict[str, Path]:
         if (install / "state/current-release.json").exists():
             roots = resolve_portable_path_roots(PortableRootInputs(
                 install, Path(os.environ.get("LOCALAPPDATA") or Path.home())))
-    portable = roots.profile == PORTABLE_RELEASE_PROFILE
     # Windows may spell the bound TEMP prefix with an 8.3 name.
-    active = app_root.resolve() == roots.APP_ROOT.resolve()
-    if portable and not active:
+    if roots.profile == PORTABLE_RELEASE_PROFILE and app_root.resolve() != roots.APP_ROOT.resolve():
         raise ValueError("Portable OPS must use the active release")
+    return roots
+
+
+def _runtime_files(app_root: Path, roots) -> dict[str, Path]:
+    portable = roots.profile == PORTABLE_RELEASE_PROFILE
     data = roots.DATA_ROOT if portable else app_root / "data"
     config = roots.CONFIG_ROOT if portable else app_root
     uploads = roots.UPLOAD_ROOT if portable else app_root
     database = data / "enterprise.db"
-    if roots is PATH_ROOTS and active:
+    if roots is PATH_ROOTS and app_root.resolve() == roots.APP_ROOT.resolve():
         database = resolve_database_path(roots, os.getenv("DB_PATH"))
     elif portable and (config / "enterprise.env").is_file():
         for line in (config / "enterprise.env").read_text(encoding="utf-8").splitlines():
@@ -416,8 +402,8 @@ def _runtime_summary(files):
             for key, path in files.items()}
 
 
-def collect_inventory(app_root: Path) -> dict[str, Any]:
-    files = _runtime_files(app_root)
+def collect_inventory(app_root: Path, roots=None) -> dict[str, Any]:
+    files = _runtime_files(app_root, roots or _operation_roots(app_root))
     env_files = {key: read_env_keys(files[key]) for key in REQUIRED_ENV_FILES}
     paths = _runtime_summary(files)
     return {
@@ -434,12 +420,12 @@ def collect_inventory(app_root: Path) -> dict[str, Any]:
 
 def command_inventory(args: argparse.Namespace, job_id: str, logger: OpsJobLogger) -> dict[str, Any]:
     app_root = args.app_root.resolve()
-    output_dir = resolve_output_dir(app_root, args.output_dir)
+    output_dir = args.output_dir
     report = {
         "kind": "inventory-report",
         "job_id": job_id,
         "status": "pass",
-        "inventory": collect_inventory(app_root),
+        "inventory": collect_inventory(app_root, args.roots),
     }
     report_path = output_dir / f"inventory-{job_id}.json"
     write_json(report_path, report)
@@ -450,11 +436,11 @@ def command_inventory(args: argparse.Namespace, job_id: str, logger: OpsJobLogge
 
 def command_check_data(args: argparse.Namespace, job_id: str, logger: OpsJobLogger) -> dict[str, Any]:
     app_root = args.app_root.resolve()
-    output_dir = resolve_output_dir(app_root, args.output_dir)
+    output_dir = args.output_dir
     critical: list[str] = []
     warnings: list[str] = []
 
-    files = _runtime_files(app_root)
+    files = _runtime_files(app_root, args.roots)
     history_path = files["history.json"]
     db_path = files["data/enterprise.db"]
     history_records, history_error = load_history_records(history_path)
@@ -599,12 +585,13 @@ def compare_resources(app_root: Path, conn: sqlite3.Connection, warnings: list[s
 
 def command_backup(args: argparse.Namespace, job_id: str, logger: OpsJobLogger) -> dict[str, Any]:
     app_root = args.app_root.resolve()
-    output_dir = resolve_output_dir(app_root, args.output_dir)
-    backup_root = resolve_backup_root(app_root, args.backup_root)
+    output_dir = args.output_dir
+    backup_root = resolve_operation_target(args.roots, args.backup_root if args.backup_root is not None
+                                           else args.roots.BACKUP_ROOT, "backup", app_root=app_root)
     backup_id = args.backup_id or f"{args.backup_type}-{compact_timestamp()}-{uuid.uuid4().hex[:8]}"
     backup_dir = backup_root / backup_id
-    validate_new_operation_directory(PATH_ROOTS, backup_dir, "backup", app_root=app_root)
-    files = _runtime_files(app_root)
+    validate_new_operation_directory(args.roots, backup_dir, "backup", app_root=app_root)
+    files = _runtime_files(app_root, args.roots)
     base = files["data"].parent
     portable = base != app_root
     db_path = files["data/enterprise.db"]
@@ -783,7 +770,7 @@ def backup_sqlite_database(
 
 def command_validate_release(args: argparse.Namespace, job_id: str, logger: OpsJobLogger) -> dict[str, Any]:
     app_root = args.app_root.resolve()
-    output_dir = resolve_output_dir(app_root, args.output_dir)
+    output_dir = args.output_dir
     release_path = resolve_path(app_root, args.release)
     report = validate_release(release_path, job_id)
     report["app_root"] = app_root.as_posix()
@@ -796,7 +783,7 @@ def command_validate_release(args: argparse.Namespace, job_id: str, logger: OpsJ
 
 def command_prepare_upgrade(args: argparse.Namespace, job_id: str, logger: OpsJobLogger) -> dict[str, Any]:
     app_root = args.app_root.resolve()
-    output_dir = resolve_output_dir(app_root, args.output_dir)
+    output_dir = args.output_dir
     blockers: list[str] = []
     warnings: list[str] = []
     inputs: dict[str, Any] = {}
@@ -963,8 +950,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     def add_common(subparser: argparse.ArgumentParser) -> None:
         subparser.add_argument("--app-root", type=Path, default=PATH_ROOTS.APP_ROOT, help="Application root from PathRoots.")
-        subparser.add_argument("--output-dir", default=DEFAULT_ARTIFACT_DIR, help="Directory for JSON reports.")
-        subparser.add_argument("--log-file", default=DEFAULT_LOG_FILE, help="JSONL OPS job log path.")
+        subparser.add_argument("--output-dir", help="Directory for JSON reports.")
+        subparser.add_argument("--log-file", help="JSONL OPS job log path.")
         subparser.add_argument("--operator", default="", help="Optional operator name for local logs.")
         subparser.add_argument("--job-id", default="", help="Optional explicit job id.")
 
@@ -978,7 +965,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     backup = subparsers.add_parser("backup", help="Write backup manifest, and copy files only with --execute.")
     add_common(backup)
-    backup.add_argument("--backup-root", default=DEFAULT_BACKUP_DIR, help="Backup output root.")
+    backup.add_argument("--backup-root", help="Backup output root.")
     backup.add_argument("--backup-type", default="pre-upgrade", choices=("pre-upgrade", "full", "snapshot"))
     backup.add_argument("--backup-id", default="", help="Optional explicit backup id.")
     backup.add_argument("--execute", action="store_true", help="Actually copy backup files. Default is dry-run.")
@@ -1039,7 +1026,13 @@ def run(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         return (2 if report.get("status") in {"fail", "blocked"} else 0), report
     app_root = args.app_root.resolve()
     job_id = args.job_id or make_job_id(args.command)
-    log_file = resolve_log_file(app_root, args.log_file)
+    # The wrapper may run from a separate checkout. Bind inputs and outputs
+    # to the same installation before writing even the first log event.
+    roots = args.roots = _operation_roots(app_root)
+    output = args.output_dir if args.output_dir is not None else roots.STAGING_ROOT / "reports"
+    log = args.log_file if args.log_file is not None else roots.LOG_ROOT / "ops" / "jobs.jsonl"
+    args.output_dir = resolve_operation_target(roots, output, "output", app_root=app_root)
+    log_file = resolve_operation_target(roots, log, "log", app_root=app_root, target_type="file")
     logger = OpsJobLogger(log_file, job_id, args.command, args.operator)
     logger.event("started", app_root=app_root.as_posix())
     started = time.time()

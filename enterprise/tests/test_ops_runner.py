@@ -45,18 +45,17 @@ def write_json(path: Path, payload: object) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def run_ops(app_root: Path, *args: str, expect: int = 0) -> tuple[subprocess.CompletedProcess[str], dict]:
+def run_ops(app_root: Path, *args: str, expect: int = 0, defaults: bool = False) -> tuple[subprocess.CompletedProcess[str], dict]:
     cmd = [
         sys.executable,
         str(ROOT / "enterprise" / "ops" / "runner.py"),
         *args,
         "--app-root",
         str(app_root),
-        "--output-dir",
-        str(app_root / "ops_artifacts"),
-        "--log-file",
-        str(app_root / "logs" / "ops" / "jobs.jsonl"),
     ]
+    if not defaults:
+        cmd.extend(["--output-dir", str(app_root / "ops_artifacts"),
+                    "--log-file", str(app_root / "logs" / "ops" / "jobs.jsonl")])
     result = subprocess.run(cmd, cwd=ROOT, text=True, capture_output=True, env=os.environ.copy())
     assert result.returncode == expect, result.stderr + result.stdout
     report_path = Path(result.stdout.strip().split(": ", 1)[1])
@@ -230,8 +229,13 @@ def test_portable_operation_targets() -> None:
         assert (Path(backup["backup_dir"]) / "backup-manifest.json").is_file()
         assert not (roots.APP_ROOT / "ops_backups").exists()
         # Exercise the standalone command used by the Windows wrapper too.
-        _, external_backup = run_ops(roots.APP_ROOT, "backup", "--backup-root",
-                                     str(roots.BACKUP_ROOT / "standalone"), "--execute")
+        _, external_backup = run_ops(roots.APP_ROOT, "backup", "--execute", defaults=True)
+        assert Path(external_backup["backup_dir"]).resolve().is_relative_to(roots.BACKUP_ROOT.resolve())
+        assert (roots.LOG_ROOT / "ops/jobs.jsonl").is_file()
+        assert not (roots.APP_ROOT / "logs").exists()
+        run_ops_in_process(roots.APP_ROOT, runner_module.PATH_ROOTS, "inventory",
+                           "--log-file", str(roots.APP_ROOT / "logs/jobs.jsonl"), expect=1)
+        assert not (roots.APP_ROOT / "logs").exists()
         assert external_backup["layout"] == "portable"
         assert external_backup["sqlite_quick_check"] == "ok"
         assert (Path(external_backup["backup_dir"]) / "app/config/API/.env").is_file()
