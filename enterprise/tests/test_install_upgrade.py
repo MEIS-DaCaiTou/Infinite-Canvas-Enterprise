@@ -183,6 +183,42 @@ def test_busy_launcher_preflight_leaves_no_upgrade_fence_and_same_setup_can_retr
     assert protected(installed) == before
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("valid", [True, False])
+def test_adopted_lock_uses_supervisor_not_reserving_launcher(installed, monkeypatch, legacy, valid):
+    from enterprise.runtime import ownership, state
+
+    roots = installed["roots"]
+    local = installed["local"]
+    exe = str(roots.APP_ROOT / "python/python.exe")
+    lock = {
+        "lock_phase": "adopted", "owner_pid": 17, "owner_process_created_at": 100,
+        "owner_executable": exe, "supervisor_pid": 23, "supervisor_process_created_at": 200,
+        "supervisor_executable": exe,
+    }
+    monkeypatch.setattr(state.RuntimeStateStore, "read_lock", lambda _: lock)
+    monkeypatch.setattr(upgrade, "_legacy_runtime_roots", lambda *_: roots if legacy else None)
+    calls = []
+    monkeypatch.setattr(upgrade, "_source_runtime_stopped", lambda _: bool(calls))
+    monkeypatch.setattr(ownership, "process_identity", lambda pid: (
+        ownership.ProcessIdentity(23, 200 if valid else 201, exe) if pid == 23 else None
+    ))
+
+    def launch(path, command):
+        calls.append((path, command))
+        return 0, {"result": "stopped"}
+
+    monkeypatch.setattr(upgrade.mvp, "_run_launcher", launch)
+    monkeypatch.setattr(upgrade, "_prepare_legacy_runtime_for_rollback", lambda *_: None)
+    if valid:
+        upgrade._stop_source_runtime(roots, local)
+        assert calls == [(roots.APP_ROOT, "stop")]
+    else:
+        with pytest.raises(upgrade.InstallUpgradeError, match="INSTALL_UPGRADE_SOURCE_RUNTIME_UNPROVEN"):
+            upgrade._stop_source_runtime(roots, local)
+        assert not calls
+
+
 def test_only_owned_legacy_service_is_stopped_and_rechecked(installed, monkeypatch):
     from enterprise.runtime import ownership, state
 

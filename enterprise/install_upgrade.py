@@ -98,6 +98,13 @@ def _source_support(root, installation_id):
         raise InstallUpgradeError(exc.code) from exc
 
 
+def _runtime_identity(store, lock):
+    # After handoff the reserving launcher exits. Only the supervisor owns the service.
+    if lock and lock.get("lock_phase") == "adopted":
+        return store.lock_supervisor_identity(lock)
+    return store.lock_owner_identity(lock)
+
+
 def _legacy_runtime_roots(roots, local_app_data_base, relocated=False):
     from enterprise.runtime.portable import _app_uses_legacy_shared_runtime
 
@@ -112,7 +119,7 @@ def _legacy_runtime_roots(roots, local_app_data_base, relocated=False):
 
         store = RuntimeStateStore(legacy.RUNTIME_ROOT)
         files._safe(store.lock_path, missing=True)
-        owner = store.lock_owner_identity(store.read_lock())
+        owner = _runtime_identity(store, store.read_lock())
         source_python = roots.APP_ROOT / "python" / "python.exe"
         if owner is None or os.path.normcase(owner.executable) != os.path.normcase(str(source_python)):
             return None
@@ -149,7 +156,7 @@ def _prepare_legacy_runtime_for_rollback(roots, local_app_data_base, relocated=F
                 _fail("INSTALL_PROGRAM_RUNTIME_BUSY")
         return
     lock = store.read_lock()
-    owner = store.lock_owner_identity(lock)
+    owner = _runtime_identity(store, lock)
     if owner is None:
         _fail("INSTALL_PROGRAM_RUNTIME_BUSY")
     recorded_python = Path(owner.executable)
@@ -253,7 +260,7 @@ def _stop_source_runtime(roots, local_app_data_base, relocated=False):
         return
 
     store = RuntimeStateStore(runtime_roots.RUNTIME_ROOT)
-    owner = store.lock_owner_identity(store.read_lock())
+    owner = _runtime_identity(store, store.read_lock())
     source_python = roots.APP_ROOT / "python" / "python.exe"
     if (owner is None or os.path.normcase(owner.executable) != os.path.normcase(str(source_python))
             or not same_process(owner, process_identity(owner.pid))):
