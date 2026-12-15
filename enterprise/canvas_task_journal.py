@@ -11,6 +11,8 @@ import json
 import logging
 import os
 import re
+import sqlite3
+from contextlib import closing
 import threading
 import time
 import uuid
@@ -26,6 +28,17 @@ class TaskAlreadyExists(ValueError):
     pass
 
 
+def _queue_active(record):
+    return record.get("type") == "comfy" and not record.get("queue_release") and (
+        record.get("status") in {"queued", "running"} or record.get("recovery_required")
+    )
+
+
+def _needs_recovery(record):
+    from enterprise.accepted_task_recovery import recovery_candidate
+    return record.get("status") in {"queued", "running"} or _queue_active(record) or recovery_candidate(record)
+
+
 class CanvasTaskJournal:
     def __init__(self, root: Path):
         self.root = Path(root)
@@ -33,6 +46,8 @@ class CanvasTaskJournal:
             raise ValueError("Canvas task root must be absolute")
         self._lock = threading.RLock()
         self._comfy_queue_index = None
+        self._indexed = False
+        self._grants = {}
         self._image_tracking_warnings: dict[str, None] = {}
 
     def note_image_tracking_write_failure(self, task_id: str) -> None:
@@ -64,10 +79,87 @@ class CanvasTaskJournal:
             raise OSError("Canvas task storage is temporarily inaccessible") from exc
         return path
 
+    def _index_path(self):
+        # Keep SQLite side files outside the directory whose generation we track.
+        path = self.root / ".startup" / "active-v1.sqlite"
+        _assert_no_reparse(path, "CANVAS_TASK_RECORD")
+        return path
+
+    def _generation(self):
+        st = self.root.stat()
+        return f"{st.st_dev}:{st.st_ino}:{st.st_mtime_ns}"
+
+    def _load_active(self):
+        try:
+            path = self._index_path()
+            if not path.is_file():
+                return None
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+                if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                    return None
+                if db.execute("SELECT generation FROM snapshot").fetchall() != [(self._generation(),)]:
+                    return None
+                ids = [row[0] for row in db.execute("SELECT id FROM active ORDER BY id")]
+                if all(isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,160}", key) for key in ids):
+                    return ids
+        except (OSError, sqlite3.Error, PathRootsError):
+            logging.getLogger(__name__).warning("Rebuilding unavailable task startup index")
+        return None
+
+    def _publish_active(self, ids):
+        path = self._index_path()
+        path.parent.mkdir(exist_ok=True)
+        temporary = path.with_name(uuid.uuid4().hex + ".tmp")
+        try:
+            with closing(sqlite3.connect(temporary)) as db, db:
+                db.execute("CREATE TABLE active(id TEXT PRIMARY KEY)")
+                db.execute("CREATE TABLE snapshot(generation TEXT NOT NULL)")
+                db.executemany("INSERT INTO active VALUES (?)", ((key,) for key in ids))
+                db.execute("INSERT INTO snapshot VALUES (?)", (self._generation(),))
+            os.replace(temporary, path)
+            self._indexed = True
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def _update_active(self, record, previous, retired):
+        # The JSON rename is authoritative. A crash before COMMIT leaves a
+        # generation mismatch, so the next start takes the legacy scan.
+        with closing(sqlite3.connect(self._index_path(), timeout=1)) as db, db:
+            if db.execute("UPDATE snapshot SET generation=? WHERE generation=?",
+                          (self._generation(), previous)).rowcount != 1:
+                self._indexed = False
+                return
+            if retired:
+                db.execute("DELETE FROM active WHERE id=?", (retired,))
+            if _needs_recovery(record) or self._last_grant(record):
+                db.execute("INSERT OR IGNORE INTO active VALUES (?)", (record["id"],))
+            else:
+                db.execute("DELETE FROM active WHERE id=?", (record["id"],))
+
+    def _last_grant(self, record):
+        queue = record.get("comfy_queue") or {}
+        key = (queue.get("backend"), record.get("enterprise_user_id"))
+        return self._grants.get(key, (0, None))[1] == record["id"]
+
+    def _remember_grant(self, record, rows):
+        # Fair scheduling needs only the latest completed grant per user/backend.
+        queue = record.get("comfy_queue") or {}
+        when = queue.get("dispatched_at")
+        if not when or _queue_active(record):
+            return None
+        key = (queue.get("backend"), record.get("enterprise_user_id"))
+        stamp, old = self._grants.get(key, (0, None))
+        if when <= stamp:
+            return None
+        self._grants[key] = (when, record["id"])
+        rows.pop(old, None)
+        return old
+
     def _write(self, record: dict) -> None:
         path = self._path(record["id"])
         self.root.mkdir(parents=True, exist_ok=True)
         path = self._path(record["id"])
+        previous = self._generation() if self._indexed else None
         temporary = self.root / f".{record['id']}.{uuid.uuid4().hex}.tmp"
         try:
             # Exclusive temp creation + atomic replacement means readers and
@@ -78,8 +170,19 @@ class CanvasTaskJournal:
                 os.fsync(stream.fileno())
             self._path(record["id"])
             os.replace(temporary, path)
+            retired = None
             if self._comfy_queue_index is not None and record.get('type') == 'comfy':
-                self._comfy_queue_index[record['id']] = self._queue_projection(record)
+                retired = self._remember_grant(record, self._comfy_queue_index)
+                if _queue_active(record) or self._last_grant(record):
+                    self._comfy_queue_index[record["id"]] = self._queue_projection(record)
+                else:
+                    self._comfy_queue_index.pop(record["id"], None)
+            if self._indexed:
+                try:
+                    self._update_active(record, previous, retired)
+                except (OSError, sqlite3.Error, PathRootsError):
+                    self._indexed = False
+                    logging.getLogger(__name__).warning("Task index stale, rebuild on next start")
         finally:
             temporary.unlink(missing_ok=True)
 
@@ -110,12 +213,12 @@ class CanvasTaskJournal:
             raise ValueError("Invalid canvas task status")
         return data
 
-    def _scan_records(self, counts: dict | None = None):
+    def _scan_records(self, counts: dict | None = None, *, ids=None):
         _assert_no_reparse(self.root, "CANVAS_TASK_ROOT")
         # An absent directory is a new journal. An existing directory we
         # cannot enumerate must fail the startup check, including on 3.14.
         try:
-            paths = list(self.root.iterdir())
+            paths = self.root.iterdir() if ids is None else (self._path(key) for key in ids)
         except FileNotFoundError:
             return
         def read_child(path):
@@ -132,12 +235,16 @@ class CanvasTaskJournal:
                 inaccessible = isinstance(exc, OSError) or getattr(exc, "code", "") == "PATH_LSTAT_FAILED"
                 return None, "unreadable" if inaccessible else "corrupt"
 
-        files = [path for path in paths if path.match("*.json")]
+        files = (path for path in paths if path.match("*.json"))
         # Only reads overlap. Consume in directory order under the journal lock.
         # Bound outstanding results even for a large directory of terminal jobs.
         with ThreadPoolExecutor(max_workers=4) as pool:
-            results = pool.map(read_child, files, buffersize=16)
-            for path, (record, reason) in zip(files, results):
+            results = pool.map(lambda path: (path, read_child(path)), files, buffersize=16)
+            next_progress = time.monotonic() + 5
+            for scanned, (path, (record, reason)) in enumerate(results, 1):
+                if counts is not None and scanned % 100 == 0 and time.monotonic() >= next_progress:
+                    performance.receipt_progress(scanned)
+                    next_progress = time.monotonic() + 5
                 if counts is not None:
                     performance.observe("startup.receipts_seen", 0)
                     if reason:
@@ -414,30 +521,50 @@ class CanvasTaskJournal:
         from enterprise.accepted_task_recovery import recovery_candidate
 
         accepted, pending, comfy = [], [], {}
+        active = []
         valid_receipts = 0
 
         def collect(record):
             nonlocal valid_receipts
             valid_receipts += 1
+            if _needs_recovery(record):
+                active.append(record["id"])
             if recovery_candidate(record):
                 accepted.append(record)
             if pending_dispatch(record):
                 pending.append(record)
             if record.get("type") == "comfy":
-                comfy[record["id"]] = self._queue_projection(record)
+                self._remember_grant(record, comfy)
+                if _queue_active(record) or self._last_grant(record):
+                    comfy[record["id"]] = self._queue_projection(record)
 
         with self._lock:
-            counts = self.recover(observe_record=collect)
+            self._indexed = False
+            self._grants.clear()
+            ids = self._load_active()
+            counts = self.recover(observe_record=collect, ids=ids)
+            active = sorted(set(active).union(comfy))
+            if not counts.get("unreadable") and not counts["corrupt"]:
+                try:
+                    if ids is not None and ids == active and not counts["interrupted"]:
+                        self._indexed = True
+                    else:
+                        self.root.mkdir(parents=True, exist_ok=True)
+                        self._publish_active(active)
+                except (OSError, sqlite3.Error, PathRootsError):
+                    logging.getLogger(__name__).warning("Task startup index unavailable")
+            logging.getLogger(__name__).info("Task recovery source=%s scanned=%d active=%d",
+                                             "legacy" if ids is None else "index", valid_receipts, len(active))
             self._comfy_queue_index = comfy
         counts["valid_receipts"] = valid_receipts
         return counts, accepted, sorted(pending, key=lambda record: (record.get("created_at", 0), record["id"]))
 
     @performance.timed("startup.receipt_scan")
-    def recover(self, *, observe_record=None) -> dict:
+    def recover(self, *, observe_record=None, ids=None) -> dict:
         """Startup-only, before accepting traffic; no provider/network calls."""
         counts = {"interrupted": 0, "corrupt": 0}
         with self._lock:
-            for record in self._scan_records(counts):
+            for record in self._scan_records(counts, ids=ids):
                 if record.get("status") in {"queued", "running"}:
                     if pending_dispatch(record):
                         counts["queued"] = counts.get("queued", 0) + 1

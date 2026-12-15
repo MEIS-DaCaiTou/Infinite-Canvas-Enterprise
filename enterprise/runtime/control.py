@@ -39,7 +39,7 @@ from .launch_context import (
 from .preflight import StartupPreflightResult
 from .readiness import classify_portable_readiness
 from .state import PORTABLE_IDENTITY_FIELDS, STARTUP_LOCK_GRACE_SECONDS, RuntimeStateStore, initial_state
-from .supervisor import RuntimeStartBlocked, SupervisorConfig
+from .supervisor import RuntimeStartBlocked, SupervisorConfig, receipt_scan_progress
 
 
 class RuntimeControlError(RuntimeError):
@@ -1054,7 +1054,10 @@ class RuntimeController:
             raise RuntimeControlError("runtime service host could not be started", public_details=details) from exc
         deadline = time.monotonic() + wait_seconds
         current = snapshot
-        while time.monotonic() < deadline:
+        started = deadline - wait_seconds
+        while time.monotonic() < deadline or receipt_scan_progress(
+            logs.root, instance_id, started, time.monotonic()
+        ):
             current = inspect_runtime(self.config)
             state = current.get("runtime_state")
             if (

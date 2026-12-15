@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -183,6 +184,23 @@ class RoleRuntime:
     started_at_monotonic: float | None = None
     last_exit_code: int | None = None
     last_exit_at: str | None = None
+
+
+RECEIPT_REBUILD_LIMIT = 30 * 60
+
+
+def receipt_scan_progress(log_root, instance_id, started, now):
+    """Allow slow recovery only while this generation is making progress."""
+    if now - started >= RECEIPT_REBUILD_LIMIT or not re.fullmatch(r"[0-9a-f]{32}", instance_id):
+        return False
+    try:
+        with (log_root / "upstream.stderr.log").open("rb") as stream:
+            stream.seek(max(0, os.fstat(stream.fileno()).st_size - 8192))
+            tail = stream.read(8192).decode("utf8", "replace")
+    except OSError:
+        return False
+    ticks = re.findall(rf"receipt_progress instance={instance_id} scanned=[1-9][0-9]* tick=([0-9]{{1,12}})\b", tail)
+    return bool(ticks and started <= int(ticks[-1]) <= now and now - int(ticks[-1]) < 30)
 
 
 class RuntimeSupervisor:
@@ -796,6 +814,10 @@ class RuntimeSupervisor:
             and runtime.started_at_monotonic is not None
             and time.monotonic() - runtime.started_at_monotonic >= self.config.startup_timeout_seconds
         )
+        if startup_expired and role == "upstream" and receipt_scan_progress(
+            self.logs.root, self.instance_id, runtime.started_at_monotonic, time.monotonic()
+        ):
+            startup_expired = False
         # Startup has its own deadline. A role which has never become ready
         # must not consume the steady-state failure budget before that deadline.
         steady_state_failed = (
