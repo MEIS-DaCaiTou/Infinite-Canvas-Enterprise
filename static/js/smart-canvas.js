@@ -6318,6 +6318,12 @@ async function loadCanvas(skipRetainedDraft=false){
         const res = await fetch(`/api/canvases/${canvasId}`);
         if(!res.ok) throw new Error('画布读取失败，本页草稿仍保留');
         const data = await res.json();
+        if ((data.canvas.kind || 'classic') === 'classic') {
+            const target = new URL(window.location.href);
+            target.pathname = '/static/canvas.html';
+            window.location.replace(target.href);
+            return false;
+        }
         canvas = data.canvas;
         if(typeof _syncSmartCanvasReadOnlyState === 'function') _syncSmartCanvasReadOnlyState(data.enterprise_access);
         smartSaveConflict = false;
@@ -16626,7 +16632,8 @@ function finalizeSmartPendingTask(node, taskId, images, kind='image', options={}
         if(width>0&&height>0)node.h=(Number(node.w)||340)*height/width;
     }
     if(node.layerTaskId===taskId){
-        node.layerDocument=CanvasLayerDocument.fromOutputs(images,node.layerSource);
+        node.layerDocument=CanvasLayerDocument.fromOutputs(images,node.layerSource,{decomposition:true});
+        if(node.layerDocument.layers.some(layer=>layer.needsPlacement)) toast(tr('layers.missingPlacement'));
         node.images=[node.layerSource || node.layerDocument.layers[0]?.asset].filter(Boolean);
         node.title=tr('layers.result');
         node.h=(Number(node.w)||340)*node.layerDocument.height/node.layerDocument.width;

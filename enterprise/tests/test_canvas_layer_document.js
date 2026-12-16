@@ -45,3 +45,10 @@ assert.equal(rotated.rotation,90);assert.deepEqual([rotated.x,rotated.y,rotated.
     D.reframe(moving);assert.equal(moving.height,100);assert.equal(moving.layers[0].width,100);
     moving.boardSizing.mode='manual';const manual=JSON.stringify(moving);assert.equal(D.reframe(moving,true),null);assert.equal(JSON.stringify(moving),manual);
 }
+
+{
+    const crop = D.fromOutputs([{url:'base',width:2000,height:1000},{url:'crop',width:200,height:100}],{},{decomposition:true}).layers[1];
+    assert.deepEqual([crop.width,crop.height,crop.visible,crop.needsPlacement],[200,100,false,true]);
+    const full = D.fromOutputs([{url:'base',width:800,height:800},{url:'overlay',width:800,height:800}],{},{decomposition:true}).layers[1];
+    assert.equal(full.visible,true);
+}

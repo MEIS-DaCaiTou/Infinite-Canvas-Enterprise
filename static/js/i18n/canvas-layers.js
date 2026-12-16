@@ -27,6 +27,7 @@
         region:['框选','Selection'],resizeRegion:['调整框选区域大小','Resize selection'],regionKeyboardHint:['框选或描述要拆分的内容。按 Enter 创建选区，方向键移动，Shift 加速。','Select a region. Press Enter to create a selection, arrow keys to move, or Shift for larger steps.'],
         regionRequired:['请先框选要拆分的区域','Select a region first'],descriptionRequired:['请描述想要拆分的图层内容','Describe the layers to separate'],
         selectionHint:['请先框选，可选填要拆分的图层描述','Select a region, then optionally describe its layers'],descriptionHint:['请描述你想要拆分的图层内容','Describe the layers you want to separate'],
+        missingPlacement:['部分图层缺少位置，已按原尺寸保留并隐藏。请在图层面板打开并定位。','Some layers lack positioning. They are hidden at native size. Show and position them in Layers.'],
         smartSplitPrompt:['将图片拆分为可独立编辑的语义图层，保持可见内容、文字、位置及前后遮挡。互相遮挡的人物保留在同一主体图层，不把遮挡后的补全内容盖到原图可见区域；场景保留在底图。','Separate the image into editable semantic layers. Preserve visible content, text, positions and occlusion. Keep overlapping people together in one subject layer; do not cover visible content with completed hidden areas. Keep the scene in the base image.'],
         moveNode:['拖动整个节点','Drag the whole node'],doubleClickEdit:['点击编辑图层','Click to edit layers'],finishEditing:['完成编辑','Done editing'],
         autoSubject:['自动识别主体','Select subject'],subjectLoading:['正在识别主体…','Selecting subject…'],subjectUnavailable:['本机尚未安装主体识别模型，可先手工选择。','The local subject model is not installed. You can select manually.'],subjectFailed:['主体识别未完成，请重试或手工调整。','Subject selection failed. Retry or refine manually.'],
