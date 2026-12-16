@@ -622,7 +622,12 @@ _SCRIPT_FLOW_BY_FILE = {
 
 
 def _flow_for_operation(file: str, symbol: str) -> str:
-    if file == "enterprise/canvas_task_journal.py" and symbol == "CanvasTaskJournal._write":
+    if file == "enterprise/canvas_task_journal.py" and symbol in {
+        "CanvasTaskJournal._write", "CanvasTaskJournal._restore",
+        "CanvasTaskJournal._load_active", "CanvasTaskJournal._publish_active",
+        "CanvasTaskJournal._update_active",
+    }:
+        # SQLite snapshot and its temporary files stay in canvas-tasks/.startup.
         # Atomic task receipts/results live under DATA_ROOT/canvas-tasks;
         # neither an immutable Release nor a provider configuration is written.
         return "W48"
@@ -756,7 +761,7 @@ def _flow_for_operation(file: str, symbol: str) -> str:
 # W26 covers the shared runtime reconciliation guard and owned-state cleanup.
 # W09/W13/W18 include the reviewed CAS upload, chunked archive import, and existing-database boundaries.
 # W49 also covers SQLite preflight replay on a private copy of a stopped database and WAL.
-EXPECTED_SITE_MANIFEST_DIGEST = "357049591d0952367898c251214e8dae076c6f39b194c5053c150315f5e6e035"
+EXPECTED_SITE_MANIFEST_DIGEST = "439596be903753988853cffebf5a0e8cee99318467a122a2d649cd62dc7a71f7"
 
 FLOW_ANCHORS: tuple[FlowAnchor, ...] = (
     FlowAnchor("W01", "main.py", "startup_event"),

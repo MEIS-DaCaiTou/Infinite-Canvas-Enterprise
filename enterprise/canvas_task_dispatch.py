@@ -109,6 +109,10 @@ class CanvasTaskDispatch:
             await self.comfy_queue.start()
         if records is None:
             records = await asyncio.to_thread(self.journal.pending_dispatches)
+        await self.restore(records)
+        await asyncio.to_thread(self._clean_inactive_inputs)
+
+    async def restore(self, records):
         for record in records:
             if self.comfy_queue and record.get('type') == 'comfy' and not record.get('comfy_queue'):
                 item = await asyncio.to_thread(self.inputs.get, record['id'])
@@ -116,7 +120,6 @@ class CanvasTaskDispatch:
                 if backend:
                     await asyncio.to_thread(self.journal.attach_comfy_queue, record['id'], backend)
             self._schedule(record["id"], restored=True)
-        await asyncio.to_thread(self._clean_inactive_inputs)
 
     def _remove_input(self, task_id):
         # Canonical task ID and no-reparse checks are the existing journal API.
