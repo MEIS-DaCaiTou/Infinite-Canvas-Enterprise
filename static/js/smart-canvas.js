@@ -16431,7 +16431,9 @@ async function querySmartImageTaskNow(nodeId, localTaskId){
         if(data.status === 'succeeded' || data.status === 'partial'){
             task.failed = false;
             task.querying = false;
-            finalizeSmartPendingTask(node, task.taskId, resultMediaUrls(data.image_items?.length ? data.image_items : (data.images?.length ? data.images : data)), task.kind || 'image', {timing:data.timing});
+            const outputs=resultMediaUrls(data.image_items?.length ? data.image_items : (data.images?.length ? data.images : data));
+            if(node.layerTaskId===task.taskId) await finishSmartLayers(node,task,outputs,{timing:data.timing});
+            else finalizeSmartPendingTask(node,task.taskId,outputs,task.kind || 'image',{timing:data.timing});
             render();
             scheduleSave();
             if(data.status === 'partial'){
@@ -16599,6 +16601,23 @@ function appendSmartPendingResults(node, images, kind, task=null){
     }
     return additions.length > 0;
 }
+const restoringLayerTasks=new WeakSet();
+async function finishSmartLayers(node,task,images,options){
+    const owner=canvas;
+    const active=()=>canvas===owner && nodes.includes(node) && smartPendingTasks(node).some(t=>t.taskId===task.taskId);
+    if(!active() || restoringLayerTasks.has(task))return;
+    restoringLayerTasks.add(task);
+    try{
+        const doc=CanvasLayerDocument.fromOutputs(images,node.layerSource,{decomposition:true});
+        options.layerDocument=await CanvasLayerFidelity.restore(doc,url=>canvasLayerEditor.loadImage(url,false),
+            uploadLayerComposite,active,(node.layerSettings?.size || 'auto')==='auto');
+    }catch(error){
+        if(active())toast(tr('layers.originalFallback'));
+    }finally{
+        restoringLayerTasks.delete(task);
+    }
+    if(active())finalizeSmartPendingTask(node,task.taskId,images,'image',options);
+}
 function finalizeSmartPendingTask(node, taskId, images, kind='image', options={}){
     if(!node || !smartPendingTasks(node).some(task => task.taskId === taskId)) return false;
     const task = smartPendingTasks(node).find(item=>item.taskId === taskId);
@@ -16632,7 +16651,7 @@ function finalizeSmartPendingTask(node, taskId, images, kind='image', options={}
         if(width>0&&height>0)node.h=(Number(node.w)||340)*height/width;
     }
     if(node.layerTaskId===taskId){
-        node.layerDocument=CanvasLayerDocument.fromOutputs(images,node.layerSource,{decomposition:true});
+        node.layerDocument=options.layerDocument || CanvasLayerDocument.fromOutputs(images,node.layerSource,{decomposition:true});
         if(node.layerDocument.layers.some(layer=>layer.needsPlacement)) toast(tr('layers.missingPlacement'));
         node.images=[node.layerSource || node.layerDocument.layers[0]?.asset].filter(Boolean);
         node.title=tr('layers.result');
@@ -16700,7 +16719,9 @@ async function resumeSmartPendingNode(node, logContext={}){
                     provider_id:result.provider_id, model:result.model}}, outputs:result.images || [], error:warning});
                 toast(warning);
             }
-            finalizeSmartPendingTask(node, task.taskId, resultMediaUrls(result?.image_items?.length ? result.image_items : (result?.images?.length ? result.images : result)), task.kind || 'image', {...logContext, timing:result.timing});
+            const outputs=resultMediaUrls(result?.image_items?.length ? result.image_items : (result?.images?.length ? result.images : result));
+            if(node.layerTaskId===task.taskId) await finishSmartLayers(node,task,outputs,{...logContext, timing:result.timing});
+            else finalizeSmartPendingTask(node,task.taskId,outputs,task.kind || 'image',{...logContext, timing:result.timing});
             render();
             scheduleSave();
         } catch(e) {
