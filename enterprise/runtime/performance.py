@@ -110,7 +110,3 @@ async def startup_stage(name, fn, *, threaded=True):
         if isinstance(result, dict):
             counts.update({key: value for key, value in result.items() if isinstance(value, (int, float))})
     return result
-
-
-def receipt_progress(scanned):
-    logger.info("receipt_progress instance=%s scanned=%d tick=%d", _startup_instance, scanned, int(perf_counter()))

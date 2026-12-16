@@ -1005,15 +1005,10 @@ def _pointer_for(target: ReleaseManifestV2, previous_release_id: str | None) -> 
     )
 
 
-def _run_launcher(app_root: Path, command: str, *, timeout: int | None = None,
+def _run_launcher(app_root: Path, command: str, *, timeout: int = 120,
                   rollback_controller: Path | None = None) -> tuple[int, dict[str, Any]]:
     python = app_root / "python" / "python.exe"
     launcher = (rollback_controller or app_root) / "enterprise" / "runtime" / "launcher.py"
-    if timeout is None:
-        # The inner launcher still enforces readiness and progress. Allow its
-        # bounded first-index build to finish before the worker kills it.
-        from enterprise.runtime.supervisor import RECEIPT_REBUILD_LIMIT
-        timeout = 120 + (RECEIPT_REBUILD_LIMIT if command == "start" else 0)
     if rollback_controller is not None:
         command = "rollback-start"
         timeout = 240

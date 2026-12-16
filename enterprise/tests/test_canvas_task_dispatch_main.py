@@ -65,7 +65,8 @@ def invoke(tmp_path, code, *, exit_kind=""):
         env=dict(os.environ,PYTHONUTF8='1',PYTHONDONTWRITEBYTECODE='1',DISPATCH_EXIT_KIND=exit_kind))
 
 
-def test_four_task_types_restart_after_durable_acceptance_before_dispatch(tmp_path):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_four_task_types_restart_after_durable_acceptance_before_dispatch(tmp_path, legacy):
     writer=r'''
 main.CANVAS_TASK_DISPATCH.paused=lambda:True
 async def write():
@@ -83,6 +84,12 @@ asyncio.run(write())
 '''
     first=invoke(tmp_path,writer)
     assert first.returncode==17,first.stdout+first.stderr
+    if legacy:
+        root = tmp_path / "install/data/canvas-tasks"
+        assert root.is_dir()
+        for i in range(150):
+            (root / f"done{i}.json").write_text(
+                '{"journal_version":1,"status":"succeeded","id":"done%d"}' % i)
     reader=r'''
 async def restart():
     await main.startup_event()

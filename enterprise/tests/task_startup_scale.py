@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+from threading import Event
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from enterprise.canvas_task_journal import CanvasTaskJournal
@@ -32,12 +33,16 @@ def crash_worker(root):
 def measure(root, expected, interrupted=0, *, cold=False):
     journal = CanvasTaskJournal(root)
     started = time.perf_counter()
-    counts, accepted, pending = journal.recover_for_startup()
+    result = journal.prepare_startup()
+    ready = time.perf_counter() - started
+    assert (result is None) == cold
+    counts, accepted, pending = result or journal.build_index(Event())
     elapsed = time.perf_counter() - started
-    print(json.dumps(dict(seconds=elapsed, counts=counts, pending=len(pending))), flush=True)
+    print(json.dumps(dict(startup_seconds=ready, seconds=elapsed, counts=counts, pending=len(pending))), flush=True)
     assert not accepted and len(pending) == expected
     assert counts["interrupted"] == interrupted
-    assert counts["valid_receipts"] == (1_000_000 if cold else expected + interrupted)
+    assert counts["valid_receipts"] == expected + interrupted
+    assert journal._load_active() is not None
     return pending
 
 

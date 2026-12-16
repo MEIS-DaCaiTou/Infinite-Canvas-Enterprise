@@ -48,6 +48,7 @@ class CanvasTaskJournal:
         self._comfy_queue_index = None
         self._indexed = False
         self._grants = {}
+        self._live = None
         self._image_tracking_warnings: dict[str, None] = {}
 
     def note_image_tracking_write_failure(self, task_id: str) -> None:
@@ -170,6 +171,8 @@ class CanvasTaskJournal:
                 os.fsync(stream.fileno())
             self._path(record["id"])
             os.replace(temporary, path)
+            if self._live is not None:
+                self._live.add(record["id"])
             retired = None
             if self._comfy_queue_index is not None and record.get('type') == 'comfy':
                 retired = self._remember_grant(record, self._comfy_queue_index)
@@ -213,12 +216,13 @@ class CanvasTaskJournal:
             raise ValueError("Invalid canvas task status")
         return data
 
-    def _scan_records(self, counts: dict | None = None, *, ids=None):
+    def _scan_records(self, counts: dict | None = None, *, ids=None, entries=None):
         _assert_no_reparse(self.root, "CANVAS_TASK_ROOT")
         # An absent directory is a new journal. An existing directory we
         # cannot enumerate must fail the startup check, including on 3.14.
         try:
-            paths = self.root.iterdir() if ids is None else (self._path(key) for key in ids)
+            paths = ((Path(e.path) for e in entries) if entries is not None else
+                     self.root.iterdir() if ids is None else (self._path(key) for key in ids))
         except FileNotFoundError:
             return
         def read_child(path):
@@ -236,15 +240,11 @@ class CanvasTaskJournal:
                 return None, "unreadable" if inaccessible else "corrupt"
 
         files = (path for path in paths if path.match("*.json"))
-        # Only reads overlap. Consume in directory order under the journal lock.
+        # Only reads overlap. The background pass does not hold the writer lock.
         # Bound outstanding results even for a large directory of terminal jobs.
         with ThreadPoolExecutor(max_workers=4) as pool:
             results = pool.map(lambda path: (path, read_child(path)), files, buffersize=16)
-            next_progress = time.monotonic() + 5
-            for scanned, (path, (record, reason)) in enumerate(results, 1):
-                if counts is not None and scanned % 100 == 0 and time.monotonic() >= next_progress:
-                    performance.receipt_progress(scanned)
-                    next_progress = time.monotonic() + 5
+            for path, (record, reason) in results:
                 if counts is not None:
                     performance.observe("startup.receipts_seen", 0)
                     if reason:
@@ -517,7 +517,64 @@ class CanvasTaskJournal:
                 raise ValueError("Canvas text task is not running")
             self._write({**record, "llm_result":value, "updated_at":time.time()})
 
-    def recover_for_startup(self) -> tuple[dict, list[dict], list[dict]]:
+    @property
+    def building_index(self):
+        return self._live is not None
+
+    def prepare_startup(self):
+        """Bound the cold path. A missing index never means an empty queue."""
+        with self._lock:
+            ids = self._load_active()
+            if ids is None:
+                _assert_no_reparse(self.root, "CANVAS_TASK_ROOT")
+                try:
+                    with os.scandir(self.root) as entries:
+                        for i, _ in enumerate(entries):
+                            if i >= 128:
+                                self._live = set()
+                                self._indexed = False
+                                self._comfy_queue_index = {}
+                                return None
+                except FileNotFoundError:
+                    pass
+            return self._restore(ids)
+
+    def build_index(self, stop):
+        # One Upstream writer. Stream old files without the writer lock. Only
+        # keep candidates, then re-read their current values under the lock.
+        candidates, errors = set(), {}
+        snapshot = CanvasTaskJournal(self.root)
+        _assert_no_reparse(self.root, "CANVAS_TASK_ROOT")
+        with os.scandir(self.root) as entries:
+            def remaining():
+                for entry in entries:
+                    if stop.is_set():
+                        break
+                    yield entry
+
+            for n, record in enumerate(self._scan_records(errors, entries=remaining()), 1):
+                if n % 50000 == 0:
+                    logging.getLogger(__name__).info("Legacy task indexing: %d receipts", n)
+                if stop.is_set():
+                    return None
+                if _needs_recovery(record):
+                    candidates.add(record["id"])
+                if record.get("type") == "comfy":
+                    snapshot._remember_grant(record, {})
+        candidates.update(key for _, key in snapshot._grants.values())
+        with self._lock:
+            if stop.is_set():
+                return None
+            candidates.update(self._live)
+            result = self._restore(sorted(candidates), errors)
+            self._live = None
+            return result
+
+    def recover_for_startup(self):
+        with self._lock:
+            return self._restore(self._load_active())
+
+    def _restore(self, ids, errors=None):
         from enterprise.accepted_task_recovery import recovery_candidate
 
         accepted, pending, comfy = [], [], {}
@@ -529,6 +586,8 @@ class CanvasTaskJournal:
             valid_receipts += 1
             if _needs_recovery(record):
                 active.append(record["id"])
+            if live and record["id"] in live:
+                return
             if recovery_candidate(record):
                 accepted.append(record)
             if pending_dispatch(record):
@@ -541,12 +600,14 @@ class CanvasTaskJournal:
         with self._lock:
             self._indexed = False
             self._grants.clear()
-            ids = self._load_active()
-            counts = self.recover(observe_record=collect, ids=ids)
+            live = set(self._live or ())
+            counts = self.recover(observe_record=collect, ids=ids, live=live)
+            for key, value in (errors or {}).items():
+                counts[key] = counts.get(key, 0) + value
             active = sorted(set(active).union(comfy))
             if not counts.get("unreadable") and not counts["corrupt"]:
                 try:
-                    if ids is not None and ids == active and not counts["interrupted"]:
+                    if errors is None and ids is not None and ids == active and not counts["interrupted"]:
                         self._indexed = True
                     else:
                         self.root.mkdir(parents=True, exist_ok=True)
@@ -554,17 +615,20 @@ class CanvasTaskJournal:
                 except (OSError, sqlite3.Error, PathRootsError):
                     logging.getLogger(__name__).warning("Task startup index unavailable")
             logging.getLogger(__name__).info("Task recovery source=%s scanned=%d active=%d",
-                                             "legacy" if ids is None else "index", valid_receipts, len(active))
+                                             "background" if errors is not None else "legacy" if ids is None else "index", valid_receipts, len(active))
             self._comfy_queue_index = comfy
         counts["valid_receipts"] = valid_receipts
         return counts, accepted, sorted(pending, key=lambda record: (record.get("created_at", 0), record["id"]))
 
     @performance.timed("startup.receipt_scan")
-    def recover(self, *, observe_record=None, ids=None) -> dict:
-        """Startup-only, before accepting traffic; no provider/network calls."""
+    def recover(self, *, observe_record=None, ids=None, live=None) -> dict:
+        """Recover old receipts only. Never claim work created by this process."""
         counts = {"interrupted": 0, "corrupt": 0}
         with self._lock:
             for record in self._scan_records(counts, ids=ids):
+                if live and record["id"] in live:
+                    observe_record(record)
+                    continue
                 if record.get("status") in {"queued", "running"}:
                     if pending_dispatch(record):
                         counts["queued"] = counts.get("queued", 0) + 1

@@ -7,7 +7,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 from enterprise.canvas_task_journal import CanvasTaskJournal
-from enterprise.runtime.supervisor import receipt_scan_progress
+from threading import Event
 
 
 def task(key):
@@ -77,18 +77,28 @@ j.create(dict(id='waiting', type='online-image', status='queued', dispatch_versi
         assert journal.get("claimed")["recovery_required"]
 
 
-def test_progress_is_bounded_and_generation_specific(tmp_path):
-    instance = "a" * 32
-    log = tmp_path / "upstream.stderr.log"
-    log.write_text(f"receipt_progress instance={instance} scanned=200 tick=95\n")
-    assert receipt_scan_progress(tmp_path, instance, 1, 100)
-    assert not receipt_scan_progress(tmp_path, "b" * 32, 1, 100)
-    assert not receipt_scan_progress(tmp_path, instance, 1, 126)
-    assert not receipt_scan_progress(tmp_path, instance, 96, 100)
-    log.write_text(f"receipt_progress instance={instance} scanned=201 tick=1800\n")
-    assert not receipt_scan_progress(tmp_path, instance, 1, 1801)
-
-
+def test_legacy_build_is_interruptible_and_excludes_live_claims(tmp_path):
+    for i in range(150):
+        (tmp_path / f"{i}.json").write_text(json.dumps(dict(task(str(i)), journal_version=1, status="succeeded")))
+    j = CanvasTaskJournal(tmp_path)
+    j.create(task("old"))
+    j.create(task("unknown"))
+    assert j.mark_running("unknown")
+    assert j.prepare_startup() is None
+    stop = Event()
+    stop.set()
+    assert j.build_index(stop) is None and j._load_active() is None
+    j = CanvasTaskJournal(tmp_path)
+    assert j.prepare_startup() is None
+    j.create(task("live"))
+    assert j.mark_running("live")
+    j.create(task("fresh"))
+    counts, accepted, pending = j.build_index(Event())
+    assert not accepted and [row["id"] for row in pending] == ["old"]
+    assert counts["interrupted"] == 1 and j.get("unknown")["recovery_required"]
+    assert j.get("live")["status"] == "running"
+    assert j._load_active() == ["fresh", "live", "old"]
+    assert not j.building_index
 
 
 def test_failed_index_update_preserves_result_and_rebuilds(tmp_path, monkeypatch):
