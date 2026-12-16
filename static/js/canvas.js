@@ -2426,6 +2426,7 @@ document.getElementById('gateSortSwitch')?.addEventListener('click', e => {
 gateConfirmBtn?.addEventListener('click', createCanvas);
 gateCancelBtn?.addEventListener('click', () => setCreateMode(false));
 gateTitleInput?.addEventListener('keydown', e => {
+    if(e.isComposing || e.keyCode === 229 || e.repeat) return;
     if(e.key === 'Enter') createCanvas();
     if(e.key === 'Escape') setCreateMode(false);
 });

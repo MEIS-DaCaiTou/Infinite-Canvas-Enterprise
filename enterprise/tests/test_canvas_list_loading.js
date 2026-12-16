@@ -28,6 +28,43 @@ function directory(){
  load(ctx,source,['currentProject','canvasesInProject','renderListLoadState','loadAll','projectCanvasCount','updateBoardHeader','renderBoard']);return ctx;
 }
 async function run(){
+ const requests=[];
+ const creation=vm.createContext({
+    window:{location:{}},rememberProjectId(){},currentProjectId:'default',
+    listHasLoaded:true,closeCardMenu(){},L:t=>t,boardWorld:{appendChild(){}},
+    workspaceCtx:{schema_v5_ready:true},scopeState:{scope:'personal'},loadAll:async()=>{},
+    document:{body:{appendChild(){}},createElement(){
+        const controls={},buttons=['classic','smart'].map(kind=>({
+            dataset:{kind},get classList(){return {toggle:(name,on)=>this.active=on};}
+        }));
+        return {style:{},appendChild(){},addEventListener(){},remove(){},buttons,
+            querySelectorAll:()=>buttons,querySelector(key){
+                if(key.endsWith('.active'))return buttons.find(btn=>btn.active);
+                return controls[key]??={focus(){},value:'test'};
+            }};
+    }},
+    fetch:async(url,opt)=>{
+        const data=JSON.parse(opt.body);requests.push(data);
+        return {ok:true,json:async()=>({canvas:{...data,id:'created'}})};
+    }
+ });
+ vm.runInContext(source.slice(source.indexOf('function openCanvas(c)'),source.indexOf('/* ===== Card context menu')),creation);
+ for(const mode of ['gallery','list','board'])for(const kind of ['classic','smart']){
+    creation.boardDisplayMode=mode;
+    creation.openCreateCard({x:0,y:0});
+    const card=vm.runInContext('createCardEl',creation);
+    card.buttons.find(b=>b.dataset.kind!==kind).onclick();
+    card.buttons.find(b=>b.dataset.kind===kind).onclick();
+    const before=requests.length;
+    card.querySelector('.ws-create-input').onkeydown({key:'Enter',isComposing:true,stopPropagation(){}});
+    assert.equal(requests.length,before);
+    const submit=card.querySelector('.ws-create-confirm').onclick;
+    await submit();await submit();
+    assert.equal(requests.length,before+1);
+    assert.equal(requests.at(-1).kind,kind);
+    if(mode!=='board')assert.equal(creation.window.location.href.includes('smart-canvas'),kind==='smart');
+ }
+
  const c=directory(),pending=[];
  c.fetch=url=>new Promise(resolve=>pending.push({url,resolve}));
  const first=c.loadAll();assert.equal(pending[0].url,'/api/projects?include_counts=false');

@@ -6,15 +6,20 @@
         if(value?.normalized?.length === 4) return value.normalized.map((n,i)=>n/1000*(i%2 ? height : width));
         return [0,0,width,height];
     }
-    function fromOutputs(items, source={}){
+    function fromOutputs(items, source={}, {decomposition=false}={}){
         const ordered=items.filter(item=>item?.url).map((item,index)=>({...item,z_index:item.z_index ?? index})).sort((a,b)=>a.z_index-b.z_index);
         const base=ordered.find(item=>item.z_index===0) || ordered[0] || source;
         const width=Number(base.natural_w || base.width || source.natural_w || source.width || 1024);
         const height=Number(base.natural_h || base.height || source.natural_h || source.height || 1024);
         return {version:2,width,height,source:clone(source),layers:ordered.map((item,index)=>{
-            const [x,y,right,bottom]=index===0 ? [0,0,width,height] : box(item.bounding_box,width,height);
+            const placed = item.bounding_box?.absolute?.length === 4 || item.bounding_box?.normalized?.length === 4;
+            const w = Number(item.natural_w || item.width), h = Number(item.natural_h || item.height);
+            // An unplaced crop has no known offset. Keep it editable at native
+            // size, hidden until positioned, instead of stretching it over the base.
+            const unplaced = decomposition && index > 0 && !placed && w > 0 && h > 0 && (w < width || h < height);
+            const [x,y,right,bottom]=index===0 ? [0,0,width,height] : unplaced ? [0,0,w,h] : box(item.bounding_box,width,height);
             return {id:'layer-'+index,kind:'image',name:item.name || '',asset:clone(item),x,y,
-                width:right-x,height:bottom-y,rotation:0,opacity:1,visible:true,locked:false};
+                width:right-x,height:bottom-y,rotation:0,opacity:1,visible:!unplaced,locked:false,...(unplaced?{needsPlacement:true}:{})};
         })};
     }
     function textLayers(layer, doc){

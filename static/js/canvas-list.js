@@ -997,7 +997,6 @@ function openCanvas(c){
 /* ===== Card create flow ===== */
 let createCardEl = null;
 let createBackdropEl = null;
-let createKind = 'classic';
 function closeCreateCard(){
     createCardEl?.remove(); createCardEl = null;
     createBackdropEl?.remove(); createBackdropEl = null;
@@ -1006,7 +1005,6 @@ function openCreateCard(worldPt){
     if(!listHasLoaded) return;
     closeCreateCard();
     closeCardMenu();
-    createKind = 'classic';
     const el = document.createElement('div');
     el.className = 'ws-create-card';
     el.innerHTML = `
@@ -1038,15 +1036,19 @@ function openCreateCard(worldPt){
     input.focus();
     el.querySelectorAll('.ws-create-toggle-btn').forEach(btn => {
         btn.onclick = () => {
-            createKind = btn.dataset.kind;
             el.querySelectorAll('.ws-create-toggle-btn').forEach(b => b.classList.toggle('active', b === btn));
         };
     });
-    const confirm = () => createCanvasOnBoard(input.value.trim(), createKind, worldPt || boardCenterWorld());
+    const confirm = () => {
+        if (createCardEl !== el) return;
+        const selected = el.querySelector('.ws-create-toggle-btn.active');
+        if (selected) return createCanvasOnBoard(input.value.trim(), selected.dataset.kind, worldPt || boardCenterWorld());
+    };
     el.querySelector('.ws-create-confirm').onclick = confirm;
     el.querySelector('.ws-create-cancel').onclick = closeCreateCard;
     input.onkeydown = e => {
         e.stopPropagation();
+        if(e.isComposing || e.keyCode === 229 || e.repeat) return;
         if(e.key === 'Enter'){ e.preventDefault(); confirm(); }
         if(e.key === 'Escape'){ e.preventDefault(); closeCreateCard(); }
     };
