@@ -533,6 +533,8 @@ _OTHER_FLOW_BY_SYMBOL: dict[tuple[str, str], str] = {
     # Shared atomic primitive; W07/W08/W09 callers retain their own locks/roots.
     ("enterprise/local_json.py", "atomic_write_json"): "W09",
     ("enterprise/local_json.py", "atomic_write_json.publish"): "W09",
+    ("enterprise/history_sqlite.py", "_open"): "W07",
+    ("enterprise/history_sqlite.py", "migrate"): "W07",
     ("enterprise/history_records.py", "_prepend_records"): "W07",
     ("enterprise/local_json.py", "document_lock"): "W09",
     # Disposable history read projection beside the original DATA_ROOT JSON.
@@ -756,7 +758,7 @@ def _flow_for_operation(file: str, symbol: str) -> str:
 # W26 covers the shared runtime reconciliation guard and owned-state cleanup.
 # W09/W13/W18 include the reviewed CAS upload, chunked archive import, and existing-database boundaries.
 # W49 also covers SQLite preflight replay on a private copy of a stopped database and WAL.
-EXPECTED_SITE_MANIFEST_DIGEST = "357049591d0952367898c251214e8dae076c6f39b194c5053c150315f5e6e035"
+EXPECTED_SITE_MANIFEST_DIGEST = "d437511ac9e531c562d0d36949c9f49da29e7fd986e6130c871830bdad018a1e"
 
 FLOW_ANCHORS: tuple[FlowAnchor, ...] = (
     FlowAnchor("W01", "main.py", "startup_event"),

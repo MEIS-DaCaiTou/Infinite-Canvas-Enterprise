@@ -300,6 +300,12 @@ def collect_sqlite_summary(db_path: Path) -> dict[str, Any]:
 def load_history_records(history_path: Path) -> tuple[list[dict[str, Any]], str | None]:
     if not history_path.exists():
         return [], "history.json missing"
+    from enterprise import history_sqlite, history_records
+    try:
+        if history_sqlite.enabled(history_path):
+            return history_records.read_records(history_path), None
+    except (OSError, history_records.HistoryUnavailable):
+        return [], "history database unavailable"
     data, error = read_json_file(history_path)
     if error:
         return [], error
@@ -704,9 +710,16 @@ def env_file_summary(app_root: Path, rel_path: str) -> dict[str, Any]:
 
 
 def copy_backup_items(items: dict[str, Path], backup_dir: Path, database: Path) -> None:
+    from enterprise import history_sqlite
+    from enterprise.local_json import document_lock
+    history = items["data"] / "history.json"
+    incremental = history_sqlite.enabled(history)
+
     def ignore(directory, names):
         folder = Path(directory)
         ignored = set() if folder.is_relative_to(items["data"]) else set(names).intersection(BACKUP_IGNORE_NAMES)
+        if incremental and folder == history.parent:
+            ignored.update(name for name in names if name.startswith("history.json.sqlite3") or name == "history.json.pending")
         if folder == database.parent:
             ignored.update(database.name + suffix for suffix in ("", "-wal", "-shm", "-journal"))
         return ignored
@@ -721,6 +734,16 @@ def copy_backup_items(items: dict[str, Path], backup_dir: Path, database: Path) 
         else:
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
+    if incremental:
+        with document_lock(history):
+            dest = target_root / "data"
+            db = history_sqlite.database(history)
+            snapshot = backup_sqlite_database(db, dest / db.name, source_database_relative_path="data/" + db.name)
+            if snapshot["sqlite_backup_status"] != "success":
+                raise RuntimeError("Incremental history snapshot failed")
+            pending = history.with_suffix(".json.pending")
+            if pending.is_file():
+                shutil.copy2(pending, dest / pending.name)
 
 
 def backup_sqlite_database(
