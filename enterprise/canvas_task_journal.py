@@ -216,7 +216,7 @@ class CanvasTaskJournal:
             raise ValueError("Invalid canvas task status")
         return data
 
-    def _scan_records(self, counts: dict | None = None, *, ids=None, entries=None):
+    def _scan_records(self, counts: dict | None = None, *, ids=None, entries=None, review=None):
         _assert_no_reparse(self.root, "CANVAS_TASK_ROOT")
         # An absent directory is a new journal. An existing directory we
         # cannot enumerate must fail the startup check, including on 3.14.
@@ -248,6 +248,12 @@ class CanvasTaskJournal:
                 if counts is not None:
                     performance.observe("startup.receipts_seen", 0)
                     if reason:
+                        if reason == "corrupt" and review is not None and re.fullmatch(r"[A-Za-z0-9_-]{1,160}", path.stem):
+                            try:
+                                if self._path(path.stem) == path:
+                                    review.add(path.stem)
+                            except (PathRootsError, OSError):
+                                pass
                         counts[reason] = counts.get(reason, 0) + 1
                         if counts[reason] <= 5:
                             logging.getLogger(__name__).warning(
@@ -542,7 +548,7 @@ class CanvasTaskJournal:
     def build_index(self, stop):
         # One Upstream writer. Stream old files without the writer lock. Only
         # keep candidates, then re-read their current values under the lock.
-        candidates, errors = set(), {}
+        candidates, errors, review = set(), {}, set()
         snapshot = CanvasTaskJournal(self.root)
         _assert_no_reparse(self.root, "CANVAS_TASK_ROOT")
         with os.scandir(self.root) as entries:
@@ -552,7 +558,8 @@ class CanvasTaskJournal:
                         break
                     yield entry
 
-            for n, record in enumerate(self._scan_records(errors, entries=remaining()), 1):
+            n = 0
+            for n, record in enumerate(self._scan_records(errors, entries=remaining(), review=review), 1):
                 if n % 50000 == 0:
                     logging.getLogger(__name__).info("Legacy task indexing: %d receipts", n)
                 if stop.is_set():
@@ -565,6 +572,11 @@ class CanvasTaskJournal:
         with self._lock:
             if stop.is_set():
                 return None
+            errors["legacy_scanned"] = n
+            # Re-read malformed candidates under the lock. A concurrent repair
+            # may already have made one valid, or it may now be a live task.
+            errors["corrupt"] = errors.get("corrupt", 0) - len(review)
+            candidates.update(review)
             candidates.update(self._live)
             result = self._restore(sorted(candidates), errors)
             self._live = None
@@ -601,11 +613,12 @@ class CanvasTaskJournal:
             self._indexed = False
             self._grants.clear()
             live = set(self._live or ())
-            counts = self.recover(observe_record=collect, ids=ids, live=live)
+            review = set()
+            counts = self.recover(observe_record=collect, ids=ids, live=live, review=review)
             for key, value in (errors or {}).items():
                 counts[key] = counts.get(key, 0) + value
-            active = sorted(set(active).union(comfy))
-            if not counts.get("unreadable") and not counts["corrupt"]:
+            active = sorted(set(active).union(comfy, review))
+            if not counts.get("unreadable") and counts["corrupt"] == len(review):
                 try:
                     if errors is None and ids is not None and ids == active and not counts["interrupted"]:
                         self._indexed = True
@@ -621,11 +634,11 @@ class CanvasTaskJournal:
         return counts, accepted, sorted(pending, key=lambda record: (record.get("created_at", 0), record["id"]))
 
     @performance.timed("startup.receipt_scan")
-    def recover(self, *, observe_record=None, ids=None, live=None) -> dict:
+    def recover(self, *, observe_record=None, ids=None, live=None, review=None) -> dict:
         """Recover old receipts only. Never claim work created by this process."""
         counts = {"interrupted": 0, "corrupt": 0}
         with self._lock:
-            for record in self._scan_records(counts, ids=ids):
+            for record in self._scan_records(counts, ids=ids, review=review):
                 if live and record["id"] in live:
                     observe_record(record)
                     continue

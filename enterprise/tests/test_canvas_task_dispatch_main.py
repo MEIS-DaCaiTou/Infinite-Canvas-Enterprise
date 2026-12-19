@@ -300,3 +300,21 @@ asyncio.run(scenario())
 '''
     result=invoke(tmp_path,code)
     assert result.returncode==0,result.stdout+result.stderr
+
+
+def test_legacy_scan_retry_never_replays_dispatch(tmp_path):
+    result = invoke(tmp_path, r'''
+from unittest.mock import Mock, AsyncMock
+stop = Mock()
+stop.is_set.return_value = False
+main.maintenance_active = lambda _: False
+scan = Mock(side_effect=[OSError(), OSError(), ({}, [], [])])
+main.CANVAS_TASK_JOURNAL.build_index = scan
+main.CANVAS_ACCEPTED_RECOVERY.restore = Mock()
+dispatch = AsyncMock(side_effect=OSError())
+main.CANVAS_TASK_DISPATCH.restore = dispatch
+asyncio.run(main._restore_legacy_tasks(stop))
+assert scan.call_count == 3 and stop.wait.call_count == 2
+dispatch.assert_awaited_once_with([])
+''')
+    assert result.returncode == 0, result.stderr

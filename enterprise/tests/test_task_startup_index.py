@@ -134,3 +134,19 @@ def test_restart_retains_accepted_work_and_limits_fairness_history(tmp_path):
     assert not pending and [item["id"] for item in accepted] == ["remote"]
     assert [item["id"] for item in new.comfy_queue_records()] == ["one_5"]
     assert new.get("one_0")["status"] == "succeeded"
+
+
+def test_damaged_receipt_is_rechecked_without_rescanning_completed_tasks(tmp_path):
+    for i in range(150):
+        (tmp_path / f"{i}.json").write_text(json.dumps(dict(task(str(i)), journal_version=1, status="succeeded")))
+    bad = tmp_path / "broken.json"
+    bad.write_text("{")
+    journal = CanvasTaskJournal(tmp_path)
+    assert journal.prepare_startup() is None
+    counts, accepted, pending = journal.build_index(Event())
+    assert counts["legacy_scanned"] == 150 and counts["corrupt"] == 1
+    assert not accepted and not pending and bad.read_text() == "{"
+    assert journal._load_active() == ["broken"]
+    assert CanvasTaskJournal(tmp_path).prepare_startup()[0]["corrupt"] == 1
+    bad.write_text(json.dumps(dict(task("broken"), journal_version=1)))
+    assert [t["id"] for t in CanvasTaskJournal(tmp_path).prepare_startup()[2]] == ["broken"]

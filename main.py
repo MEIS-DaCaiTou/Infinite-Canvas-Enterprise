@@ -289,11 +289,20 @@ _index_worker = None
 
 async def _restore_legacy_tasks(stop):
     try:
-        while maintenance_active(PATH_ROOTS.STATE_ROOT):
+        # Only retry the scan. Never replay a partially dispatched batch.
+        for attempt in range(3):
+            while maintenance_active(PATH_ROOTS.STATE_ROOT) and not stop.is_set():
+                await asyncio.sleep(0.5)
             if stop.is_set():
                 return
-            await asyncio.sleep(0.5)
-        result = await asyncio.to_thread(CANVAS_TASK_JOURNAL.build_index, stop)
+            try:
+                result = await asyncio.to_thread(CANVAS_TASK_JOURNAL.build_index, stop)
+                break
+            except OSError:
+                if attempt == 2:
+                    raise
+                logging.getLogger(__name__).warning("Legacy task scan unavailable; retrying")
+                await asyncio.to_thread(stop.wait, 2 ** attempt)
         if result is not None and not stop.is_set():
             counts, accepted, pending = result
             logging.getLogger(__name__).info("Legacy task recovery completed: %s", counts)
