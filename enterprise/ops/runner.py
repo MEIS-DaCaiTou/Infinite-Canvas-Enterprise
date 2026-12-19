@@ -718,6 +718,8 @@ def copy_backup_items(items: dict[str, Path], backup_dir: Path, database: Path) 
     def ignore(directory, names):
         folder = Path(directory)
         ignored = set() if folder.is_relative_to(items["data"]) else set(names).intersection(BACKUP_IGNORE_NAMES)
+        if folder == history.parent:
+            ignored.update(name for name in names if name.startswith("history.json.migrating"))
         if incremental and folder == history.parent:
             ignored.update(name for name in names if name.startswith("history.json.sqlite3") or name == "history.json.pending")
         if folder == database.parent:
@@ -741,6 +743,9 @@ def copy_backup_items(items: dict[str, Path], backup_dir: Path, database: Path) 
             snapshot = backup_sqlite_database(db, dest / db.name, source_database_relative_path="data/" + db.name)
             if snapshot["sqlite_backup_status"] != "success":
                 raise RuntimeError("Incremental history snapshot failed")
+            atomic_marker = history.with_suffix(".json.incremental")
+            if atomic_marker.exists():
+                shutil.copy2(atomic_marker, dest / atomic_marker.name)
             pending = history.with_suffix(".json.pending")
             if pending.is_file():
                 shutil.copy2(pending, dest / pending.name)
