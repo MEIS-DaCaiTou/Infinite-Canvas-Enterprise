@@ -284,9 +284,37 @@ MODELSCOPE_VERSION_URL = MODELSCOPE_FILE_API_ROOT + "VERSION"
 MODELSCOPE_UPDATE_NOTES_URL = MODELSCOPE_FILE_API_ROOT + "static/update-notes.json"
 MODELSCOPE_TREE_URL = "https://www.modelscope.ai/api/v1/studio/daniel8152/Infinite-Canvas/repo/files?Revision=master&Recursive=true"
 
+_index_worker = None
+
+
+async def _restore_legacy_tasks(stop):
+    try:
+        # Only retry the scan. Never replay a partially dispatched batch.
+        for attempt in range(3):
+            while maintenance_active(PATH_ROOTS.STATE_ROOT) and not stop.is_set():
+                await asyncio.sleep(0.5)
+            if stop.is_set():
+                return
+            try:
+                result = await asyncio.to_thread(CANVAS_TASK_JOURNAL.build_index, stop)
+                break
+            except OSError:
+                if attempt == 2:
+                    raise
+                logging.getLogger(__name__).warning("Legacy task scan unavailable; retrying")
+                await asyncio.to_thread(stop.wait, 2 ** attempt)
+        if result is not None and not stop.is_set():
+            counts, accepted, pending = result
+            logging.getLogger(__name__).info("Legacy task recovery completed: %s", counts)
+            CANVAS_ACCEPTED_RECOVERY.restore(accepted)
+            await CANVAS_TASK_DISPATCH.restore(pending)
+    except Exception:
+        logging.getLogger(__name__).exception("Legacy task recovery failed, retry on restart")
+
+
 @app.on_event("startup")
 async def startup_event():
-    global GLOBAL_LOOP, PERFORMANCE_MONITOR
+    global GLOBAL_LOOP, PERFORMANCE_MONITOR, _index_worker
     PERFORMANCE_MONITOR = asyncio.create_task(performance.monitor("upstream"))
     GLOBAL_LOOP = asyncio.get_running_loop()
     with performance.startup_phase("application_directories"):
@@ -298,7 +326,8 @@ async def startup_event():
     # Persisted receipts survive process replacement. Ambiguous external work
     # is exposed for reconciliation, never automatically submitted twice.
     with performance.startup_phase("task_receipts") as counts:
-        task_recovery, accepted, pending = await asyncio.to_thread(CANVAS_TASK_JOURNAL.recover_for_startup)
+        startup = await asyncio.to_thread(CANVAS_TASK_JOURNAL.prepare_startup)
+        task_recovery, accepted, pending = startup or ({}, [], [])
         counts.update(task_recovery)
     if any(value for key, value in task_recovery.items() if key != "valid_receipts"):
         logging.getLogger(__name__).warning("Canvas task recovery: %s", task_recovery)
@@ -317,9 +346,20 @@ async def startup_event():
                 print(f"{label}失败: {exc}")
     await performance.startup_stage("accepted_recovery", lambda: CANVAS_ACCEPTED_RECOVERY.start(accepted), threaded=False)
     await performance.startup_stage("pending_dispatch", lambda: CANVAS_TASK_DISPATCH.start(pending), threaded=False)
+    if startup is None:
+        import threading
+        stop = threading.Event()
+        _index_worker = stop, asyncio.create_task(_restore_legacy_tasks(stop))
+
 
 @app.on_event("shutdown")
 async def shutdown_task_recovery():
+    global _index_worker
+    if _index_worker:
+        stop, worker = _index_worker
+        stop.set()
+        await worker
+        _index_worker = None
     await CANVAS_TASK_DISPATCH.stop()
     await CANVAS_ACCEPTED_RECOVERY.stop()
     await CANVAS_IMAGE_RECOVERY.shutdown()

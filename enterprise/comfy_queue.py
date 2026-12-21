@@ -72,6 +72,8 @@ class ComfyQueue:
 
     def admission(self, payload, owner):
         """Called while holding lock through durable creation and enqueue."""
+        if self.journal.building_index:
+            raise HTTPException(503, '正在恢复旧工作流队列，请稍后重试')
         policy, records = self.policy(), self.records()
         backend, workflow = base_url(payload.backend), payload.workflow_json
         resource = self.resource(backend, policy)

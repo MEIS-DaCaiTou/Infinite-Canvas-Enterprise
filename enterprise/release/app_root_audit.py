@@ -622,7 +622,12 @@ _SCRIPT_FLOW_BY_FILE = {
 
 
 def _flow_for_operation(file: str, symbol: str) -> str:
-    if file == "enterprise/canvas_task_journal.py" and symbol == "CanvasTaskJournal._write":
+    if file == "enterprise/canvas_task_journal.py" and symbol in {
+        "CanvasTaskJournal._write", "CanvasTaskJournal._restore",
+        "CanvasTaskJournal._load_active", "CanvasTaskJournal._publish_active",
+        "CanvasTaskJournal._update_active",
+    }:
+        # SQLite snapshot and its temporary files stay in canvas-tasks/.startup.
         # Atomic task receipts/results live under DATA_ROOT/canvas-tasks;
         # neither an immutable Release nor a provider configuration is written.
         return "W48"
@@ -817,6 +822,8 @@ def audit_repository(
     tracked = git_tracked_files(repo_root) if tracked_files is None else tuple(tracked_files)
     scan = scan_tracked_files(repo_root, tracked)
     missing = validate_flow_anchors(repo_root, FLOW_ANCHORS)
+    # Pin startup index operations independently of the main write manifest.
+    startup_records: list[str] = []
     mapped_records: list[str] = []
     uncovered: list[WriteSite] = []
     invalid_flow_ids: set[str] = set()
@@ -829,14 +836,19 @@ def audit_repository(
         if flow_id not in _FLOW_IDS:
             invalid_flow_ids.add(flow_id)
             continue
-        mapped_records.append(
+        startup = site.file == "enterprise/canvas_task_journal.py" and site.symbol != "CanvasTaskJournal._write"
+        records = startup_records if startup else mapped_records
+        records.append(
             "\0".join(
                 (site.file, site.symbol, site.operation, site.fingerprint, flow_id)
             )
         )
+    startup_digest = hashlib.sha256("\n".join(sorted(startup_records)).encode("utf-8")).hexdigest()
     encoded_manifest = "\n".join(sorted(mapped_records)).encode("utf-8")
     manifest_digest = hashlib.sha256(encoded_manifest).hexdigest()
     stale: list[str] = []
+    if startup_digest != "5798289f82497c2482f615b5e39e8b43e3e3b184254937e0bf6a83c269439812":
+        stale.append(f"startup-site-manifest-digest-mismatch:actual={startup_digest}")
     if manifest_digest != EXPECTED_SITE_MANIFEST_DIGEST:
         stale.append(
             "site-manifest-digest-mismatch:"
@@ -847,7 +859,7 @@ def audit_repository(
         stale.append(f"{flow_id}:missing-flow-anchor-declaration")
     return AuditResult(
         scan=scan,
-        mapped_sites=len(mapped_records),
+        mapped_sites=len(mapped_records) + len(startup_records),
         site_manifest_digest=manifest_digest,
         uncovered_sites=tuple(sorted(uncovered)),
         stale_mappings=tuple(stale),

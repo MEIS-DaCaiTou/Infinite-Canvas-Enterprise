@@ -68,11 +68,14 @@ class AcceptedTaskRecovery:
         self._closed = False
         if records is None:
             records = await asyncio.to_thread(self.journal.recovery_candidates)
+        self.restore(records)
+        self._runner = asyncio.create_task(self._run())
+        self._runner.add_done_callback(self._stopped)
+
+    def restore(self, records):
         for record in records:
             if (record.get("auto_recovery") or {}).get("status") != "manual":
                 self.notify(record["id"], (record.get("auto_recovery") or {}).get("next_query_at") or 0)
-        self._runner = asyncio.create_task(self._run())
-        self._runner.add_done_callback(self._stopped)
 
     def _stopped(self, future):
         if not future.cancelled() and future.exception():
