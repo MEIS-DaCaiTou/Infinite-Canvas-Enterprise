@@ -1,6 +1,8 @@
 """History metadata only; authorization stays in Gateway, media is never deleted here."""
 from concurrent.futures import Future
+import sqlite3
 import hashlib
+from enterprise import history_sqlite as store
 import json
 from typing import Any, Mapping
 import logging
@@ -74,10 +76,10 @@ class HistoryDeleteDenied(RuntimeError):
 
 def read_records(path):
     try:
-        records = read_json(path)
+        records = store.read(path) if store.enabled(path) else read_json(path)
     except FileNotFoundError:
         return []
-    except (OSError, ValueError, TypeError) as exc:
+    except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
         raise HistoryUnavailable('历史记录暂不可读，原文件已保留；请检查权限或恢复有效备份。') from exc
     if not isinstance(records, list) or any(not isinstance(record, dict) for record in records):
         raise HistoryUnavailable('历史记录格式异常，原文件已保留；请检查或恢复有效备份。')
@@ -131,7 +133,13 @@ def _prepend_records(path, records):
                 atomic_write_json(pending, staged, indent=None)
             if staged:
                 stage = "read_history"
-                previous = read_records(path)
+                incremental = store.enabled(path)
+                if incremental:
+                    # Only an unacknowledged suffix can already be published.
+                    size = len(staged) - len(records)
+                    previous = store.read(path, size) if size else []
+                else:
+                    previous = read_records(path)
                 # New arrivals may precede a batch published before a crash.
                 # Compare whole rows, never just a timestamp or task id.
                 if previous:
@@ -141,11 +149,14 @@ def _prepend_records(path, records):
                             break
                 if staged:
                     stage = "publish"
-                    atomic_write_json(path, [*staged, *previous], indent=None)
+                    if incremental:
+                        store.prepend(path, staged)
+                    else:
+                        atomic_write_json(path, [*staged, *previous], indent=None)
             stage = "ack"
             pending.unlink(missing_ok=True)
             return len(staged)
-    except (OSError, ValueError, TypeError, HistoryUnavailable) as exc:
+    except (sqlite3.Error, OSError, ValueError, TypeError, HistoryUnavailable) as exc:
         _history_failure(stage, exc, len(records))
         raise HistoryUnavailable('结果已生成，历史登记待核对，请保留结果，勿重复提交。') from exc
 
@@ -217,6 +228,8 @@ def delete_matching(path, timestamp, can_delete=None):
             # Reconcile before selection so a completed deletion cannot be replayed.
             if _pending_file(path).exists():
                 _prepend_records(path, [])
+            if store.enabled(path):
+                return store.remove(path, timestamp, can_delete)
             records = read_records(path)
             matches = [r for r in records if timestamp_matches(r.get('timestamp', 0), timestamp)]
             if not matches:
@@ -226,5 +239,5 @@ def delete_matching(path, timestamp, can_delete=None):
             remaining = [r for r in records if not timestamp_matches(r.get('timestamp', 0), timestamp)]
             atomic_write_json(path, remaining, indent=None)
             return matches
-    except OSError as exc:
+    except (sqlite3.Error, OSError, ValueError) as exc:
         raise HistoryUnavailable('历史记录删除未完成，原文件和素材保留；请检查磁盘和权限。') from exc

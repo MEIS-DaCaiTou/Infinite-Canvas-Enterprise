@@ -12,6 +12,7 @@ from pathlib import Path
 from threading import RLock
 
 from enterprise.local_json import read_json
+from enterprise import history_sqlite, history_records
 
 
 class QueryError(RuntimeError):
@@ -21,6 +22,8 @@ class QueryError(RuntimeError):
 
 
 def file_revision(path):
+    if Path(path).name == 'history.json' and history_sqlite.enabled(path):
+        path = history_sqlite.database(path)
     stat = Path(path).stat()
     return [stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
 
@@ -40,7 +43,7 @@ class QuerySnapshots:
                 if cached and cached[:2] == (str(path), revision):
                     return cached[2], revision
                 self._entries.pop(source, None)
-                data = read_json(path)
+                data = history_records.read_records(path) if source == 'history' and history_sqlite.enabled(path) else read_json(path)
                 if source == 'history':
                     if not isinstance(data, list) or any(not isinstance(row, dict) for row in data):
                         raise ValueError('invalid history')
@@ -67,7 +70,7 @@ class QuerySnapshots:
             except FileNotFoundError:
                 self._entries.pop(source, None)
                 return ([] if source == 'history' else {}), []
-            except (OSError, ValueError, TypeError) as exc:
+            except (OSError, ValueError, TypeError, history_records.HistoryUnavailable) as exc:
                 self._entries.pop(source, None)
                 raise QueryError(503, '列表暂不可读，原文件保留；请重试或联系管理员。') from exc
 

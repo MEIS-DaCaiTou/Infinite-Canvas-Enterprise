@@ -19,6 +19,7 @@ from enterprise.collection_query import (
     query_options, searchable_text,
 )
 from enterprise.history_records import HistoryUnavailable, read_records
+from enterprise import history_sqlite
 from enterprise.local_json import document_lock
 from enterprise.runtime import performance
 
@@ -72,6 +73,7 @@ class HistoryQueryIndex:
         self.source = Path(source).resolve()
         self.target = Path(target).absolute()
         if (self.target.suffix != '.sqlite3' or self.target.resolve() == self.source
+                or self.target.resolve() == history_sqlite.database(self.source).resolve()
                 or self.target.is_symlink()):
             raise ValueError('Use a separate .sqlite3 projection path.')
 

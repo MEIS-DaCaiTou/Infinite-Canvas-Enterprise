@@ -284,3 +284,18 @@ def test_shadow_tool_uses_readonly_current_owner_database(tmp_path):
         conn.execute('UPDATE user_history_map SET user_id=?', ('b',)); conn.commit()
     assert set(ownership_snapshot(database)[0].values()) == {'b'}
     assert check(index, database, ['qa-a','qa-b'], [{'page_size': 2}])['ok']
+
+
+def test_incremental_rows_follow_existing_ownership_and_paging(sample):
+    from enterprise import history_sqlite, history_records
+    rows, index, owners, users = sample
+    assert history_sqlite.migrate(index.source)
+    with pytest.raises(ValueError):
+        projection.HistoryQueryIndex(index.source, history_sqlite.database(index.source))
+    record = dict(timestamp=333, images=['/output/new.png'])
+    history_records.append_record(index.source, record)
+    rows.insert(0, record)
+    owners[history_id_for_record(record)] = 'a'
+    index.rebuild(history_id_for_record)
+    for actor, admin in [('a', False), ('b', False), ('admin', True)]:
+        compare_pages(sample, {'page_size': 2}, actor, admin)
