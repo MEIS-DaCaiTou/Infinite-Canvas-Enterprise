@@ -205,6 +205,15 @@ def test_installation_identity_replacement_blocks_cleanup(prepared, monkeypatch)
     assert container.exists()
 
 
+def test_missing_release_retains_cache_without_blocking_preview(prepared, monkeypatch):
+    args, container = seal(prepared, monkeypatch)
+    pointer = args["target"] / "state/current-release.json"
+    pointer.rename(pointer.with_suffix(".bak"))
+    row = candidate(prepared)
+    assert row["status"] == "INSTALL_CACHE_UNPROVEN"
+    assert not row["token"] and container.exists()
+
+
 def test_recovery_lock_keeps_support_bundle(prepared, monkeypatch):
     args, container = seal(prepared, monkeypatch)
     (args["target"] / "state/system-update-active.lock").write_bytes(b"unproven-recovery")

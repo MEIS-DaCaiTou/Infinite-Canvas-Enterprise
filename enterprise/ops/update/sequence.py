@@ -6,6 +6,8 @@ undone by restoring an older database snapshot.
 """
 from __future__ import annotations
 
+from enterprise.ops.update import _io_path
+
 from configparser import ConfigParser
 import hashlib
 import io
@@ -47,7 +49,8 @@ def require_sequence_controller(app_root):
 
 
 def input_root(roots, sequence_id):
-    return roots.STAGING_ROOT / "update-mvp" / "sequences" / mvp.UpdateJobStore.validate_job_id(sequence_id)
+    directory = roots.STAGING_ROOT / "update-mvp" / "sequences" / mvp.UpdateJobStore.validate_job_id(sequence_id)
+    return _io_path(directory, with_children=True)
 
 
 def _root_plan(roots, root_job_id):

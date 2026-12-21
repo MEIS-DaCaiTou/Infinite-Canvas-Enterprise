@@ -18,6 +18,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
+from enterprise.release.current_release import CurrentReleaseError
 from enterprise.release.release_manifest_v2 import canonical_json
 from enterprise.runtime.ownership import ProcessIdentity, process_identity, same_process
 
@@ -545,6 +546,9 @@ def inspect_cache(*, local_app_data_base):
                 _, _, _, tree, token = _inspect(root, cache_id, local_app_data_base)
             candidates.append({"cache_id": cache_id, "status": "CLEANABLE", "token": token,
                                "size_bytes": sum(f["size_bytes"] for f in tree["files"].values())})
+        except CurrentReleaseError:
+            # An unavailable install must not block previews for unrelated installations.
+            candidates.append({"cache_id": cache_id, "status": "INSTALL_CACHE_UNPROVEN", "token": "", "size_bytes": 0})
         except (CacheError, OSError, ValueError) as exc:
             code = getattr(exc, "code", "INSTALL_CACHE_UNPROVEN")
             candidates.append({"cache_id": cache_id, "status": code, "token": "", "size_bytes": 0})

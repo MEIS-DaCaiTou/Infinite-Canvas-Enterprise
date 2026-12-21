@@ -74,7 +74,14 @@ jobs:
       - name: Verify the release-aligned interpreter and application packages
         run: python -B tools/check_development_runtime.py
       - name: Run enterprise suite
-        run: python -m pytest -q enterprise/tests --basetemp "$env:RUNNER_TEMP/ice-enterprise"
+        run: python -m pytest -q enterprise/tests --basetemp "$env:RUNNER_TEMP/ice-enterprise" --junitxml="$env:RUNNER_TEMP/enterprise.xml"
+      - name: Check Windows symlink coverage
+        shell: pwsh
+        run: |
+          [xml]$report = Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/enterprise.xml"
+          $missing = $report.SelectNodes('//testcase/skipped') | Where-Object { $_.message -match 'symlink' }
+          if ($missing) { throw "Skipped Windows symlink checks: $($missing.message -join ', ')" }
+          Write-Output "Windows symlink checks completed without skips."
 
   runtime-python-314:
     name: Runtime reliability (Windows, Python 3.14.6, release dependencies)
