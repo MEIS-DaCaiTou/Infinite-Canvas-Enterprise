@@ -339,3 +339,23 @@ def test_registration_changes_only_owned_version_and_preserves_existing_uninstal
                     if name != 'DisplayVersion':
                         assert winreg.QueryValueEx(handle, name)[0] == data[name]
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)
+
+
+def test_long_update_paths_keep_checkpoint_and_report_atomic(tmp_path):
+    from types import SimpleNamespace
+    from enterprise.ops.update import jobs
+
+    deep = tmp_path / ("分层素材" * 26) / ("x" * 110) / ("y" * 55)
+    assert len(str(deep)) > 260
+    report = deep / "report.json"
+    jobs._atomic_json_create(report, {"ok": True})
+    with pytest.raises(jobs.OnlineUpdateValidationError):
+        jobs._atomic_json_create(report, {"ok": False})
+    path = deep / "status.json"
+    for counter in (1, 2):
+        mvp._atomic_json(path, {"counter": counter})
+        assert mvp._bounded_json(path, 100, missing="missing", invalid="invalid") == {"counter": counter}
+    directory = sequence.input_root(SimpleNamespace(STAGING_ROOT=deep), "1" * 32)
+    directory.mkdir(parents=True)
+    assert directory.is_dir()
+    assert sorted(p.name for p in directory.parents[2].iterdir()) == ["report.json", "status.json", "update-mvp"]

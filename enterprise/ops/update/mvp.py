@@ -7,6 +7,8 @@ never accepts an operator supplied command, URL, install root or executable.
 
 from __future__ import annotations
 
+from enterprise.ops.update import _io_path
+
 import hashlib
 import json
 import os
@@ -115,6 +117,7 @@ def _canonical(payload: object) -> bytes:
 
 
 def _bounded_json(path: Path, maximum: int, *, missing: str, invalid: str) -> dict[str, Any]:
+    path = _io_path(path)
     data = bytearray()
     try:
         with path.open("rb") as handle:
@@ -139,6 +142,7 @@ def _bounded_json(path: Path, maximum: int, *, missing: str, invalid: str) -> di
 
 
 def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
+    path = _io_path(path)
     encoded = _canonical(payload)
     temporary = path.with_name(f".{path.name}-{uuid.uuid4().hex}.tmp")
     published = False

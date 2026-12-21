@@ -18,8 +18,8 @@ try {
     $head = (& git -C $Repository rev-parse HEAD).Trim()
     $tree = (& git -C $Repository rev-parse 'HEAD^{tree}').Trim()
     $name = 'ENV-1B3-FAILED-MATRIX-CLOSURE-PROBE-V3R2-' + $head
-    $root = Join-Path $OutputRoot $name
-    $zip = $root + '.zip'
+    $root = Join-Path $OutputRoot ('closure-v3r2-' + $head.Substring(0,12))
+    $zip = Join-Path $OutputRoot ($name + '.zip')
     if ((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $zip)) {
         throw [InvalidOperationException]::new('ENV1B3_PROBE_OUTPUT_EXISTS|probe')
     }

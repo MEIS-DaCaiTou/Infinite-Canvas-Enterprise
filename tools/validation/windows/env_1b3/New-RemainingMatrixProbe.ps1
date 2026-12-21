@@ -15,7 +15,7 @@ try{
     if($LASTEXITCODE -ne 0 -or $status.Count -ne 0){throw [InvalidOperationException]::new('ENV1B3_GIT_NOT_CLEAN|repository')}
     $head=(& git -C $Repository rev-parse HEAD).Trim();$tree=(& git -C $Repository rev-parse 'HEAD^{tree}').Trim()
     $name='ENV-1B3-REMAINING-MATRIX-PROBE-'+$head
-    $root=Join-Path $OutputRoot $name;$zip=$root+'.zip'
+    $root=Join-Path $OutputRoot ('remaining-'+$head.Substring(0,12));$zip=Join-Path $OutputRoot ($name+'.zip')
     if((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $zip)){throw [InvalidOperationException]::new('ENV1B3_PROBE_OUTPUT_EXISTS|probe')}
     [IO.Directory]::CreateDirectory((Join-Path $root 'validation-kit'))|Out-Null
     foreach($file in @(Get-ChildItem -LiteralPath $PSScriptRoot -File|Where-Object{
