@@ -108,7 +108,7 @@ def _safe_json_value(value: Any) -> Any:
 
 
 def _atomic_json_create(path: Path, payload: dict[str, Any]) -> None:
-    path = _io_path(path)
+    path = _io_path(path, with_children=True)
     if path.exists():
         raise OnlineUpdateValidationError("OPS report destination already exists")
     path.parent.mkdir(parents=True, exist_ok=True)

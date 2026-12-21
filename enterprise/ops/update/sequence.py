@@ -50,7 +50,7 @@ def require_sequence_controller(app_root):
 
 def input_root(roots, sequence_id):
     directory = roots.STAGING_ROOT / "update-mvp" / "sequences" / mvp.UpdateJobStore.validate_job_id(sequence_id)
-    return _io_path(directory)
+    return _io_path(directory, with_children=True)
 
 
 def _root_plan(roots, root_job_id):

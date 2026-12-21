@@ -144,7 +144,7 @@ def _bounded_json(path: Path, maximum: int, *, missing: str, invalid: str) -> di
 def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
     path = _io_path(path)
     encoded = _canonical(payload)
-    temporary = path.with_name(f".{path.name}-{uuid.uuid4().hex}.tmp")
+    temporary = _io_path(path.with_name(f".{path.name}-{uuid.uuid4().hex}.tmp"))
     published = False
     try:
         with temporary.open("xb") as handle:
