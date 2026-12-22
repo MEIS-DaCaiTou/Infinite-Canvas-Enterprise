@@ -990,7 +990,7 @@ function openCanvas(c){
     const project = encodeURIComponent(c.project || currentProjectId || 'default');
     rememberProjectId(c.project || currentProjectId || 'default');
     window.location.href = (c.kind === 'smart')
-        ? `/static/smart-canvas.html?id=${enc}&project=${project}&v=20261207.4`
+        ? `/static/smart-canvas.html?id=${enc}&project=${project}&v=20261222.1`
         : `/static/canvas.html?id=${enc}&project=${project}&v=20261207.4`;
 }
 

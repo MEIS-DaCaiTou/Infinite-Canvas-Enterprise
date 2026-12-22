@@ -108,53 +108,81 @@
   <script src="/static/js/studio-select.js?v=20261103.8" defer></script>
   <link rel="stylesheet" href="/static/css/workspace-scope-ui.css?v=20261203.1">
   <script src="/static/js/workspace-scope-ui.js?v=20261203.1" defer></script>
+<style>
+        .container-box {max-width:1060px;margin:0 auto;padding:20px clamp(12px,3vw,36px) 90px}
+        #studio {display:flex;flex-direction:column;min-height:calc(100dvh / var(--studio-ui-scale,1) - 135px)}
+        #thread {flex:1;display:flex;flex-direction:column;gap:26px;padding:28px 0}
+        #thread article {scroll-margin-top:16px}
+        #thread article:last-child {margin-top:auto}
+        #thread article[aria-busy="true"] {margin-block:auto}
+        #thread article[aria-busy="true"] .turn-results::after {
+            content:"";width:18px;height:18px;border:2px solid #94a3b877;border-top-color:currentColor;
+            border-radius:50%;animation:spin 1s linear infinite;
+        }
+        @media (prefers-reduced-motion:reduce) { #thread article[aria-busy="true"] .turn-results::after {animation:none} }
+        #composer[data-sent] {display:none}
+        #welcome {text-align:center;margin:auto;padding:32px 0}
+        #welcome h2 {font-size:clamp(22px,4vw,32px);font-weight:700;letter-spacing:-.04em}
+        #welcome p {margin:12px auto;font-size:14px;opacity:.72}
+        #composer,.turn-prompt {background:var(--card);border:1px solid #94a3b84d;border-radius:24px}
+        #composer {padding:16px;box-shadow:0 10px 38px #0f172a0a}
+        #composer:focus-within {border-color:#7896bf}
+        #promptInput {width:100%;background:transparent;outline:none;resize:vertical;min-height:60px;max-height:26vh;padding:6px;font-size:16px}
+        .composer-actions,#attach,#genBtn,#attachments,.turn-results,.turn-refs {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+        #attach,#genBtn,.turn-results button,.turn-results a {padding:9px 14px;border-radius:24px;font-size:13px;font-weight:600}
+        #attach,.turn-results button,.turn-results a {border:1px solid #94a3b866}
+        #genBtn {margin-left:auto;background:var(--accent);color:var(--card);padding-inline:22px}
+        #genBtn:disabled {opacity:.5}
+        #refNotice {font-size:12px;color:#b45309}
+        #attachments figure {position:relative;margin-bottom:8px}
+        #attachments img,.turn-refs img {width:62px;height:62px;border-radius:12px;object-fit:cover}
+        #attachments .upload-error {outline:2px solid #dc2626;border-radius:12px}
+        #attachments button {position:absolute;top:-4px;right:-4px;width:22px;height:22px;background:#172033;color:white;border-radius:50%}
+        #composer .tool-panel {display:flex;flex-wrap:wrap;gap:6px;background:transparent;padding:12px 0 0;border:0;box-shadow:none}
+        #composer .control-label {display:none}
+        #composer .size-row {display:flex;flex:1 1 auto;gap:6px;margin:0!important;flex-wrap:wrap}
+        #composer .size-field {flex:1 1 90px;min-width:0}
+        #composer .size-select {padding-block:7px;font-size:12px}
+        .turn-prompt {margin-left:auto;max-width:85%;width:fit-content;padding:12px 18px;white-space:pre-wrap;overflow-wrap:anywhere}
+        .turn-refs {justify-content:flex-end;margin:6px 0}
+        .turn-results {align-items:start;margin-top:14px}
+        .turn-results li {flex:1 1 220px;overflow-wrap:anywhere;font-size:13px;line-height:1.6}
+        .turn-results img {max-height:48vh;border-radius:16px;cursor:zoom-in;margin:10px 0 16px;object-fit:contain}
+        .turn-results a {margin-left:6px;display:inline-block}
+        html.studio-theme-dark {--card:#1d2634;--accent:#edf3fc;--bg:#101620}
+        html.studio-theme-dark #refNotice {color:#fbbf24}
+    </style>
 </head>
 <body>
     <div class="container-box min-h-screen flex flex-col">
-        <header class="flex justify-between items-end mb-16">
-            <div class="space-y-1">
-                <h1 class="text-4xl font-extrabold tracking-tighter italic" data-i18n="online.title">在线生图</h1>
-                <p class="text-[10px] font-bold uppercase tracking-[0.4em] text-gray-400">GPT / NANO BANANA IMAGE STUDIO</p>
+        <header class="flex items-center justify-between">
+            <h1 data-i18n="online.title" class="text-xl font-bold">在线生图</h1>
+            <div class="flex gap-3 items-center text-sm">
+                <a href="#archives" data-i18n="online.archives">历史作品</a>
+                <button type="button" id="onlineTasksButton" onclick="openOnlineTasks()">生成任务</button>
             </div>
-            <nav class="hidden md:flex gap-8 text-[11px] font-bold uppercase tracking-widest text-gray-400">
-                <span class="text-black border-b-2 border-black pb-1" data-i18n="online.create">Create</span>
-            </nav>
         </header>
-
-        <main class="grid grid-cols-1 lg:grid-cols-12 gap-12">
-            <div class="lg:col-span-5 space-y-8">
-                <section class="space-y-4">
-                    <div class="flex items-center gap-2 text-gray-400">
-                        <i data-lucide="terminal" class="w-3.5 h-3.5"></i>
-                        <span class="text-[10px] font-black uppercase tracking-widest">Prompt</span>
-                    </div>
-                    <textarea id="promptInput" rows="5" class="nano-input w-full p-6 rounded-3xl text-sm outline-none resize-none placeholder-gray-300" placeholder="输入想生成或编辑的画面..." data-i18n-placeholder="online.promptPlaceholder"></textarea>
-                </section>
-
-                <section class="space-y-4">
-                    <div class="flex items-center gap-2 text-gray-400">
-                        <i data-lucide="images" class="w-3.5 h-3.5"></i>
-                        <span class="text-[10px] font-black uppercase tracking-widest" data-i18n="online.referenceImages">Reference Images</span>
-                    </div>
-                    <div class="grid grid-cols-3 gap-4">
-                        <div id="drop-zone-1" onclick="document.getElementById('file1').click()" class="upload-item group aspect-square rounded-2xl flex flex-col items-center justify-center cursor-pointer">
-                            <input type="file" id="file1" accept="image/*" class="hidden" onchange="handleFile(this.files[0],1)">
-                            <i data-lucide="plus" class="w-5 h-5 text-gray-300 group-hover:text-black"></i><span class="text-[9px] mt-2 font-bold text-gray-400 uppercase">Main</span>
-                            <img id="prev1" class="preview-img hidden"><button id="del1" onclick="clearSlot(1,event)" class="hidden absolute top-2 right-2 w-6 h-6 bg-white/90 rounded-full shadow-sm z-10">×</button>
-                        </div>
-                        <div id="drop-zone-2" onclick="document.getElementById('file2').click()" class="upload-item group aspect-square rounded-2xl flex flex-col items-center justify-center cursor-pointer">
-                            <input type="file" id="file2" accept="image/*" class="hidden" onchange="handleFile(this.files[0],2)">
-                            <i data-lucide="plus" class="w-5 h-5 text-gray-300 group-hover:text-black"></i><span class="text-[9px] mt-2 font-bold text-gray-400 uppercase">Aux A</span>
-                            <img id="prev2" class="preview-img hidden"><button id="del2" onclick="clearSlot(2,event)" class="hidden absolute top-2 right-2 w-6 h-6 bg-white/90 rounded-full shadow-sm z-10">×</button>
-                        </div>
-                        <div id="drop-zone-3" onclick="document.getElementById('file3').click()" class="upload-item group aspect-square rounded-2xl flex flex-col items-center justify-center cursor-pointer">
-                            <input type="file" id="file3" accept="image/*" class="hidden" onchange="handleFile(this.files[0],3)">
-                            <i data-lucide="plus" class="w-5 h-5 text-gray-300 group-hover:text-black"></i><span class="text-[9px] mt-2 font-bold text-gray-400 uppercase">Aux B</span>
-                            <img id="prev3" class="preview-img hidden"><button id="del3" onclick="clearSlot(3,event)" class="hidden absolute top-2 right-2 w-6 h-6 bg-white/90 rounded-full shadow-sm z-10">×</button>
-                        </div>
-                    </div>
-                </section>
-
+        <main id="studio">
+            <section id="thread" aria-label="本次创作">
+                <div id="welcome">
+                    <i data-lucide="images" class="mx-auto mb-4"></i>
+                    <h2>今天想创作什么？</h2>
+                    <p>描述画面，或添加参考图来编辑。生成后可选中图片继续修改。</p>
+                </div>
+            </section>
+            <div id="composer">
+                <div id="attachments"></div>
+                <textarea id="promptInput" rows="2" aria-label="画面描述" placeholder="描述画面或修改要求…" data-i18n-placeholder="online.promptPlaceholder"></textarea>
+                <div class="composer-actions">
+                    <button type="button" id="attach" onclick="document.getElementById('files').click()">
+                        <i data-lucide="image-plus" class="w-4 h-4"></i><span id="refCount">参考图</span>
+                    </button>
+                    <input type="file" id="files" hidden multiple accept="image/*">
+                    <span id="refNotice" role="status"></span>
+                    <button id="genBtn" onclick="submitImage()" class="glass-btn">
+                        <span data-i18n="online.generate">生成</span><i data-lucide="arrow-up" class="w-4 h-4"></i>
+                    </button>
+                </div>
                 <div class="tool-panel">
                     <div class="control-label">
                         <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5"></i>
@@ -225,25 +253,10 @@
                     </div>
                 </div>
 
-                <button id="genBtn" onclick="submitImage()" class="glass-btn w-full py-5 text-white rounded-3xl font-bold flex items-center justify-center gap-3 shadow-lg">
-                    <i data-lucide="zap" class="w-4 h-4 text-yellow-400"></i>
-                    <span class="tracking-[0.3em] text-[11px] uppercase" data-i18n="online.generate">Generate</span>
-                </button>
-                <button type="button" id="onlineTasksButton" onclick="openOnlineTasks()">生成任务</button>
-                <ul id="onlineImageStatuses" aria-label="本批图片状态" aria-live="polite"></ul>
-            </div>
-
-            <div class="lg:col-span-7">
-                <div id="resultBox" class="result-frame min-h-[500px] lg:h-full flex items-center justify-center relative overflow-hidden">
-                    <div id="placeholder" class="text-center space-y-4 opacity-20"><i data-lucide="layout" class="w-12 h-12 mx-auto stroke-[1px]"></i><p class="text-[10px] font-black tracking-[0.5em] uppercase" data-i18n="online.canvasReady">Canvas Ready</p></div>
-                    <div id="loader" class="hidden text-center space-y-4"><div class="w-8 h-8 border-2 border-black border-t-transparent rounded-full animate-spin mx-auto"></div><p class="text-[10px] font-black tracking-[0.5em] uppercase" data-i18n="online.generating">Generating</p></div>
-                    <img id="outputImg" class="hidden w-full h-full object-contain p-8 cursor-zoom-in" onclick="zoomImage()">
-                    <a id="downloadBtn" href="#" download class="hidden absolute top-8 right-8 w-12 h-12 bg-white/90 shadow-2xl rounded-2xl flex items-center justify-center hover:bg-black hover:text-white"><i data-lucide="download" class="w-4 h-4"></i></a>
-                </div>
             </div>
         </main>
 
-        <section class="mt-32">
+        <section id="archives" class="mt-16">
             <div class="flex items-center gap-6 mb-12"><h2 class="text-[11px] font-black uppercase tracking-[0.5em]" data-i18n="online.archives">Archives</h2><div class="h-px flex-1 bg-gray-100"></div></div>
             <div id="masonry" class="masonry-grid"></div>
             <button id="loadMoreTrigger" type="button" class="hidden">Load More Archive</button>
@@ -298,9 +311,9 @@
             document.title = tr('online.title');
             updateAdaptivePanel();
         });
-        let refs = {1:null,2:null,3:null};
-        const refUploads = {1:null,2:null,3:null};
-        let refDims = {1:null,2:null,3:null};
+        let refs = {};
+        const refUploads = {};
+        let refDims = {};
         let provider = 'comfly';
         let selectedModel = 'gpt-image-2';
         let apiProviders = [];
@@ -313,7 +326,7 @@
         let quality = 'auto';
         let outputCount = 1;
         let models = {gpt:'gpt-image-2', nano:'nano-banana-pro'};
-        let allHistory = [], currentIndex = 0, currentResult = null, currentLightboxData = null, isLoading = false;
+        let allHistory = [], currentIndex = 0, currentLightboxData = null, isLoading = false;
         let historyLoadFailed = false, historyCursor = null, historyHasMore = true, historyRetryPage = 0, historyStale = false, historyLegacy = false;
         let historyFailureKind = '', historyFailureStatus = 0;
         function historyLoaderLabel(){
@@ -458,6 +471,7 @@
         // 仅 OpenAI / APIMart（gpt-image 系）后端会消费 quality；其它协议忽略，隐藏以免误导。
         const QUALITY_PROTOCOLS = new Set(['api','apimart']);
         function updateAdaptivePanel(){
+            updateReferenceCount();
             const proto = providerProtocol(provider);
             const badge = document.getElementById('providerModeBadge');
             if(badge){
@@ -548,7 +562,7 @@
             });
         }
         function firstReferenceDimension(){
-            return [1,2,3].map(id => refDims[id]).find(dim => dim?.width && dim?.height) || null;
+            return Object.values(refDims).find(dim => dim?.width && dim?.height) || null;
         }
 
         function setRatio(next, preferredSize = ''){
@@ -659,18 +673,61 @@
             return match[0];
         }
 
-        [1,2,3].forEach(id => {
-            const zone = document.getElementById(`drop-zone-${id}`);
-            zone.ondragover = e => { e.preventDefault(); zone.classList.add('drag-over'); };
-            zone.ondragleave = () => zone.classList.remove('drag-over');
-            zone.ondrop = e => { e.preventDefault(); zone.classList.remove('drag-over'); handleFile(e.dataTransfer.files[0], id); };
+        const composer = document.getElementById('composer');
+        const files = document.getElementById('files');
+        const notice = document.getElementById('refNotice');
+        const input = document.getElementById('promptInput');
+        let nextSlot = 0;
+        function referenceLimit(){
+            return CanvasModelPicker.profileFor(providerById(provider),selectedModel).max_references ?? 20;
+        }
+        function updateReferenceCount(){
+            const count = Object.keys(refs).length;
+            document.getElementById('refCount').textContent = '参考图 ' + count + '/' + referenceLimit();
+            notice.textContent = count > referenceLimit() ? '请移除超出当前模型上限的参考图' : '';
+        }
+        function attachReference(ref){
+            const id = ++nextSlot;
+            refs[id] = ref;
+            const item = document.createElement('figure');
+            item.innerHTML = '<img alt="参考图"><button type="button" aria-label="移除参考图">×</button>';
+            const image = item.firstChild;
+            image.id = 'prev' + id;
+            item.lastChild.onclick = () => clearSlot(id);
+            document.getElementById('attachments').append(item);
+            if(ref){
+                image.src = ref.url;
+                getImageDimensions(ref.url).then(dim => {
+                    if(refs[id] === ref){ refDims[id] = dim; updateSizeUI(); }
+                }).catch(() => {});
+            }
+            updateReferenceCount();
+            return id;
+        }
+        function addFiles(list){
+            const images = Array.from(list).filter(file => file.type.startsWith('image/'));
+            if(!images.length || composer.inert) return;
+            if(images.length + Object.keys(refs).length > referenceLimit()){
+                notice.textContent = '当前模型最多支持 ' + referenceLimit() + ' 张参考图，本次未添加';
+                return;
+            }
+            for(const file of images) handleFile(file, attachReference(null));
+        }
+        files.onchange = () => { addFiles(files.files); files.value = ''; };
+        composer.ondragover = event => event.preventDefault();
+        composer.ondrop = event => { event.preventDefault(); addFiles(event.dataTransfer.files); };
+        window.addEventListener('paste', event => {
+            if(!composer.inert && Array.from(event.clipboardData?.files || []).some(file => file.type.startsWith('image/'))){
+                event.preventDefault();
+                addFiles(event.clipboardData.files);
+            }
         });
-        window.addEventListener('paste', e => {
-            const item = [...(e.clipboardData?.items || [])].find(x => x.kind === 'file' && x.type.startsWith('image/'));
-            if (item) handleFile(item.getAsFile(), firstEmptySlot());
-        });
-        function firstEmptySlot(){ return [1,2,3].find(id => !refs[id]) || 1; }
-
+        input.onkeydown = event => {
+            if(!event.isComposing && event.key === 'Enter' && (event.ctrlKey || event.metaKey)){
+                event.preventDefault();
+                submitImage();
+            }
+        };
         async function handleFile(file, index){
             if(!file) return;
             const upload = {};
@@ -682,7 +739,7 @@
                 if(refUploads[index] !== upload) return;
                 const prev = document.getElementById(`prev${index}`);
                 prev.src = e.target.result; prev.classList.remove('hidden');
-                document.getElementById(`del${index}`).classList.remove('hidden');
+
                 getImageDimensions(e.target.result).then(dim => {
                     if(refUploads[index] !== upload) return;
                     refDims[index] = dim;
@@ -698,18 +755,19 @@
                 if(refUploads[index] === upload) refs[index] = data.files[0];
             }).catch(error => { upload.error = error; });
             await upload.promise;
+            if(refUploads[index] === upload && upload.error){
+                document.getElementById('prev' + index).parentElement.classList.add('upload-error');
+                notice.textContent = '参考图上传失败，请移除标红的图片后重试';
+            }
         }
-        function clearSlot(index, ev){
-            if(ev) ev.stopPropagation();
-            document.getElementById(`file${index}`).value = '';
-            refs[index] = null;
-            refUploads[index] = null;
-            refDims[index] = null;
-            document.getElementById(`prev${index}`).src = '';
-            document.getElementById(`prev${index}`).classList.add('hidden');
-            document.getElementById(`del${index}`).classList.add('hidden');
+        function clearSlot(index){
+            delete refs[index];
+            delete refUploads[index];
+            delete refDims[index];
+            document.getElementById('prev' + index).parentElement.remove();
+            updateReferenceCount();
+            updateSizeUI();
         }
-
         const onlineTaskModal = document.getElementById('onlineTaskModal');
         GenerationTaskCenter.attach({modalId:'onlineTaskModal', listId:'onlineTaskLog', tasksOnly:true});
         onlineTaskModal.addEventListener('close', () => onlineTaskModal.classList.remove('open'));
@@ -720,28 +778,56 @@
 
         async function submitImage(){
             const prompt = document.getElementById('promptInput').value.trim();
-            if(!prompt){ alert(tr('online.promptRequired')); return; }
-            const btn = document.getElementById('genBtn'), loader = document.getElementById('loader'), placeholder = document.getElementById('placeholder'), out = document.getElementById('outputImg'), dl = document.getElementById('downloadBtn');
+            if(!prompt){ notice.textContent = tr('online.promptRequired'); input.focus(); return; }
+            const btn = document.getElementById('genBtn');
             if(btn.disabled) return;
-            btn.disabled = true; placeholder.classList.add('hidden'); out.classList.add('hidden'); dl.classList.add('hidden'); loader.classList.remove('hidden');
-            const statuses = document.getElementById('onlineImageStatuses');
-            statuses.replaceChildren();
-            let hasResult = false;
-            let previewTaskId;
+            btn.disabled = true;
+            composer.inert = true;
+            notice.textContent = '正在提交…';
+            const turn = document.createElement('article');
+            const bubble = document.createElement('div');
+            bubble.className = 'turn-prompt';
+            bubble.textContent = prompt;
+            const thumbs = document.createElement('div');
+            thumbs.className = 'turn-refs';
+            const statuses = document.createElement('ul');
+            statuses.className = 'turn-results';
+            statuses.setAttribute('aria-live','polite');
+            const caption = document.createElement('p');
+            caption.style.cssText = 'font-size:12px;opacity:.75;margin-top:12px';
+            turn.append(bubble, thumbs, caption, statuses);
+            let completed = false;
             try {
                 await Promise.all(Object.values(refUploads).filter(Boolean).map(upload => upload.promise));
                 if(Object.values(refUploads).some(upload => upload?.error)) throw new Error(
                     window.StudioI18n?.lang?.() === 'en'
                         ? 'Reference upload failed. Upload again or remove it before generating; nothing was submitted.'
                         : '参考图上传失败，请重新上传或移除后再生成；未提交生成');
+                if(Object.values(refs).some(ref => !ref?.url)) throw new Error('参考图尚未就绪，请重新上传后再生成');
                 const payload = {prompt, provider_id:provider, model:selectedModel, size:currentSize(), reference_images:Object.values(refs).filter(Boolean),
                     ...CanvasModelPicker.imageParameters({ratio,resolution,customRatio:`${customRatioWidth}:${customRatioHeight}`})};
                 const sizeError = CanvasModelPicker.sizeError(CanvasModelPicker.profileFor(providerById(provider),selectedModel),payload.size,payload);
                 if(sizeError) throw new Error(CanvasModelPicker.validationNotice(sizeError,true));
                 if(QUALITY_PROTOCOLS.has(providerProtocol(provider))) payload.quality = quality;
+                if(payload.reference_images.length > referenceLimit()) throw new Error('参考图超过当前模型上限，请移除后再提交');
+                caption.textContent = [payload.model, payload.size, '×' + outputCount].join('  ·  ');
+                for(const ref of payload.reference_images){
+                    const img = new Image();
+                    img.src = ref.url;
+                    img.alt = '参考图';
+                    thumbs.append(img);
+                }
+                document.getElementById('welcome').hidden = true;
+                document.getElementById('thread').append(turn);
+                notice.textContent = '';
+                turn.setAttribute('aria-busy','true');
+                composer.setAttribute('data-sent','');
+                turn.scrollIntoView({block:'nearest'});
                 await Promise.all(Array.from({length:outputCount}, async (_, index) => {
                     const row = document.createElement('li');
-                    const show = label => { row.textContent = `图片 ${index + 1} · ${label}`; };
+                    const status = document.createElement('p');
+                    row.append(status);
+                    const show = label => { status.textContent = `图片 ${index + 1} · ${label}`; };
                     show('正在提交平台任务');
                     statuses.append(row);
                     const request = CanvasTaskQuery.imageRequest(payload);
@@ -753,36 +839,58 @@
                             show([CanvasTaskQuery.imageStatus(task), task.message || task.error, task.result?.history_warning].filter(Boolean).join(' · '));
                             const result = task.result;
                             if(!result?.images?.length) return;
-                            if(!hasResult || previewTaskId === request.taskId){
-                                if(!hasResult){
-                                    previewTaskId = request.taskId;
-                                    out.classList.remove('hidden');
-                                    dl.classList.remove('hidden');
-                                    loader.classList.add('hidden');
-                                }
-                                if(!hasResult || currentResult?.images?.[0] !== result.images[0]){
-                                    out.src = result.images[0];
-                                    dl.href = result.images[0];
-                                }
-                                hasResult = true;
-                                currentResult = result;
+                            if(!['succeeded','partial'].includes(task.status) || row.querySelector('img')) return;
+                            completed = true;
+                            const bounds = row.getBoundingClientRect();
+                            for(const url of result.images){
+                                const img = new Image();
+                                img.alt = prompt;
+                                img.src = url;
+                                img.onclick = () => openLightbox({...result,images:[url]});
+                                const edit = document.createElement('button');
+                                edit.textContent = '继续编辑';
+                                edit.onclick = () => {
+                                    if(btn.disabled) return;
+                                    if(Object.values(refs).some(ref => ref?.url === url)){
+                                        input.focus();
+                                        return;
+                                    }
+                                    if(Object.keys(refs).length >= referenceLimit()){
+                                        notice.textContent = '参考图已满，请先移除一张';
+                                    } else {
+                                        attachReference({url,kind:'image'});
+                                    }
+                                    input.focus();
+                                };
+                                const download = document.createElement('a');
+                                download.href = url;
+                                download.download = '';
+                                download.textContent = '下载';
+                                row.append(img, edit, download);
                             }
-                            if(['succeeded','partial'].includes(task.status)) renderHistoryCards([result], {prepend:true});
+                            if(bounds.top >= 0 && bounds.top < innerHeight) row.scrollIntoView({block:'nearest'});
+                            renderHistoryCards([result], {prepend:true});
                         };
                         showTask(receipt);
-                        await CanvasTaskQuery.waitImage(request.taskId, {onStatus:showTask});
+                        if(!['succeeded','partial','failed','cancelled'].includes(receipt.status)){
+                            await CanvasTaskQuery.waitImage(request.taskId, {onStatus:showTask});
+                        }
                     } catch(error) {
                         const label = error.definiteRejection ? '明确失败' : accepted ? '原任务查询中断' : '平台回执待核对';
                         show(`${label} · ${error.message}`);
                     }
                 }));
             } catch(error) {
-                const row = document.createElement('li');
-                row.textContent = error.message;
-                statuses.append(row);
+                notice.textContent = error.message;
             } finally {
-                if(!hasResult) placeholder.classList.remove('hidden');
-                loader.classList.add('hidden'); btn.disabled = false;
+                turn.removeAttribute('aria-busy');
+                composer.removeAttribute('data-sent');
+                composer.inert = false;
+                btn.disabled = false;
+                if(completed){
+                    if(input.value.trim() === prompt) input.value = '';
+                    Object.keys(refs).forEach(clearSlot);
+                }
             }
         }
 
@@ -978,19 +1086,12 @@
             link.remove();
             setTimeout(() => URL.revokeObjectURL(link.href), 1000);
         }
-        function zoomImage(){ if(currentResult) openLightbox(currentResult); }
+
         function applySameStyle(){
-            if(!currentLightboxData) return;
+            if(!currentLightboxData || composer.inert) return;
             document.getElementById('promptInput').value = currentLightboxData.prompt || '';
-            [1,2,3].forEach(id => clearSlot(id));
-            (currentLightboxData.params?.reference_images || []).slice(0,3).forEach((ref,i) => {
-                refs[i+1] = ref; const prev = document.getElementById(`prev${i+1}`);
-                prev.src = ref.url; prev.classList.remove('hidden'); document.getElementById(`del${i+1}`).classList.remove('hidden');
-                getImageDimensions(ref.url).then(dim => {
-                    refDims[i+1] = dim;
-                    updateSizeUI();
-                }).catch(() => {});
-            });
+            Object.keys(refs).forEach(clearSlot);
+            (currentLightboxData.params?.reference_images || []).forEach(attachReference);
             const size = currentLightboxData.params?.size || '1024x1024';
             const matchedRatio = Object.keys(SIZE_OPTIONS).find(key => SIZE_OPTIONS[key].some(([value]) => value === size)) || 'square';
             const matchedRes = SIZE_OPTIONS[matchedRatio]?.find(([value]) => value === size)?.[1];
@@ -1004,7 +1105,7 @@
                 customHeight = parsed?.height || '';
                 updateSizeUI();
             }
-            closeLightbox(false); window.scrollTo({top:0, behavior:'smooth'});
+            closeLightbox(false); input.focus();
         }
         async function deleteHistoryItem(ts, ev){
             ev.stopPropagation();
