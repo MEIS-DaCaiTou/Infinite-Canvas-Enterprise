@@ -283,65 +283,6 @@
             transition-delay: 0.1s;
         }
 
-        .nav-fold-toggle {
-            position: relative;
-            width: 48px;
-            height: 36px;
-            flex: 0 0 36px;
-            margin: 0 0 6px;
-            padding-left: 14px;
-            border: 1px solid var(--border);
-            border-radius: 16px;
-            background: transparent;
-            color: var(--muted);
-            display: flex;
-            align-items: center;
-            justify-content: flex-start;
-            cursor: pointer;
-            overflow: hidden;
-            transition: width 0.3s var(--fluid-ease) 0.5s, background-color 0.2s, color 0.2s, border-color 0.2s;
-        }
-
-        .sidebar:hover .nav-fold-toggle {
-            width: 190px;
-            transition-delay: 0s;
-        }
-
-        .nav-fold-toggle:hover {
-            background: var(--nav-hover-bg);
-            color: var(--text);
-            border-color: var(--stage-border);
-        }
-
-        .nav-fold-icon {
-            width: 18px;
-            height: 18px;
-            flex: 0 0 auto;
-            transition: transform 0.25s var(--fluid-ease);
-        }
-
-        .nav-fold-toggle[aria-expanded="false"] .nav-fold-icon {
-            transform: rotate(-90deg);
-        }
-
-        .nav-fold-group {
-            width: 100%;
-            flex: 0 0 auto;
-            max-height: 720px;
-            opacity: 1;
-            overflow: hidden;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            transition: max-height 0.3s var(--fluid-ease), opacity 0.2s ease;
-        }
-
-        .nav-fold-group.is-collapsed {
-            max-height: 0;
-            opacity: 0;
-            pointer-events: none;
-        }
-
         .sidebar nav {
             width: 100%;
             min-height: 0;
@@ -823,13 +764,6 @@
                 margin: 5px 0;
                 border-radius: 15px;
             }
-            .nav-fold-toggle {
-                height: 32px;
-                flex-basis: 32px;
-                margin-bottom: 4px;
-                border-radius: 14px;
-            }
-            .nav-fold-group { max-height: 720px; }
             .side-actions {
                 margin-top:auto;
                 margin-bottom:6px;
@@ -880,8 +814,6 @@
                 margin:3px 0;
                 border-radius:14px;
             }
-            .nav-fold-toggle { height:30px; flex-basis:30px; }
-            .nav-fold-group { max-height: 720px; }
             .side-actions {
                 margin-top:auto;
                 margin-bottom:4px;
@@ -1353,8 +1285,7 @@
         .sidebar.is-pinned .logo-ring:focus-visible {
             box-shadow: 0 0 0 5px rgba(148, 163, 184, .14);
         }
-        .sidebar.is-pinned .nav-item,
-        .sidebar.is-pinned .nav-fold-toggle {
+        .sidebar.is-pinned .nav-item {
             width: 190px;
             transition-delay: 0s;
         }
@@ -1418,8 +1349,7 @@
             border-radius: 12px;
             background: transparent;
         }
-        .sidebar.is-collapsing:hover .nav-item,
-        .sidebar.is-collapsing:hover .nav-fold-toggle {
+        .sidebar.is-collapsing:hover .nav-item {
             width: 48px;
         }
         .sidebar.is-collapsing:hover .nav-text {
@@ -1481,45 +1411,6 @@
             </button>
 
             <nav>
-                <button class="nav-fold-toggle" id="local-nav-toggle" type="button" onclick="toggleLocalNav()" aria-expanded="true" title="折叠本地功能">
-                    <svg class="nav-fold-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <polyline points="6 9 12 15 18 9"></polyline>
-                    </svg>
-                    <span class="nav-text" data-i18n="nav.localTools">本地功能</span>
-                </button>
-
-                <div class="nav-fold-group" id="local-nav-group">
-                    <div class="nav-item active" onclick="switchUI(this, 'zimage')">
-                        <svg class="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.587-1.587a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>
-                        </svg>
-                        <span class="nav-text" data-i18n="nav.textToImage">文生图</span>
-                    </div>
-                    <div class="nav-item" onclick="switchUI(this, 'enhance')">
-                        <svg class="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path d="M13 10V3L4 14h7v7l9-11h-7z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>
-                        </svg>
-                        <span class="nav-text" data-i18n="nav.enhance">细节增强</span>
-                    </div>
-                    <div class="nav-item" onclick="switchUI(this, 'klein')">
-                        <svg class="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>
-                        </svg>
-                        <span class="nav-text" data-i18n="nav.imageEdit">图片编辑</span>
-                    </div>
-                    <div class="nav-item" onclick="switchUI(this, 'angle')">
-                        <svg class="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path>
-                            <polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline>
-                            <line x1="12" y1="22.08" x2="12" y2="12"></line>
-                        </svg>
-                        <span class="nav-text" data-i18n="nav.angle">角度控制</span>
-                    </div>
-                </div>
-
-                <!-- 分隔线 -->
-                <div style="width:32px;height:1px;background:var(--border);margin:8px auto;transition:background 0.3s;"></div>
-
                 <div class="nav-item" onclick="switchUI(this, 'online')">
                     <svg class="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M12 2a10 10 0 1 0 0 20A10 10 0 0 0 12 2z"></path>
@@ -1662,7 +1553,8 @@
             (function(){
                 try {
                     var pageId = localStorage.getItem('studio_active_page');
-                    if(pageId && pageId !== 'zimage') {
+                    if(!pageId || ['zimage','enhance','klein','angle'].includes(pageId)) pageId = 'online';
+                    if(pageId) {
                         document.querySelectorAll('.nav-item.active, .side-pill.active').forEach(function(n){
                             n.classList.remove('active');
                         });
@@ -1674,16 +1566,16 @@
         </script>
 
         <main class="stage">
-            <iframe id="frame-zimage" data-src="/static/zimage.html?v=20261105.3" class="active" scrolling="yes"></iframe>
+            <iframe id="frame-zimage" data-src="/static/zimage.html?v=20261105.3" scrolling="yes"></iframe>
             <iframe id="frame-enhance" data-src="/static/enhance.html?v=2026.07.5.1783221066" scrolling="yes"></iframe>
             <iframe id="frame-klein" data-src="/static/klein.html?v=2026.07.5.1783221066" scrolling="yes"></iframe>
             <iframe id="frame-angle" data-src="/static/angle.html?v=2026.07.5.1783221066" scrolling="yes"></iframe>
-            <iframe id="frame-online" data-src="/static/online.html?v=20261113.2" scrolling="yes"></iframe>
-            <iframe id="frame-gpt-chat" data-src="/static/gpt-chat.html?v=20261119.6" scrolling="yes"></iframe>
+            <iframe id="frame-online" data-src="/static/online.html?v=20261222.1" class="active" scrolling="yes"></iframe>
+            <iframe id="frame-gpt-chat" data-src="/static/gpt-chat.html?v=20261222.1" scrolling="yes"></iframe>
             <iframe id="frame-asset-manager" data-src="/static/asset-manager.html?v=20261207.1" scrolling="yes"></iframe>
             <iframe id="frame-api-settings" data-src="/static/api-settings.html?v=2026.11.24.zhenzhen" scrolling="yes"></iframe>
             <iframe id="frame-comfyui-settings" data-src="/static/comfyui-settings.html?v=20261103.8" scrolling="yes"></iframe>
-            <iframe id="frame-canvas" data-src="/static/canvas-list.html?v=20261207.2" scrolling="yes"></iframe>
+            <iframe id="frame-canvas" data-src="/static/canvas-list.html?v=20261222.1" scrolling="yes"></iframe>
 
         </main>
     </div>
@@ -1787,10 +1679,9 @@
         const CID = localStorage.getItem("client_id") || generateUUID();
         localStorage.setItem("client_id", CID);
         const ACTIVE_PAGE_KEY = 'studio_active_page';
-        const LOCAL_NAV_COLLAPSED_KEY = 'studio_local_nav_collapsed';
         const SIDEBAR_SETTINGS_COLLAPSED_KEY = 'studio_sidebar_settings_collapsed';
         const SIDEBAR_PINNED_KEY = 'studio_sidebar_pinned';
-        const DEFAULT_PAGE_ID = 'zimage';
+        const DEFAULT_PAGE_ID = 'online';
         const PAGE_IDS = ['zimage','enhance','klein','angle','online','gpt-chat','canvas','asset-manager','api-settings','comfyui-settings'];
         const LOCAL_PAGE_IDS = ['zimage','enhance','klein','angle'];
         const PROJECT_URL = 'https://github.com/hero8152/Infinite-Canvas';
@@ -1829,27 +1720,6 @@
 
         function restoreSidebarPinned() {
             setSidebarPinned(localStorage.getItem(SIDEBAR_PINNED_KEY) === '1', { skipRemember:true });
-        }
-
-        function setLocalNavCollapsed(collapsed, options = {}) {
-            const group = document.getElementById('local-nav-group');
-            const toggle = document.getElementById('local-nav-toggle');
-            if(group) group.classList.toggle('is-collapsed', collapsed);
-            if(toggle) {
-                toggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
-                toggle.title = collapsed ? '展开本地功能' : '折叠本地功能';
-            }
-            if(!options.skipRemember) localStorage.setItem(LOCAL_NAV_COLLAPSED_KEY, collapsed ? '1' : '0');
-        }
-
-        function toggleLocalNav() {
-            const group = document.getElementById('local-nav-group');
-            setLocalNavCollapsed(!group?.classList.contains('is-collapsed'));
-        }
-
-        function restoreLocalNav(id) {
-            const savedCollapsed = localStorage.getItem(LOCAL_NAV_COLLAPSED_KEY) === '1';
-            setLocalNavCollapsed(savedCollapsed && !LOCAL_PAGE_IDS.includes(id), { skipRemember:true });
         }
 
         function setSidebarSettingsCollapsed(collapsed, options = {}) {
@@ -1895,11 +1765,6 @@
             syncThemeToFrame(target);
             syncLanguageToFrame(target);
             syncScaleToFrame(target);
-            if(LOCAL_PAGE_IDS.includes(id)) {
-                setLocalNavCollapsed(false, { skipRemember:true });
-            } else {
-                setLocalNavCollapsed(localStorage.getItem(LOCAL_NAV_COLLAPSED_KEY) === '1', { skipRemember:true });
-            }
             if(id === 'comfyui-settings') {
                 setSidebarSettingsCollapsed(false, { skipRemember:true });
             }
@@ -1931,8 +1796,8 @@
 
         function restoreActivePage() {
             restoreSidebarPinned();
-            const id = PAGE_IDS.includes(localStorage.getItem(ACTIVE_PAGE_KEY)) ? localStorage.getItem(ACTIVE_PAGE_KEY) : DEFAULT_PAGE_ID;
-            restoreLocalNav(id);
+            const saved = localStorage.getItem(ACTIVE_PAGE_KEY);
+            const id = PAGE_IDS.includes(saved) && !LOCAL_PAGE_IDS.includes(saved) ? saved : DEFAULT_PAGE_ID;
             restoreSidebarSettings(id);
             const trigger = document.querySelector(`[onclick*="'${id}'"],[onclick*='"${id}"']`);
             switchUI(trigger, id, { skipRemember:true });

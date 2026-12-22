@@ -1483,6 +1483,30 @@ function applyTheme(theme){
     document.body?.classList.toggle('theme-dark', dark);
     document.body?.classList.toggle('studio-theme-dark', dark);
 }
+function showGenerationFailure(message){
+    let dialog = document.getElementById('generation-failure');
+    if(!dialog){
+        dialog = document.createElement('dialog');
+        dialog.id = 'generation-failure';
+        dialog.setAttribute('aria-labelledby','generation-failure-title');
+        dialog.style.cssText = 'margin:auto;width:min(380px,90vw);padding:24px;border:0;border-radius:20px;text-align:center;background:Canvas;color:CanvasText;box-shadow:0 18px 80px #0004';
+        dialog.innerHTML = '<strong id="generation-failure-title"></strong><p style="margin:16px 0;overflow-wrap:anywhere"></p><form method="dialog"><button style="padding:9px 24px;border-radius:20px;background:#2563eb;color:white"></button></form>';
+        document.body.append(dialog);
+    }
+    const en = window.StudioI18n?.lang?.() === 'en';
+    dialog.style.colorScheme = document.documentElement.matches('.theme-dark,.studio-theme-dark') ? 'dark' : 'light';
+    dialog.querySelector('strong').textContent = en ? 'Generation failed' : '生成失败';
+    const detail = String(message || tr('smart.errRunFailed'));
+    const invalidKey = /invalid token|invalid api key|供应商鉴权失败/i.test(detail);
+    const invalidRequest = /request_id|should match pattern/i.test(detail);
+    dialog.querySelector('p').textContent = invalidKey
+        ? (en ? 'Check the selected provider’s API key in API settings.' : '平台密钥验证失败，请在 API 设置中检查当前平台的密钥。')
+        : invalidRequest
+            ? (en ? 'Invalid request. Refresh the page and try again.' : '请求格式有误，请刷新页面后重试。')
+            : detail.replace(/sk-[a-z0-9_-]{8,}/gi, '***').slice(0,240);
+    dialog.querySelector('button').textContent = en ? 'OK' : '知道了';
+    if(!dialog.open) dialog.showModal();
+}
 function toast(text){
     const el = document.getElementById('toast');
     el.textContent = text;
@@ -9258,6 +9282,9 @@ function setDropHighlight(targetId){
 }
 function deleteNode(id){
     pushUndo();
+    removeSmartNode(id);
+}
+function removeSmartNode(id){
     const deleteIds = new Set([id]);
     nodes.forEach(node => {
         if(isHistoryGroupNode(node) && node.historyFor === id) deleteIds.add(node.id);
@@ -15789,8 +15816,18 @@ async function runGeneration(){
         if(isApiLikeEngine(settings.engine) || rhModelMode){
             await runApiGeneration(prompt, refs, rhModelMode ? runningHubModelApiSettings(settings) : settings,
                 {node, target:pendingNode, run:runLog, runLogStart});
+            if(!nodes.includes(pendingNode)){settings = previousSettings; return;}
+            if(pendingNode.imageTaskIssues?.length){
+                const message = pendingNode.imageTaskIssues[0].error || tr('smart.errRunFailed');
+                pendingNode.imageTaskIssues = [];
+                if(!pendingNode.images?.length && !smartPendingTasks(pendingNode).length && !pendingNode.jimengPending){
+                    throw Object.assign(new Error(message), {smartGenerationLogged:true});
+                }
+                showGenerationFailure(message);
+                render();
+            }
             if(pendingNode.jimengPending || smartRecoverableImageTask(pendingNode) ||
-                (!(pendingNode.images || []).length && (pendingNode.imageTaskIssues?.length || smartPendingTasks(pendingNode).some(task => task.retryReceipt)))){
+                (!(pendingNode.images || []).length && (smartPendingTasks(pendingNode).some(task => task.retryReceipt)))){
                 if(sourceVisualState) restoreSourceVisualState(node, sourceVisualState);
                 clearPromptInput({preserveDraft:true});
                 settings = previousSettings;
@@ -15832,9 +15869,12 @@ async function runGeneration(){
         }
         pendingNode.pending = 0;
         if(branchNode){
-            nodes = nodes.filter(n => n.id !== branchNode.id);
-            canvas.connections = (canvas.connections || []).filter(c => c.from !== branchNode.id && c.to !== branchNode.id);
-            selectedId = node.id;
+            if(!nodes.includes(branchNode)) return;
+            if(!branchNode.images?.length && !smartPendingTasks(branchNode).length &&
+                !branchNode.layerDocument && !branchNode.layerDraft){
+                removeSmartNode(branchNode.id);
+                selectedId = node.id;
+            }
         } else {
             pendingNode.pending = 0;
             pendingNode.running = false;
@@ -15846,7 +15886,9 @@ async function runGeneration(){
         if(extracted) restoreFromExtraction(node, extracted);
         delete pendingNode._runMetaTargetId;
         if(!e?.smartGenerationLogged) addSmartGenerationLog({run:runLog, outputs:[], runMs:nowMs() - runLogStart, error:e.message || String(e)});
-        toast((e.message || tr('smart.errRunFailed')).slice(0, 160));
+        if(sourceVisualState) restoreSourceVisualState(node, sourceVisualState);
+        showGenerationFailure(e.message);
+        scheduleSave();
     } finally {
         if(!apiConcurrentRun){
             clearNodeRunningState(pendingNode);
@@ -16516,7 +16558,10 @@ async function pollSmartCanvasTask(taskId, onStatus=()=>{}){
                     throw Object.assign(new ImageTaskRecoverSignal({taskId, recoverTaskId, providerId:task.provider_id, canReconcile:task.can_reconcile, kind:'image', message:task.error || tr('smart.errRunFailed')}),
                         {imageStatus:CanvasTaskQuery.imageStatus(task)});
                 }
-                throw Object.assign(new Error(task.error || tr('smart.errRunFailed')), {imageStatus:CanvasTaskQuery.imageStatus(task)});
+                throw Object.assign(new Error(task.error || tr('smart.errRunFailed')), {
+                    imageStatus:CanvasTaskQuery.imageStatus(task),
+                    imageTrackingUnknown:Boolean(task.recovery_required || task.submission_status === 'unknown' || task.error_code === 'PROVIDER_SUBMISSION_UNKNOWN')
+                });
             }
         }
         throw new Error(tr('smart.errRunTimeout'));
@@ -16758,7 +16803,7 @@ async function resumeSmartPendingNode(node, logContext={}){
             }
             if(task.imageIndex !== undefined){
                 const label = e.imageStatus || (e.definiteRejection ? '明确失败' : e.imageTrackingUnknown ? '平台回执待核对' : '原任务查询中断');
-                if(!e.imageStatus && !e.definiteRejection){
+                if(e.imageTrackingUnknown || (!e.imageStatus && !e.definiteRejection)){
                     Object.assign(task, {failed:true, retryReceipt:true, imageStatus:label, error:e.message});
                     render();
                     scheduleSave();
@@ -16785,6 +16830,15 @@ async function resumeSmartPendingNode(node, logContext={}){
             scheduleSave();
         }
     }));
+    if(failures.length && node.layerParentNodeId && node.imageTaskIssues?.some(issue => issue.taskId === node.sourceTaskId) &&
+        nodes.includes(node) && !smartPendingTasks(node).length && !node.jimengPending){
+        const message = node.imageTaskIssues[0].error;
+        delete node.imageTaskIssues;
+        if(!node.images?.length && !node.layerDocument && !node.layerDraft) removeSmartNode(node.id);
+        else { render(); scheduleSave(); }
+        showGenerationFailure(message);
+        return;
+    }
     if(failures.length && !(node.images || []).length && !node.imageTaskIssues?.length){
         throw failures[0];
     }
@@ -18892,7 +18946,10 @@ const canvasLayerAdapter={
         target.runStartedAt=nowMs();target.runTimerHidden=false;
         target.pending=1;render();
         try{request.payload.source=await taskCanvasSource(target);}
-        catch(error){delete target.pendingTasks;target.pending=0;scheduleSave();throw error;}
+        catch(error){
+            if(canvas===sourceCanvas && nodes.includes(target)) removeSmartNode(target.id);
+            throw error;
+        }
         if(canvas!==sourceCanvas)throw new Error(tr('layers.taskMissing'));
         const submissions=new Map([[request.taskId,CanvasTaskQuery.submitImage(request)]]);
         resumeSmartPendingNode(target,{recordLog:false,submissions}).catch(error=>toast(error.message));
